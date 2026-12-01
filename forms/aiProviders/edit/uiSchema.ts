@@ -115,7 +115,17 @@ const uiSchema: Reactory.Schema.IFormUISchema = {
     'ui:widget': 'checkboxes',
   },
   authMethod: {
-    'ui:widget': 'select',
+    // Reactory's SelectWidget reads its options from selectOptions; it does not
+    // fall back to the schema enum, so without these it lists only "None".
+    'ui:widget': 'SelectWidget',
+    'ui:options': {
+      selectOptions: [
+        { value: 'API_KEY', label: 'API key' },
+        { value: 'OAUTH_DEVICE', label: 'OAuth device sign-in (per user)' },
+        { value: 'NONE', label: 'None' },
+      ],
+      remoteData: false,
+    },
   },
   // Shown only for OAUTH_DEVICE (schema `dependencies`).
   oauth: {

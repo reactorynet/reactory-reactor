@@ -92,6 +92,15 @@ describe('AI provider forms', () => {
     expect(ui['ui:grid-layout'].length).toBeGreaterThan(0);
   });
 
+  it('lists every auth method in the editor dropdown', () => {
+    const ui = AiProviderEditForm.uiSchema as Record<string, any>;
+    const schema = AiProviderEditForm.schema as Record<string, any>;
+    const options: Array<{ value: string }> = ui.authMethod['ui:options'].selectOptions;
+
+    expect(ui.authMethod['ui:widget']).toBe('SelectWidget');
+    expect(options.map((option) => option.value)).toEqual(schema.properties.authMethod.enum);
+  });
+
   it('groups the provider editor fields into tabs', () => {
     const ui: any = AiProviderEditForm.uiSchema;
     const layout: Array<{ title?: string; fields?: string[] }> = ui['ui:tab-layout'];
