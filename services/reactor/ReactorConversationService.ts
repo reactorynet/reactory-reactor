@@ -2087,6 +2087,7 @@ export default class ReactorConversationService
           apiKey: resolvedCreds.apiKey || summaryPersona.config?.apiKey,
           apiOrg: resolvedCreds.organization || summaryPersona.config?.apiOrg,
           apiBaseURL: resolvedCreds.endpoint || summaryPersona.config?.apiBaseURL,
+          apiKeyProvider: resolvedCreds.apiKeyProvider,
         };
       }
 
@@ -3448,6 +3449,7 @@ export default class ReactorConversationService
     delete carriedConfig.apiKey;
     delete carriedConfig.apiOrg;
     delete carriedConfig.apiBaseURL;
+    delete carriedConfig.apiKeyProvider;
     delete carriedConfig.project;
     delete carriedConfig.deploymentName;
     delete carriedConfig.apiVersion;
@@ -3483,6 +3485,7 @@ export default class ReactorConversationService
           ...(creds.apiKey ? { apiKey: creds.apiKey } : {}),
           ...(creds.organization ? { apiOrg: creds.organization } : {}),
           ...(creds.endpoint ? { apiBaseURL: creds.endpoint } : {}),
+          ...(creds.apiKeyProvider ? { apiKeyProvider: creds.apiKeyProvider } : {}),
         } as any;
       }
     } catch (_) {
@@ -6967,6 +6970,10 @@ export default class ReactorConversationService
             apiKey: resolvedCreds.apiKey || effectivePersona.config?.apiKey,
             apiOrg: resolvedCreds.organization || effectivePersona.config?.apiOrg,
             apiBaseURL: resolvedCreds.endpoint || effectivePersona.config?.apiBaseURL,
+            // Present only for a source that issues short-lived keys: lets
+            // OpenAIService fetch a current key per request instead of pinning
+            // this snapshot.
+            apiKeyProvider: resolvedCreds.apiKeyProvider,
           };
         }
 

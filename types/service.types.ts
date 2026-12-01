@@ -9,6 +9,12 @@ import { ChatState, MacroComponentDefinition, MacroToolDefinition, Schema, ToolA
 import { ReactoryFileDocument, ReactoryFileModel } from '@reactory/server-modules/reactory-core/models/CoreFile';
 import { PromptMergeStrategy, StreamingMode } from '../services/reactor/types/streaming.types';
 
+/**
+ * Async source of a (possibly short-lived) API key. Called once per request by
+ * clients that support it, so the key can be refreshed between requests.
+ */
+export type ApiKeyProvider = () => Promise<string>;
+
 
 export type KnownAIProviders = "openai" | "google" | "azure" | "xai" | "anthropic" | "cohere" | "mistral" | "meta" | "deepmind" | "copilot" | "azure-openai" | "ollama";
 
@@ -472,6 +478,13 @@ export interface IAIPersona {
     apiEndpoint?: string;
     apiVersion?: string;
     apiBaseURL?: string;
+    /**
+     * Runtime-only, copied from resolved credentials that carry one (see
+     * `ReactorProviderService.resolveProviderCredentials`). When present,
+     * OpenAIService hands it to the SDK instead of `apiKey` so every request
+     * gets a current key. Never persisted; a non-function value is ignored.
+     */
+    apiKeyProvider?: ApiKeyProvider;
     /**
      * Per-persona streaming pace configuration.
      * Controls how fast streamed tokens are delivered to the client.
@@ -1783,7 +1796,17 @@ export interface IReactorProviderService extends Reactory.Service.IReactoryServi
     providerId: string,
     personaConfig?: Record<string, any>,
     sessionOverride?: Record<string, any>
-  ): Promise<{ apiKey?: string; endpoint?: string; organization?: string; deploymentName?: string; apiVersion?: string; source: string; [key: string]: any }>;
+  ): Promise<{
+    apiKey?: string;
+    endpoint?: string;
+    organization?: string;
+    deploymentName?: string;
+    apiVersion?: string;
+    /** Optional async key source; see `IAIPersona.config.apiKeyProvider`. */
+    apiKeyProvider?: ApiKeyProvider;
+    source: string;
+    [key: string]: any;
+  }>;
 
   /**
    * Create a new AI provider entity

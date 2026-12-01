@@ -239,4 +239,44 @@ describe('ReactorProviderService auth', () => {
       expect(decrypted.organization).toBe('org-x');
     });
   });
+
+  describe('generic gateway provider credentials', () => {
+    const ENV = ['GATEWAY_API_KEY', 'GATEWAY_URL'];
+    const saved: Record<string, string | undefined> = {};
+
+    beforeEach(() => {
+      for (const name of ENV) saved[name] = process.env[name];
+    });
+
+    afterEach(() => {
+      for (const name of ENV) {
+        if (saved[name] === undefined) delete process.env[name];
+        else process.env[name] = saved[name];
+      }
+    });
+
+    it('resolves apiKey and endpoint from credentialEnvVars, with no key provider', async () => {
+      process.env.GATEWAY_API_KEY = 'sk-gateway-env';
+      process.env.GATEWAY_URL = 'https://gateway.example.com/v1';
+      const service = new ReactorProviderService({} as Reactory.Service.IReactoryServiceProps, makeContext());
+      await service.registerProvider({
+        id: 'gateway',
+        name: 'Example Gateway',
+        providerType: 'openai',
+        models: [],
+        capabilities: [],
+        credentialEnvVars: { apiKey: 'GATEWAY_API_KEY', endpoint: 'GATEWAY_URL' },
+        status: { available: true, lastChecked: new Date(), uptime: 99.9, responseTime: 0, errorRate: 0 },
+      });
+
+      const resolved = await service.resolveProviderCredentials('gateway');
+
+      expect(resolved).toEqual({
+        apiKey: 'sk-gateway-env',
+        endpoint: 'https://gateway.example.com/v1',
+        source: 'environment',
+      });
+      expect(resolved.apiKeyProvider).toBeUndefined();
+    });
+  });
 });

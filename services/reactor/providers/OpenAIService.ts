@@ -47,6 +47,33 @@ import { TokenPacer } from "../streaming/TokenPacer";
 import { IReactorProviderService } from "../../../types/service.types";
 import { ChatSessionResourceManager } from "../ChatSessionResourceManager";
 
+/**
+ * Provider ids that have their own endpoint/credential branch in
+ * `OpenAIService.initializeClient` (besides `openai`, which owns the default).
+ * Keep in sync with the `switch` there.
+ */
+export const DEDICATED_OPENAI_COMPATIBLE_PROVIDER_IDS: readonly string[] = Object.freeze([
+  "xai",
+  "copilot",
+  "azure-openai",
+  "ollama",
+  "llamacpp",
+  "vllm",
+  "deepseek",
+]);
+
+/**
+ * True for a provider id that OpenAIService serves without a dedicated branch:
+ * an operator-defined OpenAI-compatible endpoint (e.g. a gateway). Such a
+ * provider takes its base URL from its credentials or the registry's
+ * `endpointUrl`, and never borrows OpenAI's base URL or key.
+ */
+export function isGenericOpenAICompatibleProvider(providerId?: string | null): boolean {
+  const id = `${providerId ?? ""}`.trim().toLowerCase();
+  if (!id || id === "openai") return false;
+  return !DEDICATED_OPENAI_COMPATIBLE_PROVIDER_IDS.includes(id);
+}
+
 @service({
   id: "reactor.OpenAIService@1.0.0",
   name: "OpenAI Service",
@@ -190,9 +217,17 @@ class OpenAIService extends AIProviderBase {
         delete openAIArgs.organization;
         break;
       default:
-        // Default to OpenAI-compatible endpoint
-        openAIArgs.baseURL = apiBaseURL || process.env.OPENAI_API_BASE_URL || "https://api.openai.com/v1";
-        openAIArgs.apiKey = apiKey || process.env.OPENAI_API_KEY;
+        if (isGenericOpenAICompatibleProvider(providerId)) {
+          // An operator-defined OpenAI-compatible provider. Its base URL comes
+          // from its credentials (persona.config below) or the registry, and it
+          // must never fall back to OpenAI's base URL or OPENAI_API_KEY.
+          openAIArgs.baseURL = apiBaseURL || undefined;
+          openAIArgs.apiKey = apiKey || undefined;
+        } else {
+          // Default to OpenAI-compatible endpoint
+          openAIArgs.baseURL = apiBaseURL || process.env.OPENAI_API_BASE_URL || "https://api.openai.com/v1";
+          openAIArgs.apiKey = apiKey || process.env.OPENAI_API_KEY;
+        }
         delete openAIArgs.organization;
         break;
     }
@@ -202,6 +237,32 @@ class OpenAIService extends AIProviderBase {
       if (persona.config.apiKey) openAIArgs.apiKey = persona.config.apiKey;
       if (persona.config.apiOrg) openAIArgs.organization = persona.config.apiOrg;
       if (persona.config.apiBaseURL) openAIArgs.baseURL = persona.config.apiBaseURL;
+    }
+
+    // A credential source that issues short-lived keys supplies an async key
+    // provider. The SDK calls it before every request (including retries late in
+    // a long turn), so it wins over the `apiKey` snapshot. A non-function value
+    // (e.g. from JSON config) is ignored.
+    const keyProvider = persona.config?.apiKeyProvider;
+    if (typeof keyProvider === "function") {
+      openAIArgs.apiKey = keyProvider;
+    }
+
+    // Generic providers: when the credentials carried no endpoint, use the
+    // registry's (env-interpolated) `endpointUrl`. Providers with a dedicated
+    // branch keep their own defaults - e.g. ollama's registry URL lacks the
+    // `/v1` its branch adds.
+    const isGenericProvider = isGenericOpenAICompatibleProvider(providerId);
+    if (isGenericProvider && !openAIArgs.baseURL) {
+      openAIArgs.baseURL = await this.resolveRegistryEndpointUrl(providerId);
+    }
+    if (isGenericProvider && !openAIArgs.baseURL) {
+      // Without a base URL the SDK would default to api.openai.com and send
+      // this provider's key there. Fail the turn instead.
+      throw new AIProviderError(
+        `Provider '${providerId}' has no base URL. Set 'endpointUrl' for it in providers.yaml ` +
+        "(or $HOME/.reactor/providers.yaml), or save an endpoint with its credentials.",
+      );
     }
 
     // R3 — stop OpenAI credentials and headers leaking to third-party endpoints.
@@ -270,6 +331,28 @@ class OpenAIService extends AIProviderBase {
     openAIArgs.maxRetries = 0;
 
     this.ai = new OpenAI(openAIArgs);
+  }
+
+  /**
+   * The registry's `endpointUrl` for a provider, if any. Matches the id
+   * case-insensitively, since conversations carry a lowercased provider id while
+   * registry ids may be mixed case (e.g. "Gateway").
+   */
+  private async resolveRegistryEndpointUrl(providerId: string): Promise<string | undefined> {
+    if (!this.providerService?.getProvider) return undefined;
+    try {
+      let provider: { id?: unknown; endpointUrl?: unknown } | undefined =
+        await this.providerService.getProvider(providerId);
+      if (!provider && this.providerService.getProviders) {
+        const wanted = providerId.toLowerCase();
+        const all: Array<{ id?: unknown; endpointUrl?: unknown }> = await this.providerService.getProviders();
+        provider = all.find((p) => typeof p?.id === "string" && p.id.toLowerCase() === wanted);
+      }
+      const endpointUrl = typeof provider?.endpointUrl === "string" ? provider.endpointUrl.trim() : "";
+      return endpointUrl || undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   // --- Tool definitions ---

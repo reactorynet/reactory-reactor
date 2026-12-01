@@ -32,7 +32,7 @@ export async function seedAiProviders(
 
     provider.name = p.name;
     provider.description = `${p.name} AI Provider`;
-    provider.providerType = p.id.toLowerCase();
+    provider.providerType = p.providerType || p.id.toLowerCase();
     provider.endpointUrl = p.endpointUrl;
     provider.apiVersion = p.apiVersion;
     provider.authComponentFqn = p.authComponentFqn;

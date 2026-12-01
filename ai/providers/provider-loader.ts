@@ -120,6 +120,8 @@ interface ProviderYamlRoot {
 interface ProviderYamlEntry {
   id: string;
   name: string;
+  /** Integration type (e.g. `openai`); flows to `ProviderConfig.providerType`. */
+  providerType?: unknown;
   endpointUrl?: string;
   apiVersion?: string;
   defaultModel?: string;
@@ -175,9 +177,15 @@ function toProviderConfig(entry: ProviderYamlEntry): ProviderConfig {
     providerId: entry.id,
   }));
 
+  const providerType =
+    typeof entry.providerType === 'string' && entry.providerType.trim()
+      ? entry.providerType.trim()
+      : undefined;
+
   return {
     id: entry.id,
     name: entry.name,
+    ...(providerType ? { providerType } : {}),
     endpointUrl: entry.endpointUrl,
     apiVersion: entry.apiVersion,
     models,

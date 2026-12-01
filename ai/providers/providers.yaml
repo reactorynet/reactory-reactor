@@ -13,6 +13,22 @@
 #
 # Note: Several providers expose account/tier specific limits only.
 # For those models, values are null and should be resolved at runtime from provider dashboards.
+#
+# providerType (optional): integration type, stored on the DB entity when seeded
+# (defaults to the lowercased id).
+#
+# A provider id with no dedicated branch in OpenAIService (e.g. an OpenAI-compatible
+# gateway) is served as a generic OpenAI-compatible provider: its base URL is the
+# credentials' endpoint, else endpointUrl, and the turn fails rather than defaulting
+# to api.openai.com. Example (see services/reactor/providers/README.md):
+#
+#   - id: gateway
+#     name: Example Gateway
+#     providerType: openai
+#     endpointUrl: "${GATEWAY_URL:-https://gateway.example.com/v1}"
+#     credentialEnvVars:
+#       apiKey: GATEWAY_API_KEY
+#       endpoint: GATEWAY_URL
 
 providers:
   - id: openai

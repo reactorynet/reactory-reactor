@@ -101,6 +101,58 @@ Each provider supports persona-specific configuration:
 - Model configuration (temperature, maxTokens, etc.)
 - Custom endpoint URLs
 
+#### OpenAI-compatible gateways (custom base URL)
+
+`executeProviderChat` routes every provider id except `ollama`, `google` and
+`anthropic` to `OpenAIService`. Ids that have no branch of their own in
+`OpenAIService.initializeClient` (anything not in
+`DEDICATED_OPENAI_COMPATIBLE_PROVIDER_IDS` and not `openai`) are treated as
+**generic OpenAI-compatible providers**, e.g. an LLM gateway configured in the app:
+
+- **Base URL**: the `endpoint` from the resolved credentials (session, user,
+  app, persona or the env var named by `credentialEnvVars.endpoint`), otherwise
+  the provider's `endpointUrl` from the registry (DB entity, or YAML when the DB
+  is offline; the id is matched case-insensitively). A generic provider never
+  falls back to `api.openai.com`, `OPENAI_API_BASE_URL` or `OPENAI_API_KEY`.
+  With no base URL at all, the turn fails with a clear error before any request
+  is sent.
+- **Adapter**: `ReactorProviderService.getAdapter` returns the OpenAI-compatible
+  response adapter (named after the provider) for any id without a dedicated one.
+- **Short-lived keys**: resolved credentials and `persona.config` may carry an
+  optional `apiKeyProvider: () => Promise<string>`. When present, `OpenAIService`
+  passes it to the SDK as `apiKey`, which calls it before every request, so a
+  credential source can hand out keys that are refreshed per request instead of
+  a snapshot. No credential source produces one yet.
+
+Example provider (admin AI-provider form, or YAML in `$HOME/.reactor/providers.yaml`):
+
+```yaml
+providers:
+  - id: gateway
+    name: Example Gateway
+    providerType: openai
+    # Used when the credentials carry no endpoint.
+    endpointUrl: "${GATEWAY_URL:-https://gateway.example.com/v1}"
+    credentialRequirements: [apiKey]
+    credentialEnvVars:
+      apiKey: GATEWAY_API_KEY
+      endpoint: GATEWAY_URL
+    capabilities: [text-generation]
+    models:
+      - id: gateway-model
+        name: Gateway Model
+        capabilities: [text-generation]
+        contextLength: 128000
+        supportsStreaming: true
+        supportedTools: [function-calling]
+```
+
+Users can instead save their own key (and optionally an endpoint) for the
+provider in the app. Note that YAML is only seeded into PostgreSQL when the
+provider table is empty, so on a seeded deployment add the provider through the
+admin forms (or `ReactorSyncAiProvidersFromYaml` with `overwrite: true`, which
+also overwrites the seeded providers).
+
 ## Usage
 
 ### Basic Chat

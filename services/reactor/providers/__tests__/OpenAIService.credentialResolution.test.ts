@@ -1,7 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach } from "@jest/globals";
 import { ObjectId } from "mongodb";
 import { StreamingMode } from "../../types/streaming.types";
-import OpenAIService from "../OpenAIService";
+import OpenAIService, {
+  DEDICATED_OPENAI_COMPATIBLE_PROVIDER_IDS,
+  isGenericOpenAICompatibleProvider,
+} from "../OpenAIService";
 
 /**
  * R1 / R2 / R3 regressions raised in review on PR #68 (openai 4.87.3 -> 7.56.0).
@@ -31,6 +34,7 @@ import OpenAIService from "../OpenAIService";
  */
 
 const captures: Array<{ url: string; headers: Record<string, string> }> = [];
+
 let originalFetch: any;
 
 const mockContext: any = {
@@ -56,6 +60,8 @@ const RELEVANT_ENV = [
   "GITHUB_TOKEN",
   "AZURE_OPENAI_API_KEY",
   "AZURE_OPENAI_ENDPOINT",
+  "OLLAMA_API_BASE_URL",
+  "OPENAI_BASE_URL",
 ];
 const savedEnv: Record<string, string | undefined> = {};
 
@@ -222,6 +228,205 @@ describe("R1 — a malformed tool call cannot drop the whole batch", () => {
       id: "call_broken",
       type: undefined,
       function: { name: "", arguments: "" },
+    });
+  });
+});
+
+describe("generic OpenAI-compatible providers (gateways)", () => {
+  const GATEWAY_URL = "https://gateway.example.com/v1";
+
+  /** A registry stub: `getProvider(id)` returns the given endpointUrl. */
+  function withRegistry(service: any, endpointUrl?: string): jest.Mock {
+    const getProvider = jest.fn(async (id: string) => ({ id, name: id, endpointUrl }));
+    service.providerService = { getProvider };
+    return getProvider;
+  }
+
+  it("classifies only ids without a dedicated branch as generic", () => {
+    expect(isGenericOpenAICompatibleProvider("gateway")).toBe(true);
+    expect(isGenericOpenAICompatibleProvider("openai")).toBe(false);
+    expect(isGenericOpenAICompatibleProvider("OpenAI")).toBe(false);
+    expect(isGenericOpenAICompatibleProvider(undefined)).toBe(false);
+    for (const id of DEDICATED_OPENAI_COMPATIBLE_PROVIDER_IDS) {
+      expect(isGenericOpenAICompatibleProvider(id)).toBe(false);
+      expect(isGenericOpenAICompatibleProvider(id.toUpperCase())).toBe(false);
+    }
+  });
+
+  it("uses the registry endpointUrl when the credentials carry no endpoint", async () => {
+    process.env.OPENAI_API_KEY = "sk-openai-key";
+    const service = makeService("gateway");
+    service.chatState.persona.config.apiKey = "sk-gateway-key";
+    const getProvider = withRegistry(service, GATEWAY_URL);
+
+    await emitOneRequest(service);
+
+    expect(getProvider).toHaveBeenCalledWith("gateway");
+    expect(captures).toHaveLength(1);
+    expect(captures[0].url).toBe(`${GATEWAY_URL}/chat/completions`);
+    expect(captures[0].headers.authorization).toBe("Bearer sk-gateway-key");
+  });
+
+  it("finds a mixed-case registry id for a lowercased provider id", async () => {
+    const service = makeService("gateway");
+    service.chatState.persona.config.apiKey = "sk-gateway-key";
+    service.providerService = {
+      getProvider: jest.fn(async () => undefined),
+      getProviders: jest.fn(async () => [{ id: "Gateway", endpointUrl: GATEWAY_URL }]),
+    };
+
+    await emitOneRequest(service);
+
+    expect(captures[0].url).toBe(`${GATEWAY_URL}/chat/completions`);
+  });
+
+  it("prefers an endpoint from the credentials over the registry", async () => {
+    const service = makeService("gateway");
+    service.chatState.persona.config.apiKey = "sk-gateway-key";
+    service.chatState.persona.config.apiBaseURL = "https://other-gateway.example.com/v1";
+    const getProvider = withRegistry(service, GATEWAY_URL);
+
+    await emitOneRequest(service);
+
+    expect(getProvider).not.toHaveBeenCalled();
+    expect(captures[0].url).toBe("https://other-gateway.example.com/v1/chat/completions");
+  });
+
+  it("fails the turn when there is no base URL at all, sending nothing", async () => {
+    process.env.OPENAI_API_KEY = "sk-openai-key";
+    const service = makeService("gateway");
+    service.chatState.persona.config.apiKey = "sk-gateway-key";
+    withRegistry(service, undefined);
+
+    await expect(emitOneRequest(service)).rejects.toThrow(/Provider 'gateway' has no base URL/);
+    expect(captures).toHaveLength(0);
+  });
+
+  it("fails the turn without a registry, sending nothing", async () => {
+    const service = makeService("gateway");
+    service.chatState.persona.config.apiKey = "sk-gateway-key";
+
+    await expect(emitOneRequest(service)).rejects.toThrow(/no base URL/);
+    expect(captures).toHaveLength(0);
+  });
+
+  it("never borrows OPENAI_API_KEY for a gateway", async () => {
+    process.env.OPENAI_API_KEY = "sk-openai-key";
+    process.env.OPENAI_ADMIN_KEY = "sk-openai-admin-key";
+    const service = makeService("gateway");
+    withRegistry(service, GATEWAY_URL);
+
+    await expect(emitOneRequest(service)).rejects.toThrow(/Missing credentials/i);
+    expect(captures).toHaveLength(0);
+  });
+
+  describe("existing providers are unchanged", () => {
+    it("ollama keeps its own /v1 default and ignores the registry endpointUrl", async () => {
+      const service = makeService("ollama");
+      const getProvider = withRegistry(service, "http://localhost:11434");
+
+      await emitOneRequest(service);
+
+      expect(getProvider).not.toHaveBeenCalled();
+      expect(captures[0].url).toBe("http://localhost:11434/v1/chat/completions");
+    });
+
+    it("openai keeps api.openai.com and OPENAI_API_KEY", async () => {
+      process.env.OPENAI_API_KEY = "sk-openai-key";
+      const service = makeService("openai");
+      const getProvider = withRegistry(service, GATEWAY_URL);
+
+      await emitOneRequest(service);
+
+      expect(getProvider).not.toHaveBeenCalled();
+      expect(captures[0].url).toBe("https://api.openai.com/v1/chat/completions");
+      expect(captures[0].headers.authorization).toBe("Bearer sk-openai-key");
+    });
+
+    it("xai keeps api.x.ai and X_AI_API_KEY", async () => {
+      process.env.X_AI_API_KEY = "sk-xai-key";
+      const service = makeService("xai");
+      const getProvider = withRegistry(service, GATEWAY_URL);
+
+      await emitOneRequest(service);
+
+      expect(getProvider).not.toHaveBeenCalled();
+      expect(captures[0].url).toBe("https://api.x.ai/v1/chat/completions");
+      expect(captures[0].headers.authorization).toBe("Bearer sk-xai-key");
+    });
+  });
+
+  describe("short-lived keys (apiKeyProvider)", () => {
+    it("asks the key provider on every request instead of pinning a snapshot", async () => {
+      const service = makeService("gateway");
+      withRegistry(service, GATEWAY_URL);
+      let n = 0;
+      const apiKeyProvider = jest.fn(async () => `cmd-key-${++n}`);
+      service.chatState.persona.config.apiKey = "snapshot-key";
+      service.chatState.persona.config.apiKeyProvider = apiKeyProvider;
+
+      await service.initializeClient(service.chatState.persona);
+      for (let i = 0; i < 2; i++) {
+        try {
+          await service.ai.chat.completions.create({ model: "gpt-4o", messages: [{ role: "user", content: "hi" }] });
+        } catch {
+          /* recorder answers 400 */
+        }
+      }
+
+      expect(apiKeyProvider).toHaveBeenCalledTimes(2);
+      expect(captures.map((c) => c.headers.authorization)).toEqual(["Bearer cmd-key-1", "Bearer cmd-key-2"]);
+    });
+
+    it("still sends a plain string apiKey when no key provider is set", async () => {
+      const service = makeService("gateway");
+      withRegistry(service, GATEWAY_URL);
+      service.chatState.persona.config.apiKey = "sk-plain-key";
+
+      await service.initializeClient(service.chatState.persona);
+      for (let i = 0; i < 2; i++) {
+        try {
+          await service.ai.chat.completions.create({ model: "gpt-4o", messages: [{ role: "user", content: "hi" }] });
+        } catch {
+          /* recorder answers 400 */
+        }
+      }
+
+      expect(captures.map((c) => c.headers.authorization)).toEqual(["Bearer sk-plain-key", "Bearer sk-plain-key"]);
+    });
+
+    it("uses the key provider for a dedicated provider too (xai)", async () => {
+      process.env.X_AI_API_KEY = "sk-xai-env-key";
+      const service = makeService("xai");
+      service.chatState.persona.config.apiKeyProvider = async () => "short-lived-key";
+
+      await emitOneRequest(service);
+
+      expect(captures[0].url).toBe("https://api.x.ai/v1/chat/completions");
+      expect(captures[0].headers.authorization).toBe("Bearer short-lived-key");
+    });
+
+    it("fails the request when the key provider rejects, sending nothing", async () => {
+      const service = makeService("gateway");
+      withRegistry(service, GATEWAY_URL);
+      service.chatState.persona.config.apiKeyProvider = async () => {
+        throw new Error("sign-in expired");
+      };
+
+      await emitOneRequest(service);
+
+      expect(captures).toHaveLength(0);
+    });
+
+    it("ignores a non-function apiKeyProvider (e.g. from JSON config)", async () => {
+      const service = makeService("gateway");
+      withRegistry(service, GATEWAY_URL);
+      service.chatState.persona.config.apiKey = "sk-gateway-key";
+      service.chatState.persona.config.apiKeyProvider = "not-a-function";
+
+      await emitOneRequest(service);
+
+      expect(captures[0].headers.authorization).toBe("Bearer sk-gateway-key");
     });
   });
 });

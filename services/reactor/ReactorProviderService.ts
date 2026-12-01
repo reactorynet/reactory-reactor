@@ -1,6 +1,6 @@
 import Reactory from "@reactorynet/reactory-core";
 import { service } from "@reactory/server-core/application/decorators/service";
-import { IReactorProviderService, ReactorProviderAuthStatus, IModelContextLengthResolution } from "../../types/service.types";
+import { IReactorProviderService, ReactorProviderAuthStatus, IModelContextLengthResolution, type ApiKeyProvider } from "../../types/service.types";
 import { loadProviders, ProviderConfig, ProviderModelConfig, getCompatibleModels, findModelById, findMissingContextLengths } from "../../ai/providers/provider-loader";
 import {
   decryptCredentials,
@@ -72,6 +72,12 @@ export interface ResolvedCredentials {
   organization?: string;
   deploymentName?: string;
   apiVersion?: string;
+  /**
+   * Optional async key source for short-lived keys. When set, OpenAIService
+   * hands it to the SDK as `apiKey`, so every request gets a current key
+   * instead of the `apiKey` snapshot. No credential source sets it yet.
+   */
+  apiKeyProvider?: ApiKeyProvider;
   source: "session" | "user" | "app" | "persona" | "environment" | "none";
   [key: string]: any;
 }
@@ -169,6 +175,7 @@ class ReactorProviderService implements IReactorProviderService {
   context: Reactory.Server.IReactoryContext;
   private providers: Map<string, ProviderConfig> = new Map();
   private adapters: Map<string, any> = new Map();
+  private openaiCompatibleAdapterFactory?: (providerName: string, streamEndpoint: string) => unknown;
   private dbLoaded: boolean = false;
   private loadPromise: Promise<void> | null = null;
 
@@ -539,6 +546,8 @@ class ReactorProviderService implements IReactorProviderService {
         expiry: new Date(Date.now() + 3600 * 1000),
       }),
     };
+
+    this.openaiCompatibleAdapterFactory = openaiCompatibleAdapter;
 
     // Map provider IDs to their adapters
     this.adapters.set("openai", openaiCompatibleAdapter("OpenAI", "/api/reactor/stream"));
@@ -1103,8 +1112,21 @@ class ReactorProviderService implements IReactorProviderService {
     // Adapters are registered under lowercase provider-type keys (e.g. "ollama").
     // Provider IDs from the registry may be cased differently (e.g. "Ollama"),
     // so normalize before lookup to avoid returning undefined.
-    return this.adapters.get(providerId) ?? this.adapters.get(providerId?.toLowerCase());
+    const known = this.adapters.get(providerId) ?? this.adapters.get(providerId?.toLowerCase());
+    if (known || !providerId || !this.openaiCompatibleAdapterFactory) return known;
+
+    // Any provider id without a dedicated adapter is routed to OpenAIService by
+    // `executeProviderChat`, so its responses are OpenAI-shaped. Returning
+    // undefined here made every such turn fail with a TypeError on
+    // `adapter.adaptResponse` after the model had already answered.
+    const id = String(providerId).toLowerCase();
+    const provider = this.providers.get(providerId) ?? this.providers.get(id);
+    return this.openaiCompatibleAdapterFactory(
+      provider?.name || providerId,
+      `/api/reactor/stream/${encodeURIComponent(id)}`
+    );
   }
+
 
   /**
    * Provider types that have a wired structured-output implementation.
