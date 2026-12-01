@@ -477,6 +477,33 @@ describe('ReactorProviderService auth', () => {
       expect(user.authentications).toHaveLength(1);
     });
 
+    it('says credential encryption is not configured when REACTORY_CREDENTIAL_KEY is missing', async () => {
+      const { service, user } = await setup();
+      fetchHost.fetch = jest.fn(async (url: string | URL | Request) => {
+        const target = String(url);
+        if (target.endsWith('/.well-known/oauth-authorization-server')) return json(metadata);
+        if (target === metadata.device_authorization_endpoint) {
+          return json({ device_code: 'device-code-2', user_code: 'ABCD-5678', verification_uri: 'https://idp.example.com/activate', interval: 1 });
+        }
+        return json({ access_token: 'access-10', refresh_token: 'refresh-10', expires_in: 3600 });
+      }) as unknown as typeof fetch;
+      await service.startProviderSignIn('gateway');
+
+      const savedKey = process.env.REACTORY_CREDENTIAL_KEY;
+      delete process.env.REACTORY_CREDENTIAL_KEY;
+      jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 1_000);
+      try {
+        const result = await service.pollProviderSignIn('gateway');
+        expect(result.state).toBe('ERROR');
+        expect(result.message).toMatch(/REACTORY_CREDENTIAL_KEY/);
+        expect(JSON.stringify(result)).not.toMatch(/access-10|refresh-10/);
+      } finally {
+        process.env.REACTORY_CREDENTIAL_KEY = savedKey;
+        jest.restoreAllMocks();
+      }
+      expect(user.authentications).toHaveLength(0);
+    });
+
     it('refuses to start a sign-in for an API-key provider', async () => {
       const { service } = await setup();
       await expect(service.startProviderSignIn('openai')).rejects.toThrow(/does not use sign-in/);

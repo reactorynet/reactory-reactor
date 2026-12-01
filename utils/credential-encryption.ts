@@ -8,10 +8,21 @@ const PREFIX = 'enc:';
 /**
  * Derives a 32-byte key from the configured credential encryption key.
  */
+/**
+ * Raised when REACTORY_CREDENTIAL_KEY is missing. A distinct name lets callers
+ * report a configuration problem instead of a generic storage failure.
+ */
+export class CredentialKeyMissingError extends Error {
+  constructor() {
+    super('REACTORY_CREDENTIAL_KEY environment variable is not set');
+    this.name = 'CredentialKeyMissingError';
+  }
+}
+
 function deriveKey(): Buffer {
   const raw = process.env.REACTORY_CREDENTIAL_KEY;
   if (!raw) {
-    throw new Error('REACTORY_CREDENTIAL_KEY environment variable is not set');
+    throw new CredentialKeyMissingError();
   }
   return crypto.createHash('sha256').update(raw).digest();
 }

@@ -3,6 +3,7 @@ import { service } from "@reactory/server-core/application/decorators/service";
 import { IReactorProviderService, ReactorProviderAuthStatus, IModelContextLengthResolution, type ApiKeyProvider } from "../../types/service.types";
 import { loadProviders, ProviderConfig, ProviderModelConfig, getCompatibleModels, findModelById, findMissingContextLengths } from "../../ai/providers/provider-loader";
 import {
+  CredentialKeyMissingError,
   decryptCredentials,
   encryptCredentials,
 } from "../../utils/credential-encryption";
@@ -1802,6 +1803,13 @@ class ReactorProviderService implements IReactorProviderService {
       this.context?.error?.(
         `[ReactorProviderService] could not complete sign-in to ${providerId}: ${(err as Error)?.name ?? "Error"}`
       );
+      if (err instanceof CredentialKeyMissingError) {
+        return {
+          state: "ERROR",
+          message: `Signed in to ${provider.name}, but the server cannot store sign-ins: ` +
+            "credential encryption is not configured. An administrator must set REACTORY_CREDENTIAL_KEY.",
+        };
+      }
       return { state: "ERROR", message: `Signed in to ${provider.name}, but the sign-in could not be saved. Try again.` };
     }
     if (outcome.state !== "COMPLETE") return outcome;

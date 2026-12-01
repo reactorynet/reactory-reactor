@@ -164,6 +164,11 @@ GraphQL `ReactorProviderConfig.authMethod`):
 | `OAUTH_DEVICE` | each user signs in with the OAuth 2.0 Device Authorization Grant (RFC 8628) | Sign in / Sign out |
 | `NONE` | nobody (e.g. a local model server) | a note only |
 
+Stored credentials and sign-ins are encrypted with AES-256-GCM using a key
+derived from the `REACTORY_CREDENTIAL_KEY` environment variable. Set it on every
+server (e.g. `openssl rand -hex 32`) and keep it stable: without it nothing can
+be saved, and changing it makes the stored credentials unreadable.
+
 **`credentialFields`** (API_KEY only) are derived from the provider's
 `credentialRequirements`, then any further `credentialEnvVars` keys. Known keys
 get labels (`apiKey`, `endpoint`, `organization`, `deploymentName`, `apiVersion`,
