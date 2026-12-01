@@ -8,7 +8,7 @@ import ApiError from "@reactory/server-core/exceptions";
 import { PagingRequest } from "@reactory/server-core/database/types";
 import {
   ReactorGraphPerspective,
-  ReactorGraphPerspectiveFilters,
+  type ReactorGraphPerspectiveFilters,
   ReactorGraphViewMode,
   ReactorGraphViewport,
 } from "@reactory/server-modules/reactory-reactor/types/model.types";

@@ -9,7 +9,7 @@ import { ReactorProviderConfig } from "@reactory/server-modules/reactory-reactor
 import { ObjectId } from "mongodb";
 import { ChatSessionResourceManager } from "@reactory/server-modules/reactory-reactor/services/reactor/ChatSessionResourceManager";
 import {
-  ChatState,
+  type ChatState,
   MacroComponentDefinition,
   MacroToolDefinition,
   ToolApprovalMode,
@@ -17,7 +17,7 @@ import {
 import ApiError from "@reactory/server-core/exceptions";
 import Reactory from "@reactorynet/reactory-core";
 import logger from "@reactory/server-core/logging";
-import ReactorConversationModel, { ReactorConversation, ReactorConversationDocument } from "@reactory/server-modules/reactory-reactor/models/ReactorChatState";
+import ReactorConversationModel, { type ReactorConversation, ReactorConversationDocument } from "@reactory/server-modules/reactory-reactor/models/ReactorChatState";
 import { PromptMergeStrategy, StreamingMode } from "@reactory/server-modules/reactory-reactor/services/reactor/types/streaming.types";
 import ReactorConversationService from "@reactory/server-modules/reactory-reactor/services/reactor/ReactorConversationService";
 import resolveImageUrls from "@reactory/server-modules/reactory-reactor/utils/resolveImageUrls";

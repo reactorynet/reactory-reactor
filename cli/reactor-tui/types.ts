@@ -22,18 +22,18 @@ import {
   ToolApprovalMode,
   IQuestion,
 } from "@reactory/server-modules/reactory-reactor/ai/openai/types/chat";
-import { IAIPersona } from "@reactory/server-modules/reactory-reactor/types/service.types";
+import type { IAIPersona } from "@reactory/server-modules/reactory-reactor/types/service.types";
 
 // Re-export commonly used types
 export {
   StreamingMode,
-  StreamingEvent,
+  type StreamingEvent,
   StreamingEventType,
-  ChatState,
+  type ChatState,
   ToolApprovalMode,
-  MacroToolDefinition,
-  MacroComponentDefinition,
-  IAIPersona,
+  type MacroToolDefinition,
+  type MacroComponentDefinition,
+  type IAIPersona,
 };
 
 // ── Network Status ─────────────────────────────────────────────────────

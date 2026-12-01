@@ -4,7 +4,7 @@ import {
   AIStreamingCapabilities,
   AIStreamingEvent,
   IAIPersona,
-  IOpenAIServiceProps,
+  type IOpenAIServiceProps,
 } from "../../../types/service.types";
 import {
   AIChatParams,

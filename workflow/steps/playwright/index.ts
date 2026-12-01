@@ -10,9 +10,9 @@ import { PlaywrightStep } from './PlaywrightStep';
 
 export {
   BasePlaywrightStep,
-  PlaywrightScreenshotConfig,
-  ScreenshotArtifact,
-  PlaywrightBaseStepConfig,
+  type PlaywrightScreenshotConfig,
+  type ScreenshotArtifact,
+  type PlaywrightBaseStepConfig,
 } from './BasePlaywrightStep';
 
 export { PlaywrightSessionStep, PlaywrightNavigateStep, PlaywrightActionStep, PlaywrightEvaluateStep, PlaywrightInspectStep, PlaywrightScreenshotStep, PlaywrightStep };
