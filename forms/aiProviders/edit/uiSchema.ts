@@ -42,7 +42,7 @@ const uiSchema: Reactory.Schema.IFormUISchema = {
     {
       title: 'Access',
       icon: 'key',
-      fields: ['capabilities', 'roles', 'credentialRequirements', 'isEnabled'],
+      fields: ['authMethod', 'oauth', 'capabilities', 'roles', 'credentialRequirements', 'isEnabled'],
     },
     {
       title: 'Limits',
@@ -68,6 +68,8 @@ const uiSchema: Reactory.Schema.IFormUISchema = {
       defaultModel: { xs: 12, sm: 12, md: 6, lg: 6 },
     },
     // Access
+    { authMethod: { xs: 12, sm: 12, md: 6, lg: 6 } },
+    { oauth: { xs: 12 } },
     {
       capabilities: { xs: 12, sm: 12, md: 6, lg: 6 },
       roles: { xs: 12, sm: 12, md: 6, lg: 6 },
@@ -111,6 +113,34 @@ const uiSchema: Reactory.Schema.IFormUISchema = {
   },
   credentialRequirements: {
     'ui:widget': 'checkboxes',
+  },
+  authMethod: {
+    'ui:widget': 'select',
+  },
+  // Shown only for OAUTH_DEVICE (schema `dependencies`).
+  oauth: {
+    'ui:options': {
+      variant: 'section',
+    },
+    'ui:grid-layout': [
+      {
+        issuer: { xs: 12, sm: 12, md: 8, lg: 8 },
+        clientId: { xs: 12, sm: 12, md: 4, lg: 4 },
+      },
+      {
+        scopes: { xs: 12, sm: 12, md: 8, lg: 8 },
+        audience: { xs: 12, sm: 12, md: 4, lg: 4 },
+      },
+    ],
+    issuer: {
+      'ui:placeholder': 'https://idp.example.com/oauth2/default',
+    },
+    clientId: {
+      'ui:placeholder': 'example-client-id',
+    },
+    audience: {
+      'ui:placeholder': 'api://gateway',
+    },
   },
   isEnabled: {
     'ui:widget': 'checkbox',

@@ -47,6 +47,47 @@ type ReactorModelDefinition {
 }
 
 """
+How users authenticate to a provider.
+"""
+enum ReactorProviderAuthMethod {
+  "User or app pastes credentials (the default)."
+  API_KEY
+  "Each user signs in with the OAuth 2.0 Device Authorization Grant (RFC 8628)."
+  OAUTH_DEVICE
+  "No credentials (e.g. a local model server)."
+  NONE
+}
+
+"Non-secret settings of a public OAuth client. Configured by an admin on the provider."
+type ReactorProviderOAuthConfig {
+  "https URL; endpoints come from discovery"
+  issuer: String!
+  clientId: String!
+  scopes: [String!]!
+  audience: String
+}
+
+input ReactorProviderOAuthConfigInput {
+  issuer: String!
+  clientId: String!
+  scopes: [String!]!
+  audience: String
+}
+
+"One credential input the configure dialog should render, derived from the provider."
+type ReactorProviderCredentialField {
+  "Key in the credentials JSON: apiKey | endpoint | organization | deploymentName | apiVersion | ..."
+  name: String!
+  label: String!
+  "Render as a password; never echoed back."
+  secret: Boolean!
+  required: Boolean!
+  "For `endpoint`, the provider's endpointUrl."
+  placeholder: String
+  description: String
+}
+
+"""
 Configuration for a specific AI provider integration.
 """
 type ReactorProviderConfig {
@@ -65,6 +106,12 @@ type ReactorProviderConfig {
   credentialRequirements: [String]
   authComponentFqn: String
   isEnabled: Boolean
+  "How users authenticate. Defaults to API_KEY."
+  authMethod: ReactorProviderAuthMethod!
+  "Present only when authMethod is OAUTH_DEVICE."
+  oauth: ReactorProviderOAuthConfig
+  "Credential inputs for the configure dialog. Empty for OAUTH_DEVICE and NONE."
+  credentialFields: [ReactorProviderCredentialField!]!
 }
 
 """
@@ -259,6 +306,8 @@ input ReactorCreateAiProviderInput {
   roles: [String!]
   rateLimits: ReactorProviderRateLimitsInput
   isEnabled: Boolean
+  authMethod: ReactorProviderAuthMethod
+  oauth: ReactorProviderOAuthConfigInput
 }
 
 input ReactorUpdateAiProviderInput {
@@ -274,6 +323,8 @@ input ReactorUpdateAiProviderInput {
   roles: [String!]
   rateLimits: ReactorProviderRateLimitsInput
   isEnabled: Boolean
+  authMethod: ReactorProviderAuthMethod
+  oauth: ReactorProviderOAuthConfigInput
 }
 
 input ReactorCreateAiModelInput {

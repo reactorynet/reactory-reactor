@@ -7,6 +7,12 @@ import {
   encryptCredentials,
 } from "../../utils/credential-encryption";
 import { ReactorPostgresDataSource, ReactoryAiProvider, ReactoryAiModel, seedAiProviders } from "../../models";
+import {
+  normalizeAuthMethod,
+  normalizeOAuthConfig,
+  resolveProviderAuthSettings,
+  type ProviderAuthMethod,
+} from "../../ai/providers/provider-auth";
 
 const AUTH_KEY_PREFIX = "ai-provider:";
 
@@ -126,6 +132,8 @@ function entityToProviderConfig(entity: ReactoryAiProvider): ProviderConfig {
     authComponentFqn: entity.authComponentFqn,
     roles: entity.roles || ['USER'],
     rateLimits: entity.rateLimits,
+    authMethod: normalizeAuthMethod(entity.authMethod),
+    ...(entity.oauthConfig ? { oauth: normalizeOAuthConfig(entity.oauthConfig) } : {}),
     status: {
       available: entity.status?.available ?? false,
       lastChecked: entity.status?.lastChecked ? new Date(entity.status.lastChecked) : new Date(),
@@ -618,6 +626,8 @@ class ReactorProviderService implements IReactorProviderService {
         entity.roles = providerConfig.roles || ['USER'];
         entity.rateLimits = providerConfig.rateLimits;
         entity.status = providerConfig.status;
+        entity.authMethod = normalizeAuthMethod(providerConfig.authMethod);
+        entity.oauthConfig = providerConfig.oauth ?? null;
         await repo.save(entity);
       } catch (err) {
         this.context?.warn?.(`[ReactorProviderService] registerProvider DB sync failed: ${(err as Error)?.message}`);
@@ -664,6 +674,10 @@ class ReactorProviderService implements IReactorProviderService {
       throw new Error("Provider id and name are required");
     }
     const id = input.id.trim();
+    const auth = resolveProviderAuthSettings({ authMethod: input.authMethod, oauth: input.oauth });
+    const authMethod: ProviderAuthMethod = auth.authMethod ?? "API_KEY";
+    // A sign-in provider has no server credentials to probe; each user signs in.
+    const initiallyAvailable = authMethod === "OAUTH_DEVICE";
     if (ReactorPostgresDataSource.isInitialized) {
       const repo = ReactorPostgresDataSource.getRepository(ReactoryAiProvider);
       const existing = await repo.findOne({ where: { id } });
@@ -684,8 +698,10 @@ class ReactorProviderService implements IReactorProviderService {
       entity.capabilities = input.capabilities || [];
       entity.roles = input.roles || ['USER'];
       entity.rateLimits = input.rateLimits;
+      entity.authMethod = authMethod;
+      entity.oauthConfig = auth.oauth ?? null;
       entity.status = input.status || {
-        available: false,
+        available: initiallyAvailable,
         lastChecked: new Date(),
         uptime: 99.9,
         responseTime: 350,
@@ -715,9 +731,11 @@ class ReactorProviderService implements IReactorProviderService {
       roles: input.roles || ['USER'],
       rateLimits: input.rateLimits,
       isEnabled: input.isEnabled !== false,
+      authMethod,
+      ...(auth.oauth ? { oauth: auth.oauth } : {}),
       models: [],
       status: {
-        available: false,
+        available: initiallyAvailable,
         lastChecked: new Date(),
         uptime: 99.9,
         responseTime: 350,
@@ -738,6 +756,12 @@ class ReactorProviderService implements IReactorProviderService {
       if (!entity) {
         throw new Error(`Provider '${id}' not found`);
       }
+      const auth = resolveProviderAuthSettings(
+        { authMethod: input.authMethod, oauth: input.oauth },
+        { authMethod: entity.authMethod, oauth: entity.oauthConfig }
+      );
+      if (auth.authMethod !== undefined) entity.authMethod = auth.authMethod;
+      if (auth.oauth !== undefined) entity.oauthConfig = auth.oauth;
       if (input.name !== undefined) entity.name = input.name;
       if (input.description !== undefined) entity.description = input.description;
       if (input.providerType !== undefined) entity.providerType = input.providerType;
@@ -759,6 +783,12 @@ class ReactorProviderService implements IReactorProviderService {
 
     const provider = this.providers.get(id);
     if (!provider) throw new Error(`Provider '${id}' not found`);
+    const auth = resolveProviderAuthSettings(
+      { authMethod: input.authMethod, oauth: input.oauth },
+      { authMethod: provider.authMethod, oauth: provider.oauth }
+    );
+    if (auth.authMethod !== undefined) provider.authMethod = auth.authMethod;
+    if (auth.oauth !== undefined) provider.oauth = auth.oauth ?? undefined;
     if (input.name !== undefined) provider.name = input.name;
     if (input.description !== undefined) provider.description = input.description;
     if (input.providerType !== undefined) provider.providerType = input.providerType;

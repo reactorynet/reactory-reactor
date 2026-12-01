@@ -171,6 +171,27 @@ const AiProviderWorkflow = (props: IAiProviderWorkflowProps): IAiProviderWorkflo
       input.isEnabled = source.isEnabled !== false;
     }
 
+    // Auth method, and the OAuth client settings only when users sign in. The
+    // config is rebuilt field by field: a grid row carries `__typename`, and a
+    // half-filled object left over from another method would fail the input type.
+    if (typeof source.authMethod === 'string' && source.authMethod) {
+      input.authMethod = source.authMethod;
+    }
+    if (source.authMethod === 'OAUTH_DEVICE' && source.oauth && typeof source.oauth === 'object') {
+      const scopes: string[] = (Array.isArray(source.oauth.scopes)
+        ? source.oauth.scopes
+        : `${source.oauth.scopes || ''}`.split(/[\s,]+/)
+      )
+        .map((scope: unknown) => `${scope ?? ''}`.trim())
+        .filter((scope: string) => scope.length > 0);
+      input.oauth = {
+        issuer: `${source.oauth.issuer || ''}`.trim(),
+        clientId: `${source.oauth.clientId || ''}`.trim(),
+        scopes,
+      };
+      if (source.oauth.audience) input.oauth.audience = `${source.oauth.audience}`.trim();
+    }
+
     // Provider id is immutable once created.
     if (isEdit) delete input.id;
     return input;

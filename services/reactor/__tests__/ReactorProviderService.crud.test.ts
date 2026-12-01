@@ -106,6 +106,23 @@ describe('ReactorProviderService CRUD & DB Integration', () => {
       expect(providerAfter?.models.find((m) => m.id === 'gpt-test-model')).toBeUndefined();
     });
 
+    it('validates and keeps auth settings in-memory when DB is not initialized', async () => {
+      await expect(
+        service.createProvider({ id: 'gw-bad', name: 'Bad', authMethod: 'OAUTH_DEVICE', oauth: { issuer: 'https://idp.example.com', clientId: '', scopes: ['openid'] } })
+      ).rejects.toThrow(/client id/);
+
+      const created = await service.createProvider({
+        id: 'gw-mem',
+        name: 'Gateway',
+        authMethod: 'OAUTH_DEVICE',
+        oauth: { issuer: 'https://idp.example.com/oauth2/default', clientId: 'example-client-id', scopes: ['openid'] },
+      });
+      expect(created.authMethod).toBe('OAUTH_DEVICE');
+      const updated = await service.updateProvider('gw-mem', { authMethod: 'NONE' });
+      expect(updated.authMethod).toBe('NONE');
+      await expect(service.updateProvider('gw-mem', { authMethod: 'PASSWORD' })).rejects.toThrow(/Unknown auth method/);
+    });
+
     it('creates and deletes provider in-memory when DB is not initialized', async () => {
       await service.createProvider({
         id: 'temp-provider',
@@ -161,6 +178,69 @@ describe('ReactorProviderService CRUD & DB Integration', () => {
           name: 'New Name',
         })
       );
+    });
+
+    it('stores the auth method and validated OAuth settings, and maps them back', async () => {
+      const created = await service.createProvider({
+        id: 'gateway',
+        name: 'Example Gateway',
+        providerType: 'openai',
+        endpointUrl: 'https://gateway.example.com/v1',
+        authMethod: 'OAUTH_DEVICE',
+        oauth: {
+          issuer: 'https://idp.example.com/oauth2/default',
+          clientId: 'example-client-id',
+          scopes: ['openid email', 'offline_access', 'gateway'],
+        },
+      });
+
+      const saved = inMemoryDb.find((p) => p.id === 'gateway');
+      expect(saved?.authMethod).toBe('OAUTH_DEVICE');
+      expect(saved?.oauthConfig).toEqual({
+        issuer: 'https://idp.example.com/oauth2/default',
+        clientId: 'example-client-id',
+        scopes: ['openid', 'email', 'offline_access', 'gateway'],
+      });
+      expect(saved?.status.available).toBe(true);
+      expect(created.authMethod).toBe('OAUTH_DEVICE');
+      expect(created.oauth?.scopes).toEqual(['openid', 'email', 'offline_access', 'gateway']);
+    });
+
+    it('rejects an OAuth provider whose issuer is not https', async () => {
+      await expect(
+        service.createProvider({
+          id: 'gateway',
+          name: 'Example Gateway',
+          authMethod: 'OAUTH_DEVICE',
+          oauth: { issuer: 'http://idp.example.com', clientId: 'example-client-id', scopes: ['openid'] },
+        })
+      ).rejects.toThrow(/https/);
+      expect(inMemoryDb.find((p) => p.id === 'gateway')).toBeUndefined();
+    });
+
+    it('validates a switch to OAUTH_DEVICE against the stored settings on update', async () => {
+      const existingEntity = new ReactoryAiProvider();
+      existingEntity.id = 'gateway';
+      existingEntity.name = 'Example Gateway';
+      existingEntity.authMethod = 'API_KEY';
+      existingEntity.models = [];
+      inMemoryDb.push(existingEntity);
+
+      await expect(service.updateProvider('gateway', { authMethod: 'OAUTH_DEVICE' })).rejects.toThrow(/OAuth settings/);
+      expect(existingEntity.authMethod).toBe('API_KEY');
+      expect(mockProviderRepo.save).not.toHaveBeenCalledWith(expect.objectContaining({ id: 'gateway' }));
+
+      await service.updateProvider('gateway', { authMethod: 'OAUTH_DEVICE', oauth: {
+          issuer: 'https://idp.example.com/oauth2/default',
+          clientId: 'example-client-id',
+          scopes: ['openid email', 'offline_access', 'gateway'],
+        } });
+      expect(existingEntity.authMethod).toBe('OAUTH_DEVICE');
+      expect(existingEntity.oauthConfig?.clientId).toBe('example-client-id');
+
+      await service.updateProvider('gateway', { authMethod: 'API_KEY' });
+      expect(existingEntity.authMethod).toBe('API_KEY');
+      expect((await service.getProvider('gateway'))?.authMethod).toBe('API_KEY');
     });
 
     it('deletes provider from PostgreSQL', async () => {

@@ -225,4 +225,57 @@ describe('ReactorProvidersResolver CRUD & Admin Queries/Mutations', () => {
       expect(result).toEqual({ providersCount: 10, modelsCount: 45 });
     });
   });
+  describe('auth fields on ReactorProviderConfig', () => {
+    const oauth = {
+      issuer: 'https://idp.example.com/oauth2/default',
+      clientId: 'example-client-id',
+      scopes: ['openid', 'email', 'offline_access', 'gateway'],
+    };
+
+    it('defaults authMethod to API_KEY', () => {
+      expect(resolver.ReactorProviderConfigAuthMethod({})).toBe('API_KEY');
+      expect(resolver.ReactorProviderConfigAuthMethod({ authMethod: 'OAUTH_DEVICE' })).toBe('OAUTH_DEVICE');
+    });
+
+    it('exposes oauth only for OAUTH_DEVICE', () => {
+      expect(resolver.ReactorProviderConfigOAuth({ authMethod: 'OAUTH_DEVICE', oauth })).toEqual(oauth);
+      expect(resolver.ReactorProviderConfigOAuth({ authMethod: 'API_KEY', oauth })).toBeNull();
+      expect(resolver.ReactorProviderConfigOAuth({ authMethod: 'OAUTH_DEVICE' })).toBeNull();
+    });
+
+    it('derives credentialFields, empty for OAUTH_DEVICE and NONE', () => {
+      expect(
+        resolver.ReactorProviderConfigCredentialFields({
+          endpointUrl: 'https://gateway.example.com/v1',
+          credentialRequirements: ['apiKey'],
+          credentialEnvVars: { apiKey: 'GATEWAY_API_KEY', endpoint: 'GATEWAY_URL' },
+        })
+      ).toEqual([
+        { name: 'apiKey', label: 'API key', secret: true, required: true },
+        {
+          name: 'endpoint',
+          label: 'Endpoint URL',
+          secret: false,
+          required: false,
+          placeholder: 'https://gateway.example.com/v1',
+          description: 'Leave blank to use the provider default.',
+        },
+      ]);
+      expect(resolver.ReactorProviderConfigCredentialFields({ authMethod: 'OAUTH_DEVICE', oauth })).toEqual([]);
+      expect(resolver.ReactorProviderConfigCredentialFields({ authMethod: 'NONE' })).toEqual([]);
+    });
+
+    it('wires the property resolvers into the resolver map', () => {
+      const map = (resolver as unknown as { resolver: Record<string, Record<string, unknown>> }).resolver.ReactorProviderConfig;
+      expect(Object.keys(map)).toEqual(expect.arrayContaining(['authMethod', 'oauth', 'credentialFields']));
+    });
+
+    it('passes authMethod and oauth through create and update', async () => {
+      const input = { id: 'gateway', name: 'Example Gateway', authMethod: 'OAUTH_DEVICE', oauth };
+      await resolver.ReactorCreateAiProvider({}, { input }, mockContext);
+      expect(mockProviderService.createProvider).toHaveBeenCalledWith(input);
+      await resolver.ReactorUpdateAiProvider({}, { id: 'gateway', input: { authMethod: 'API_KEY' } }, mockContext);
+      expect(mockProviderService.updateProvider).toHaveBeenCalledWith('gateway', { authMethod: 'API_KEY' });
+    });
+  });
 });

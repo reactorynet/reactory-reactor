@@ -12,6 +12,18 @@ import ReactorForms from '../index';
  * inert. These tests assert that every FQN the grid resolves at runtime is
  * actually shipped in the form's `modules` bundle.
  */
+/** The parts of the editor JSON schema the tests read. */
+interface SchemaNode {
+  enum?: string[];
+  default?: unknown;
+  required?: string[];
+  properties?: Record<string, SchemaNode>;
+}
+interface EditorSchema {
+  properties: Record<string, SchemaNode>;
+  dependencies?: Record<string, { oneOf?: SchemaNode[] }>;
+}
+
 describe('AI provider forms', () => {
   const moduleIds = (AiProvidersGridForm.modules || []).map((m: any) => m.id);
 
@@ -88,8 +100,13 @@ describe('AI provider forms', () => {
     expect(layout.map((tab) => tab.title)).toEqual(['Identity', 'Connection', 'Access', 'Limits']);
 
     // Every field named by a tab must exist in the schema, otherwise the tab
-    // (or the field) would silently vanish from the editor.
-    const schemaProperties = Object.keys((AiProviderEditForm.schema as any).properties);
+    // (or the field) would silently vanish from the editor. Fields a
+    // `dependencies` branch adds (the OAuth settings) count as schema fields.
+    const schema = AiProviderEditForm.schema as unknown as EditorSchema;
+    const dependencyProperties = Object.values(schema.dependencies || {}).flatMap((dependency) =>
+      (dependency.oneOf || []).flatMap((branch) => Object.keys(branch.properties || {}))
+    );
+    const schemaProperties = Array.from(new Set([...Object.keys(schema.properties), ...dependencyProperties]));
     const tabFields = layout.flatMap((tab) => tab.fields ?? []);
     tabFields.forEach((field) => expect(schemaProperties).toContain(field));
 
@@ -112,6 +129,31 @@ describe('AI provider forms', () => {
     expect(rowFor('id')).toBe(rowFor('name'));
     expect(rowFor('endpointUrl')).toBe(rowFor('apiVersion'));
     expect(rowFor('capabilities')).toBe(rowFor('roles'));
+  });
+
+  it('offers the auth methods and shows OAuth settings only for OAUTH_DEVICE', () => {
+    const schema = AiProviderEditForm.schema as unknown as EditorSchema;
+    expect(schema.properties.authMethod.enum).toEqual(['API_KEY', 'OAUTH_DEVICE', 'NONE']);
+    expect(schema.properties.authMethod.default).toBe('API_KEY');
+    expect(schema.properties.oauth).toBeUndefined();
+
+    const branches = schema.dependencies?.authMethod?.oneOf ?? [];
+    const oauthBranch = branches.find((branch) => branch.properties?.authMethod?.enum?.includes('OAUTH_DEVICE'));
+    const otherBranch = branches.find((branch) => branch.properties?.authMethod?.enum?.includes('API_KEY'));
+    expect(otherBranch?.properties?.oauth).toBeUndefined();
+    expect(otherBranch?.properties?.authMethod?.enum).toEqual(['API_KEY', 'NONE']);
+    expect(oauthBranch?.required).toEqual(['oauth']);
+    expect(Object.keys(oauthBranch?.properties?.oauth?.properties ?? {})).toEqual(['issuer', 'clientId', 'scopes', 'audience']);
+    expect(oauthBranch?.properties?.oauth?.required).toEqual(['issuer', 'clientId', 'scopes']);
+    // A public client: nothing secret is configured on the provider.
+    expect(JSON.stringify(oauthBranch?.properties?.oauth)).not.toMatch(/secret/i);
+
+    // Both create and edit forms submit the auth fields.
+    const graph = AiProviderEditForm.graphql as unknown as { mutation: { edit: { variables: Record<string, string> } } };
+    const variables = graph.mutation.edit.variables;
+    expect(variables['formData.authMethod']).toBe('input.authMethod');
+    expect(variables['formData.oauth']).toBe('input.oauth');
+    expect((AiProviderCreateForm.schema as unknown as EditorSchema).properties.authMethod).toBeDefined();
   });
 
   it('locks the provider id in edit mode and requires it when creating', () => {

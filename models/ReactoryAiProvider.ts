@@ -8,6 +8,7 @@ import {
   Index,
 } from 'typeorm';
 import ReactoryAiModel from './ReactoryAiModel';
+import type { ProviderAuthMethod, ProviderOAuthConfig } from '../ai/providers/provider-auth';
 
 export interface ProviderRateLimitsJson {
   requestsPerMinute?: number;
@@ -55,6 +56,20 @@ export default class ReactoryAiProvider {
 
   @Column({ type: 'jsonb', default: () => "'{}'" })
   credentialEnvVars: Record<string, string>;
+
+  /**
+   * How users authenticate: `API_KEY` (default), `OAUTH_DEVICE` or `NONE`.
+   * Added by migration AddProviderAuthMethod20261201120000.
+   */
+  @Column({ type: 'varchar', length: 32, default: 'API_KEY' })
+  authMethod: ProviderAuthMethod;
+
+  /**
+   * Public OAuth client settings for `OAUTH_DEVICE`: `{issuer, clientId, scopes, audience?}`.
+   * Non-secret: the device flow uses a public client, so there is no client secret.
+   */
+  @Column({ type: 'jsonb', nullable: true })
+  oauthConfig?: ProviderOAuthConfig | null;
 
   @Column('text', { array: true, default: '{}' })
   capabilities: string[];

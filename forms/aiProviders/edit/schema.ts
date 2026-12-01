@@ -10,6 +10,45 @@ import Reactory from '@reactorynet/reactory-core';
  * resolved first. Registering distinct form ids - reactor.AiProviderEdit and
  * reactor.AiProviderCreate - keeps create and edit schemas deterministic.
  */
+/** Auth methods, as the GraphQL enum `ReactorProviderAuthMethod`. */
+export const AUTH_METHOD_OPTIONS = ['API_KEY', 'OAUTH_DEVICE', 'NONE'];
+
+/**
+ * OAuth client settings, shown only when the auth method is OAUTH_DEVICE (via
+ * the `dependencies` below). A public client: there is no client secret.
+ */
+export const OAuthConfigSchema = {
+  type: 'object',
+  title: 'OAuth sign-in',
+  description:
+    'Users sign in with the OAuth 2.0 device flow. Endpoints are discovered from the issuer. Include offline_access so the sign-in can be kept.',
+  required: ['issuer', 'clientId', 'scopes'],
+  properties: {
+    issuer: {
+      type: 'string',
+      title: 'Issuer',
+      description: 'https URL of the authorization server, e.g. https://idp.example.com/oauth2/default',
+    },
+    clientId: {
+      type: 'string',
+      title: 'Client ID',
+      description: 'A public client with the device authorization grant enabled.',
+    },
+    scopes: {
+      type: 'array',
+      title: 'Scopes',
+      minItems: 1,
+      items: { type: 'string' },
+      default: ['openid', 'email', 'offline_access'],
+    },
+    audience: {
+      type: 'string',
+      title: 'Audience',
+      description: 'Optional. Sent as the audience parameter when the IdP needs one.',
+    },
+  },
+};
+
 const buildSchema = (isEdit: boolean): Reactory.Schema.AnySchema => ({
   type: 'object',
   title: isEdit ? 'Edit AI Provider' : 'New AI Provider',
@@ -95,6 +134,13 @@ const buildSchema = (isEdit: boolean): Reactory.Schema.AnySchema => ({
         enum: ['USER', 'ADMIN'],
       },
     },
+    authMethod: {
+      type: 'string',
+      title: 'Authentication',
+      enum: AUTH_METHOD_OPTIONS,
+      enumNames: ['API key', 'OAuth device sign-in (per user)', 'None'],
+      default: 'API_KEY',
+    },
     credentialRequirements: {
       type: 'array',
       title: 'Credential Requirements',
@@ -117,6 +163,20 @@ const buildSchema = (isEdit: boolean): Reactory.Schema.AnySchema => ({
       type: 'boolean',
       title: 'Enabled',
       default: true,
+    },
+  },
+  dependencies: {
+    authMethod: {
+      oneOf: [
+        { properties: { authMethod: { enum: ['API_KEY', 'NONE'] } } },
+        {
+          properties: {
+            authMethod: { enum: ['OAUTH_DEVICE'] },
+            oauth: OAuthConfigSchema,
+          },
+          required: ['oauth'],
+        },
+      ],
     },
   },
 });
