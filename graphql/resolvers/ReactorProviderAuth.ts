@@ -4,12 +4,24 @@ import {
   resolver,
 } from "@reactory/server-core/models/graphql/decorators/resolver";
 import { IReactorProviderService } from "@reactory/server-modules/reactory-reactor/types/service.types";
+import ApiError from "@reactory/server-core/exceptions";
+
+const providerServiceOf = (context: Reactory.Server.IReactoryContext): IReactorProviderService =>
+  context.getService<IReactorProviderService>("reactor.ReactorProviderService@1.0.0");
+
+/** Sign-in is always for the calling user; there is nothing to do without one. */
+const requireUser = (context: Reactory.Server.IReactoryContext): void => {
+  if (!context.user) {
+    throw new ApiError("Authentication required", { code: "UNAUTHORIZED" });
+  }
+};
 
 /**
  * Thin GraphQL resolver layer for provider authentication.
  * All auth logic (encryption, user.authentications writes, partner.auth_config
- * admin updates, single-default enforcement, non-secret echo) lives in
- * ReactorProviderService. The resolver only marshals args and returns.
+ * admin updates, single-default enforcement, non-secret echo, OAuth device
+ * sign-in) lives in ReactorProviderService. The resolver only marshals args
+ * and returns.
  */
 // @ts-ignore - resolver() is a marker decorator; same pattern used in ReactorProviders.ts
 @resolver
@@ -57,6 +69,36 @@ class ReactorProviderAuthResolver {
       "reactor.ReactorProviderService@1.0.0"
     );
     return providerService.removeProviderAuth(args.input.providerId);
+  }
+
+  @mutation("ReactorStartProviderSignIn")
+  async ReactorStartProviderSignIn(
+    _: unknown,
+    args: { providerId: string },
+    context: Reactory.Server.IReactoryContext
+  ) {
+    requireUser(context);
+    return providerServiceOf(context).startProviderSignIn(args.providerId);
+  }
+
+  @mutation("ReactorPollProviderSignIn")
+  async ReactorPollProviderSignIn(
+    _: unknown,
+    args: { providerId: string },
+    context: Reactory.Server.IReactoryContext
+  ) {
+    requireUser(context);
+    return providerServiceOf(context).pollProviderSignIn(args.providerId);
+  }
+
+  @mutation("ReactorProviderSignOut")
+  async ReactorProviderSignOut(
+    _: unknown,
+    args: { providerId: string },
+    context: Reactory.Server.IReactoryContext
+  ) {
+    requireUser(context);
+    return providerServiceOf(context).signOutProvider(args.providerId);
   }
 }
 

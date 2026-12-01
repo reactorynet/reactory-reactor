@@ -1783,8 +1783,25 @@ export interface IReactorProviderService extends Reactory.Service.IReactoryServi
 
   /**
    * Removes provider authentication credentials for the current user.
+   * For an OAUTH_DEVICE provider this is a sign-out (revoke + remove).
    */
   removeProviderAuth(providerId: string): Promise<boolean>;
+
+  /**
+   * Starts an OAuth device sign-in (RFC 8628) for the current user. The device
+   * code stays on the server.
+   */
+  startProviderSignIn(providerId: string): Promise<ReactorProviderSignInChallenge>;
+
+  /**
+   * Polls a pending device sign-in once; enforces the minimum interval.
+   */
+  pollProviderSignIn(providerId: string): Promise<ReactorProviderSignInResult>;
+
+  /**
+   * Revokes the stored refresh token (best effort) and removes the user's sign-in.
+   */
+  signOutProvider(providerId: string): Promise<boolean>;
 
   /**
    * Resolves provider credentials using priority:
@@ -1916,6 +1933,7 @@ export interface IModelContextLengthResolution {
  */
 export interface ReactorProviderAuthStatus {
   provider: string;
+  /** For OAUTH_DEVICE, the same as `signedIn`. */
   configured: boolean;
   isDefault: boolean;
   isAppDefault: boolean;
@@ -1923,6 +1941,37 @@ export interface ReactorProviderAuthStatus {
   endpoint?: string;
   organization?: string;
   maskedKeyHint?: string;
+  /** `API_KEY` | `OAUTH_DEVICE` | `NONE`. */
+  authMethod: "API_KEY" | "OAUTH_DEVICE" | "NONE";
+  /** Names of secret credential fields that have a stored value. Never the values. */
+  storedSecretFields: string[];
+  /** Stored non-secret credential values by field name. Never secrets. */
+  fieldValues?: Record<string, unknown> | null;
+  /** OAUTH_DEVICE: a refresh token is stored for this user. */
+  signedIn: boolean;
+  /** OAUTH_DEVICE: email or subject from the token, for display. */
+  signedInAs?: string | null;
+  /** OAUTH_DEVICE: when the stored sign-in ends, if the IdP said. */
+  sessionExpiresAt?: Date | null;
+}
+
+/** A started device sign-in (`ReactorProviderSignInChallenge`). Never carries the device code. */
+export interface ReactorProviderSignInChallenge {
+  providerId: string;
+  userCode: string;
+  verificationUri: string;
+  verificationUriComplete?: string;
+  expiresAt: Date;
+  intervalSeconds: number;
+}
+
+/** One poll of a device sign-in (`ReactorProviderSignInResult`). */
+export interface ReactorProviderSignInResult {
+  state: "PENDING" | "SLOW_DOWN" | "COMPLETE" | "EXPIRED" | "DENIED" | "ERROR";
+  /** Written for end users. */
+  message?: string;
+  /** Present when COMPLETE. */
+  auth?: ReactorProviderAuthStatus;
 }
 
 /**
