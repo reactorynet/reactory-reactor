@@ -1,3 +1,4 @@
+import type ReactorVoiceService from '../../services/reactor/voice/ReactorVoiceService';
 import {
   mutation,
   query,
@@ -1472,6 +1473,9 @@ class ReactorChatResolver {
         sttEnabled?: boolean;
         voice?: string;
         sttLanguage?: string;
+        language?: string;
+        providerId?: string;
+        engine?: string;
         chatSessionId?: string;
       };
     },
@@ -1497,13 +1501,20 @@ class ReactorChatResolver {
         chatSessionId = session?.id || session?._id?.toString();
       }
 
+      const resolution = input.ttsEnabled === false ? null : await context
+        .getService<ReactorVoiceService>('reactor.ReactorVoiceService@1.0.0').resolve(input);
+
       return {
         __typename: "ReactorVoiceSession",
         chatSessionId,
         personaId: input.personaId,
         ttsEnabled: input.ttsEnabled !== false,
         sttEnabled: input.sttEnabled !== false,
-        voice: input.voice || null,
+        voice: resolution?.available ? resolution.voiceId : null,
+        providerId: resolution?.available ? resolution.providerId : null,
+        engine: resolution?.available ? resolution.engine : null,
+        language: resolution?.requestedLanguage || input.language || null,
+        speechAvailable: resolution?.available || false,
         sttLanguage: input.sttLanguage || null,
         ttsStreamUrl: speechService.getTTSStreamUrl(),
         sttStreamUrl: speechService.getSTTStreamUrl(),
@@ -1542,6 +1553,10 @@ class ReactorChatResolver {
         personaId: string;
         synthesizeResponse?: boolean;
         voice?: string;
+        language?: string;
+        providerId?: string;
+        engine?: string;
+        speed?: number;
       };
     },
     context: Reactory.Server.IReactoryContext
@@ -1579,13 +1594,28 @@ class ReactorChatResolver {
       let audioFormat: string | null = null;
       let audioDuration: number | null = null;
 
+      let speechError: string | null = null;
+      let voiceMetadata: any = {};
       if (args.input.synthesizeResponse && responseContent) {
-        const synthesis = await speechService.synthesize(responseContent, {
-          voice: args.input.voice,
-        });
-        audioBase64 = synthesis.audioBuffer.toString('base64');
-        audioFormat = synthesis.format;
-        audioDuration = synthesis.duration;
+        try {
+          const voiceService = context.getService<ReactorVoiceService>('reactor.ReactorVoiceService@1.0.0');
+          const { audio, resolution } = await voiceService.synthesize(responseContent, args.input);
+          voiceMetadata = resolution.available ? {
+            voice: resolution.voiceId, providerId: resolution.providerId,
+            engine: resolution.engine, language: resolution.requestedLanguage,
+          } : { language: resolution.requestedLanguage };
+          if (audio) {
+            audioBase64 = audio.audioBuffer.toString('base64');
+            audioFormat = audio.format;
+            audioDuration = audio.duration;
+          } else {
+            speechError = 'No compatible speech voice is available';
+          }
+        } catch (error) {
+          // Speech failure must not discard an already generated text response.
+          speechError = 'Speech synthesis is unavailable';
+          context.warn?.('Voice response synthesis failed', { error: error.message });
+        }
       }
 
       return {
@@ -1596,6 +1626,8 @@ class ReactorChatResolver {
         audioBase64,
         audioFormat,
         audioDuration,
+        speechError,
+        ...voiceMetadata,
         timestamp: new Date(),
       };
     } catch (error) {

@@ -7,6 +7,7 @@ module.exports = {
   testEnvironment: 'node',
   testMatch: [
     '<rootDir>/__tests__/unit/AgentVoice.unit.test.ts',
+    '<rootDir>/__tests__/unit/ReactorVoiceService.unit.test.ts',
     '<rootDir>/__tests__/unit/PersonaLoaderPrompts.unit.test.ts',
     '<rootDir>/__tests__/unit/PersonaProfileLayers.unit.test.ts',
   ],

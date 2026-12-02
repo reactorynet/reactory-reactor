@@ -75,3 +75,15 @@ Focused reproducible run (ts-jest disables diagnostics; typechecking is separate
 ```sh
 REACTORY_SERVER=/path/to/reactory-express-server npx jest -c jest.voice.config.cjs --runInBand
 ```
+
+## Phase 2 Reactor orchestration
+
+`reactor.ReactorVoiceService@1.0.0` now resolves the current persona and authorized
+`speech.SpeechService.getVoiceCatalogue()` for each request. Voice-session start
+and response synthesis use this path. GraphQL voice requests accept additive
+language/providerId/engine fields; generated text survives speech failure.
+Standalone persona-aware synthesis is delegated by the companion speech-module
+PR. Deploy both PRs together (speech contract first); old speech modules do not
+provide the required catalogue and are rejected rather than silently using English.
+Account `user.il8n.locale` is the language fallback until Phase 3 propagates active
+response language. No prompt policy or client integration is included here.
