@@ -1,6 +1,6 @@
 import { query, resolver, property } from "@reactory/server-core/models/graphql/decorators/resolver";
 import AIPersonaProvider from "@reactory/server-core/modules/reactory-reactor/services/reactor/AIPersonaProvider";
-import { IAIPersona } from "@reactory/server-core/modules/reactory-reactor/types/service.types";
+import { type IAIPersona } from "@reactory/server-core/modules/reactory-reactor/types/service.types";
 import {
   resolveCallingUserId,
   resolveUserAvatarPath,

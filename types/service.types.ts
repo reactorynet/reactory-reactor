@@ -9,6 +9,12 @@ import { ChatState, MacroComponentDefinition, MacroToolDefinition, Schema, ToolA
 import { ReactoryFileDocument, ReactoryFileModel } from '@reactory/server-modules/reactory-core/models/CoreFile';
 import { PromptMergeStrategy, StreamingMode } from '../services/reactor/types/streaming.types';
 
+/**
+ * Async source of a (possibly short-lived) API key. Called once per request by
+ * clients that support it, so the key can be refreshed between requests.
+ */
+export type ApiKeyProvider = () => Promise<string>;
+
 
 export type KnownAIProviders = "openai" | "google" | "azure" | "xai" | "anthropic" | "cohere" | "mistral" | "meta" | "deepmind" | "copilot" | "azure-openai" | "ollama";
 
@@ -472,6 +478,13 @@ export interface IAIPersona {
     apiEndpoint?: string;
     apiVersion?: string;
     apiBaseURL?: string;
+    /**
+     * Runtime-only, copied from resolved credentials that carry one (see
+     * `ReactorProviderService.resolveProviderCredentials`). When present,
+     * OpenAIService hands it to the SDK instead of `apiKey` so every request
+     * gets a current key. Never persisted; a non-function value is ignored.
+     */
+    apiKeyProvider?: ApiKeyProvider;
     /**
      * Per-persona streaming pace configuration.
      * Controls how fast streamed tokens are delivered to the client.
@@ -1770,8 +1783,25 @@ export interface IReactorProviderService extends Reactory.Service.IReactoryServi
 
   /**
    * Removes provider authentication credentials for the current user.
+   * For an OAUTH_DEVICE provider this is a sign-out (revoke + remove).
    */
   removeProviderAuth(providerId: string): Promise<boolean>;
+
+  /**
+   * Starts an OAuth device sign-in (RFC 8628) for the current user. The device
+   * code stays on the server.
+   */
+  startProviderSignIn(providerId: string): Promise<ReactorProviderSignInChallenge>;
+
+  /**
+   * Polls a pending device sign-in once; enforces the minimum interval.
+   */
+  pollProviderSignIn(providerId: string): Promise<ReactorProviderSignInResult>;
+
+  /**
+   * Revokes the stored refresh token (best effort) and removes the user's sign-in.
+   */
+  signOutProvider(providerId: string): Promise<boolean>;
 
   /**
    * Resolves provider credentials using priority:
@@ -1783,7 +1813,17 @@ export interface IReactorProviderService extends Reactory.Service.IReactoryServi
     providerId: string,
     personaConfig?: Record<string, any>,
     sessionOverride?: Record<string, any>
-  ): Promise<{ apiKey?: string; endpoint?: string; organization?: string; deploymentName?: string; apiVersion?: string; source: string; [key: string]: any }>;
+  ): Promise<{
+    apiKey?: string;
+    endpoint?: string;
+    organization?: string;
+    deploymentName?: string;
+    apiVersion?: string;
+    /** Optional async key source; see `IAIPersona.config.apiKeyProvider`. */
+    apiKeyProvider?: ApiKeyProvider;
+    source: string;
+    [key: string]: any;
+  }>;
 
   /**
    * Create a new AI provider entity
@@ -1893,6 +1933,7 @@ export interface IModelContextLengthResolution {
  */
 export interface ReactorProviderAuthStatus {
   provider: string;
+  /** For OAUTH_DEVICE, the same as `signedIn`. */
   configured: boolean;
   isDefault: boolean;
   isAppDefault: boolean;
@@ -1900,6 +1941,37 @@ export interface ReactorProviderAuthStatus {
   endpoint?: string;
   organization?: string;
   maskedKeyHint?: string;
+  /** `API_KEY` | `OAUTH_DEVICE` | `NONE`. */
+  authMethod: "API_KEY" | "OAUTH_DEVICE" | "NONE";
+  /** Names of secret credential fields that have a stored value. Never the values. */
+  storedSecretFields: string[];
+  /** Stored non-secret credential values by field name. Never secrets. */
+  fieldValues?: Record<string, unknown> | null;
+  /** OAUTH_DEVICE: a refresh token is stored for this user. */
+  signedIn: boolean;
+  /** OAUTH_DEVICE: email or subject from the token, for display. */
+  signedInAs?: string | null;
+  /** OAUTH_DEVICE: when the stored sign-in ends, if the IdP said. */
+  sessionExpiresAt?: Date | null;
+}
+
+/** A started device sign-in (`ReactorProviderSignInChallenge`). Never carries the device code. */
+export interface ReactorProviderSignInChallenge {
+  providerId: string;
+  userCode: string;
+  verificationUri: string;
+  verificationUriComplete?: string;
+  expiresAt: Date;
+  intervalSeconds: number;
+}
+
+/** One poll of a device sign-in (`ReactorProviderSignInResult`). */
+export interface ReactorProviderSignInResult {
+  state: "PENDING" | "SLOW_DOWN" | "COMPLETE" | "EXPIRED" | "DENIED" | "ERROR";
+  /** Written for end users. */
+  message?: string;
+  /** Present when COMPLETE. */
+  auth?: ReactorProviderAuthStatus;
 }
 
 /**

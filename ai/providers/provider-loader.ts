@@ -1,6 +1,15 @@
 import * as yaml from 'js-yaml';
 import * as fs from 'fs';
 import * as path from 'path';
+import {
+  normalizeAuthMethod,
+  normalizeOAuthConfig,
+  type ProviderAuthMethod,
+  type ProviderOAuthConfig,
+} from './provider-auth';
+
+export type { ProviderAuthMethod, ProviderOAuthConfig } from './provider-auth';
+export { normalizeAuthMethod, normalizeOAuthConfig, PROVIDER_AUTH_METHODS } from './provider-auth';
 
 /**
  * Declares which sampling parameters a model accepts. Newer models (e.g. the
@@ -106,6 +115,10 @@ export interface ProviderConfig {
   roles?: string[];
   /** Persisted enable flag. Only present for DB-backed providers. */
   isEnabled?: boolean;
+  /** How users authenticate. Absent means `API_KEY`. */
+  authMethod?: ProviderAuthMethod;
+  /** OAuth client settings; used only when `authMethod` is `OAUTH_DEVICE`. */
+  oauth?: ProviderOAuthConfig;
   rateLimits?: {
     requestsPerMinute?: number;
     tokensPerMinute?: number;
@@ -120,6 +133,8 @@ interface ProviderYamlRoot {
 interface ProviderYamlEntry {
   id: string;
   name: string;
+  /** Integration type (e.g. `openai`); flows to `ProviderConfig.providerType`. */
+  providerType?: unknown;
   endpointUrl?: string;
   apiVersion?: string;
   defaultModel?: string;
@@ -128,6 +143,10 @@ interface ProviderYamlEntry {
   credentialEnvVars?: Record<string, string>;
   authComponentFqn?: string;
   roles?: string[];
+  /** `API_KEY` (default), `OAUTH_DEVICE` or `NONE`. */
+  authMethod?: unknown;
+  /** OAuth client settings: `{ issuer, clientId, scopes, audience? }`. */
+  oauth?: unknown;
   models?: ProviderModelConfig[];
 }
 
@@ -175,9 +194,20 @@ function toProviderConfig(entry: ProviderYamlEntry): ProviderConfig {
     providerId: entry.id,
   }));
 
+  const providerType =
+    typeof entry.providerType === 'string' && entry.providerType.trim()
+      ? entry.providerType.trim()
+      : undefined;
+
+  const authMethod = normalizeAuthMethod(entry.authMethod);
+  const oauth = normalizeOAuthConfig(entry.oauth);
+
   return {
     id: entry.id,
     name: entry.name,
+    ...(providerType ? { providerType } : {}),
+    authMethod,
+    ...(oauth ? { oauth } : {}),
     endpointUrl: entry.endpointUrl,
     apiVersion: entry.apiVersion,
     models,
@@ -189,7 +219,8 @@ function toProviderConfig(entry: ProviderYamlEntry): ProviderConfig {
     roles: entry?.roles || ['USER'], // default to adding user role if not specified
     // TODO: add realtime status checks for availability, uptime, response time, error rate, etc.
     status: {
-      available: resolveAvailability(entry),
+      // A sign-in provider has no server credentials to probe: each user signs in.
+      available: authMethod === 'OAUTH_DEVICE' || resolveAvailability(entry),
       lastChecked: new Date(),
       uptime: 99.9,
       responseTime: 350,

@@ -1,5 +1,6 @@
 import { DataSource } from 'typeorm';
 import { loadProviders, ProviderConfig } from '../ai/providers/provider-loader';
+import { normalizeAuthMethod, normalizeOAuthConfig } from '../ai/providers/provider-auth';
 import ReactoryAiProvider from './ReactoryAiProvider';
 import ReactoryAiModel from './ReactoryAiModel';
 
@@ -32,13 +33,15 @@ export async function seedAiProviders(
 
     provider.name = p.name;
     provider.description = `${p.name} AI Provider`;
-    provider.providerType = p.id.toLowerCase();
+    provider.providerType = p.providerType || p.id.toLowerCase();
     provider.endpointUrl = p.endpointUrl;
     provider.apiVersion = p.apiVersion;
     provider.authComponentFqn = p.authComponentFqn;
     provider.defaultModelId = p.defaultModel;
     provider.credentialRequirements = p.credentialRequirements || [];
     provider.credentialEnvVars = p.credentialEnvVars || {};
+    provider.authMethod = normalizeAuthMethod(p.authMethod);
+    provider.oauthConfig = normalizeOAuthConfig(p.oauth) ?? null;
     provider.capabilities = p.capabilities || [];
     provider.roles = p.roles || ['USER'];
     provider.rateLimits = p.rateLimits;

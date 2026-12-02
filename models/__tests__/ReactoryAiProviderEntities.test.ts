@@ -91,6 +91,46 @@ describe('ReactoryAiProvider and ReactoryAiModel Entities & Seeder', () => {
   });
 
   describe('seedAiProviders', () => {
+    it('seeds the auth method and OAuth settings, defaulting to API_KEY', async () => {
+      mockProviderRepo.count.mockResolvedValue(0);
+      mockProviderRepo.findOne.mockResolvedValue(null);
+      mockModelRepo.findOne.mockResolvedValue(null);
+      (loadProviders as jest.Mock).mockReturnValue([
+        ...sampleProviders,
+        {
+          id: 'gateway',
+          name: 'Example Gateway',
+          providerType: 'openai',
+          endpointUrl: 'https://gateway.example.com/v1',
+          authMethod: 'OAUTH_DEVICE',
+          oauth: {
+            issuer: 'https://idp.example.com/oauth2/default',
+            clientId: 'example-client-id',
+            scopes: ['openid', 'email', 'offline_access', 'gateway'],
+          },
+          capabilities: [],
+          models: [],
+        },
+      ]);
+
+      await seedAiProviders(mockDataSource, false);
+
+      expect(mockProviderRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'gateway',
+          authMethod: 'OAUTH_DEVICE',
+          oauthConfig: {
+            issuer: 'https://idp.example.com/oauth2/default',
+            clientId: 'example-client-id',
+            scopes: ['openid', 'email', 'offline_access', 'gateway'],
+          },
+        })
+      );
+      expect(mockProviderRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'openai', authMethod: 'API_KEY', oauthConfig: null })
+      );
+    });
+
     it('should seed providers and models when table is empty', async () => {
       mockProviderRepo.count.mockResolvedValue(0);
       mockProviderRepo.findOne.mockResolvedValue(null);

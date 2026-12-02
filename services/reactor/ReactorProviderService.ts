@@ -1,12 +1,33 @@
 import Reactory from "@reactorynet/reactory-core";
 import { service } from "@reactory/server-core/application/decorators/service";
-import { IReactorProviderService, ReactorProviderAuthStatus, IModelContextLengthResolution } from "../../types/service.types";
+import { IReactorProviderService, ReactorProviderAuthStatus, IModelContextLengthResolution, type ApiKeyProvider } from "../../types/service.types";
 import { loadProviders, ProviderConfig, ProviderModelConfig, getCompatibleModels, findModelById, findMissingContextLengths } from "../../ai/providers/provider-loader";
 import {
+  CredentialKeyMissingError,
   decryptCredentials,
   encryptCredentials,
 } from "../../utils/credential-encryption";
 import { ReactorPostgresDataSource, ReactoryAiProvider, ReactoryAiModel, seedAiProviders } from "../../models";
+import {
+  deriveCredentialFields,
+  isSecretCredentialField,
+  normalizeAuthMethod,
+  normalizeOAuthConfig,
+  resolveProviderAuthSettings,
+  type ProviderAuthMethod,
+} from "../../ai/providers/provider-auth";
+import {
+  createAccessTokenProvider,
+  pollDeviceSignIn,
+  ProviderSignInError,
+  readStoredSignIn,
+  signOutDeviceSignIn,
+  startDeviceSignIn,
+  type AuthenticationOwner,
+  type DeviceAuthProvider,
+  type ProviderSignInChallenge,
+  type ProviderSignInState,
+} from "./oauth/ProviderDeviceAuth";
 
 const AUTH_KEY_PREFIX = "ai-provider:";
 
@@ -72,8 +93,46 @@ export interface ResolvedCredentials {
   organization?: string;
   deploymentName?: string;
   apiVersion?: string;
-  source: "session" | "user" | "app" | "persona" | "environment" | "none";
+  /**
+   * Optional async key source for short-lived keys. When set, OpenAIService
+   * hands it to the SDK as `apiKey`, so every request gets a current key
+   * instead of the `apiKey` snapshot. No credential source sets it yet.
+   */
+  apiKeyProvider?: ApiKeyProvider;
+  source: "session" | "user" | "app" | "persona" | "environment" | "oauth" | "none";
   [key: string]: any;
+}
+
+/** Keys an OAUTH_DEVICE sign-in stores; never credential fields of an API-key provider. */
+const OAUTH_STORAGE_KEYS = new Set([
+  "authMethod",
+  "refreshToken",
+  "accessToken",
+  "accessTokenExpiresAt",
+  "refreshExpiresAt",
+  "signedInAs",
+]);
+
+/** Stored keys that are bookkeeping, not credentials. */
+const NON_CREDENTIAL_KEYS = new Set(["isDefault", "authMethod"]);
+
+function isBlank(value: unknown): boolean {
+  return value === undefined || value === null || (typeof value === "string" && value.trim() === "");
+}
+
+/** A stored `user.authentications` / `partner.auth_config` entry, loosely typed. */
+interface StoredAuthEntry {
+  provider?: string;
+  enabled?: boolean;
+  props?: Record<string, unknown> & { toObject?: () => Record<string, unknown> };
+  properties?: Record<string, unknown> & { toObject?: () => Record<string, unknown> };
+}
+
+function plainProps(
+  props: (Record<string, unknown> & { toObject?: () => Record<string, unknown> }) | undefined
+): Record<string, unknown> | null {
+  if (!props) return null;
+  return typeof props.toObject === "function" ? props.toObject() : { ...props };
 }
 
 /**
@@ -120,6 +179,8 @@ function entityToProviderConfig(entity: ReactoryAiProvider): ProviderConfig {
     authComponentFqn: entity.authComponentFqn,
     roles: entity.roles || ['USER'],
     rateLimits: entity.rateLimits,
+    authMethod: normalizeAuthMethod(entity.authMethod),
+    ...(entity.oauthConfig ? { oauth: normalizeOAuthConfig(entity.oauthConfig) } : {}),
     status: {
       available: entity.status?.available ?? false,
       lastChecked: entity.status?.lastChecked ? new Date(entity.status.lastChecked) : new Date(),
@@ -169,6 +230,7 @@ class ReactorProviderService implements IReactorProviderService {
   context: Reactory.Server.IReactoryContext;
   private providers: Map<string, ProviderConfig> = new Map();
   private adapters: Map<string, any> = new Map();
+  private openaiCompatibleAdapterFactory?: (providerName: string, streamEndpoint: string) => unknown;
   private dbLoaded: boolean = false;
   private loadPromise: Promise<void> | null = null;
 
@@ -540,6 +602,8 @@ class ReactorProviderService implements IReactorProviderService {
       }),
     };
 
+    this.openaiCompatibleAdapterFactory = openaiCompatibleAdapter;
+
     // Map provider IDs to their adapters
     this.adapters.set("openai", openaiCompatibleAdapter("OpenAI", "/api/reactor/stream"));
     this.adapters.set("xai", openaiCompatibleAdapter("xAI", "/api/reactor/stream/xai"));
@@ -609,6 +673,8 @@ class ReactorProviderService implements IReactorProviderService {
         entity.roles = providerConfig.roles || ['USER'];
         entity.rateLimits = providerConfig.rateLimits;
         entity.status = providerConfig.status;
+        entity.authMethod = normalizeAuthMethod(providerConfig.authMethod);
+        entity.oauthConfig = providerConfig.oauth ?? null;
         await repo.save(entity);
       } catch (err) {
         this.context?.warn?.(`[ReactorProviderService] registerProvider DB sync failed: ${(err as Error)?.message}`);
@@ -655,6 +721,10 @@ class ReactorProviderService implements IReactorProviderService {
       throw new Error("Provider id and name are required");
     }
     const id = input.id.trim();
+    const auth = resolveProviderAuthSettings({ authMethod: input.authMethod, oauth: input.oauth });
+    const authMethod: ProviderAuthMethod = auth.authMethod ?? "API_KEY";
+    // A sign-in provider has no server credentials to probe; each user signs in.
+    const initiallyAvailable = authMethod === "OAUTH_DEVICE";
     if (ReactorPostgresDataSource.isInitialized) {
       const repo = ReactorPostgresDataSource.getRepository(ReactoryAiProvider);
       const existing = await repo.findOne({ where: { id } });
@@ -675,8 +745,10 @@ class ReactorProviderService implements IReactorProviderService {
       entity.capabilities = input.capabilities || [];
       entity.roles = input.roles || ['USER'];
       entity.rateLimits = input.rateLimits;
+      entity.authMethod = authMethod;
+      entity.oauthConfig = auth.oauth ?? null;
       entity.status = input.status || {
-        available: false,
+        available: initiallyAvailable,
         lastChecked: new Date(),
         uptime: 99.9,
         responseTime: 350,
@@ -706,9 +778,11 @@ class ReactorProviderService implements IReactorProviderService {
       roles: input.roles || ['USER'],
       rateLimits: input.rateLimits,
       isEnabled: input.isEnabled !== false,
+      authMethod,
+      ...(auth.oauth ? { oauth: auth.oauth } : {}),
       models: [],
       status: {
-        available: false,
+        available: initiallyAvailable,
         lastChecked: new Date(),
         uptime: 99.9,
         responseTime: 350,
@@ -729,6 +803,12 @@ class ReactorProviderService implements IReactorProviderService {
       if (!entity) {
         throw new Error(`Provider '${id}' not found`);
       }
+      const auth = resolveProviderAuthSettings(
+        { authMethod: input.authMethod, oauth: input.oauth },
+        { authMethod: entity.authMethod, oauth: entity.oauthConfig }
+      );
+      if (auth.authMethod !== undefined) entity.authMethod = auth.authMethod;
+      if (auth.oauth !== undefined) entity.oauthConfig = auth.oauth;
       if (input.name !== undefined) entity.name = input.name;
       if (input.description !== undefined) entity.description = input.description;
       if (input.providerType !== undefined) entity.providerType = input.providerType;
@@ -750,6 +830,12 @@ class ReactorProviderService implements IReactorProviderService {
 
     const provider = this.providers.get(id);
     if (!provider) throw new Error(`Provider '${id}' not found`);
+    const auth = resolveProviderAuthSettings(
+      { authMethod: input.authMethod, oauth: input.oauth },
+      { authMethod: provider.authMethod, oauth: provider.oauth }
+    );
+    if (auth.authMethod !== undefined) provider.authMethod = auth.authMethod;
+    if (auth.oauth !== undefined) provider.oauth = auth.oauth ?? undefined;
     if (input.name !== undefined) provider.name = input.name;
     if (input.description !== undefined) provider.description = input.description;
     if (input.providerType !== undefined) provider.providerType = input.providerType;
@@ -1016,13 +1102,39 @@ class ReactorProviderService implements IReactorProviderService {
         };
       }
 
+      const authMethod = normalizeAuthMethod(provider.authMethod);
       const creds = await this.resolveProviderCredentials(providerId);
-      if (creds.source === 'none' && !['ollama'].includes(providerId.toLowerCase())) {
+      if (creds.source === 'none' && authMethod === 'OAUTH_DEVICE') {
+        return {
+          success: false,
+          latencyMs: 0,
+          message: `Sign in to ${provider.name || providerId} first.`,
+        };
+      }
+      if (creds.source === 'none' && authMethod !== 'NONE' && !['ollama'].includes(providerId.toLowerCase())) {
         return {
           success: false,
           latencyMs: 0,
           message: `No credentials configured for provider '${providerId}' (source: none)`,
         };
+      }
+
+      // A sign-in provider hands out a current access token per request; the
+      // connection test goes through the same path (refreshing when needed).
+      let bearerToken: string | undefined = creds.apiKey;
+      if (typeof creds.apiKeyProvider === 'function') {
+        try {
+          bearerToken = await creds.apiKeyProvider();
+        } catch (tokenErr) {
+          return {
+            success: false,
+            latencyMs: Date.now() - start,
+            message:
+              tokenErr instanceof ProviderSignInError
+                ? tokenErr.message
+                : `Could not get an access token for ${provider.name || providerId}.`,
+          };
+        }
       }
 
       const endpoint = creds.endpoint || provider.endpointUrl;
@@ -1039,7 +1151,7 @@ class ReactorProviderService implements IReactorProviderService {
       try {
         const response = await fetch(endpoint, {
           method: 'GET',
-          headers: creds.apiKey ? { Authorization: `Bearer ${creds.apiKey}` } : {},
+          headers: bearerToken ? { Authorization: `Bearer ${bearerToken}` } : {},
           signal: controller.signal,
         });
         clearTimeout(timeoutId);
@@ -1103,8 +1215,21 @@ class ReactorProviderService implements IReactorProviderService {
     // Adapters are registered under lowercase provider-type keys (e.g. "ollama").
     // Provider IDs from the registry may be cased differently (e.g. "Ollama"),
     // so normalize before lookup to avoid returning undefined.
-    return this.adapters.get(providerId) ?? this.adapters.get(providerId?.toLowerCase());
+    const known = this.adapters.get(providerId) ?? this.adapters.get(providerId?.toLowerCase());
+    if (known || !providerId || !this.openaiCompatibleAdapterFactory) return known;
+
+    // Any provider id without a dedicated adapter is routed to OpenAIService by
+    // `executeProviderChat`, so its responses are OpenAI-shaped. Returning
+    // undefined here made every such turn fail with a TypeError on
+    // `adapter.adaptResponse` after the model had already answered.
+    const id = String(providerId).toLowerCase();
+    const provider = this.providers.get(providerId) ?? this.providers.get(id);
+    return this.openaiCompatibleAdapterFactory(
+      provider?.name || providerId,
+      `/api/reactor/stream/${encodeURIComponent(id)}`
+    );
   }
+
 
   /**
    * Provider types that have a wired structured-output implementation.
@@ -1310,62 +1435,173 @@ class ReactorProviderService implements IReactorProviderService {
     return null;
   }
 
+  /** The current user as the subset the auth code reads and writes. */
+  private currentUser(): AuthenticationOwner | null {
+    return (this.context?.user as unknown as AuthenticationOwner | undefined) ?? null;
+  }
+
+  /** The current user's id as a string, or null when there is no user. */
+  private currentUserId(): string | null {
+    const id = this.currentUser()?._id;
+    return id ? id.toString() : null;
+  }
+
+  private requireUserId(): string {
+    const userId = this.currentUserId();
+    if (!userId) throw new Error("Authentication required");
+    return userId;
+  }
+
+  /**
+   * Loads a user document by id for a token refresh. The access-token closure
+   * outlives the request that created it, so it must not rely on the request's
+   * (possibly stale) `context.user`; that is only the fallback when the user
+   * service is unavailable.
+   */
+  private async loadUserById(userId: string): Promise<AuthenticationOwner | null> {
+    try {
+      const userService = this.context?.getService?.<Reactory.Service.IReactoryUserService>("core.UserService@1.0.0");
+      const found = await userService?.findUserById?.(userId);
+      if (found) return found as unknown as AuthenticationOwner;
+    } catch (err) {
+      this.context?.warn?.(
+        `[ReactorProviderService] could not load user ${userId} to renew a provider sign-in: ${(err as Error)?.message}`
+      );
+    }
+    const current = this.currentUser();
+    return current && current._id?.toString() === userId ? current : null;
+  }
+
+  /** The provider as a device-flow provider, or a readable error. */
+  private async requireDeviceAuthProvider(providerId: string): Promise<DeviceAuthProvider> {
+    const provider = await this.getProvider(providerId);
+    if (!provider) throw new ProviderSignInError(`Provider '${providerId}' was not found.`);
+    if (normalizeAuthMethod(provider.authMethod) !== "OAUTH_DEVICE") {
+      throw new ProviderSignInError(`${provider.name} does not use sign-in. Save its credentials instead.`);
+    }
+    if (!provider.oauth?.issuer || !provider.oauth.clientId) {
+      throw new ProviderSignInError(
+        `${provider.name} has no OAuth settings yet. Ask an administrator to set its issuer, client id and scopes.`
+      );
+    }
+    return { id: provider.id, name: provider.name, oauth: provider.oauth };
+  }
+
+  /**
+   * Builds the auth status of one provider for the current user.
+   *
+   * API_KEY / NONE: the non-secret echo (endpoint, organization, maskedKeyHint,
+   * fieldValues) and the names of stored secrets (storedSecretFields), derived
+   * from the decrypted stored credentials. No secret value is returned.
+   *
+   * OAUTH_DEVICE: whether the user is signed in, as whom, and until when.
+   * `configured` is the same as `signedIn`; app defaults never apply.
+   */
+  private buildAuthStatus(
+    providerId: string,
+    provider: ProviderConfig | undefined,
+    userAuth: StoredAuthEntry | undefined,
+    appAuth: StoredAuthEntry | undefined
+  ): ReactorProviderAuthStatus {
+    const authMethod = normalizeAuthMethod(provider?.authMethod);
+
+    if (authMethod === "OAUTH_DEVICE") {
+      const stored = readStoredSignIn(this.currentUser(), providerId);
+      const signedIn =
+        !!stored?.refreshToken && (!stored.refreshExpiresAt || stored.refreshExpiresAt > Date.now());
+      return {
+        provider: providerId,
+        authMethod,
+        configured: signedIn,
+        isDefault: signedIn && stored?.isDefault === true,
+        isAppDefault: false,
+        source: signedIn ? "oauth" : "none",
+        storedSecretFields: [],
+        fieldValues: null,
+        signedIn,
+        signedInAs: signedIn ? stored?.signedInAs ?? null : null,
+        sessionExpiresAt: signedIn && stored?.refreshExpiresAt ? new Date(stored.refreshExpiresAt) : null,
+      };
+    }
+
+    let endpoint: string | undefined;
+    let organization: string | undefined;
+    let maskedKeyHint: string | undefined;
+    let fieldValues: Record<string, unknown> | null = null;
+    const storedSecretFields: string[] = [];
+
+    const raw = plainProps(userAuth?.props);
+    if (raw) {
+      try {
+        const decrypted = decryptCredentials(raw);
+        fieldValues = {};
+        for (const [name, value] of Object.entries(decrypted)) {
+          if (NON_CREDENTIAL_KEYS.has(name) || OAUTH_STORAGE_KEYS.has(name) || isBlank(value)) continue;
+          if (isSecretCredentialField(name)) {
+            if (typeof value === "string") storedSecretFields.push(name);
+          } else {
+            fieldValues[name] = value;
+          }
+        }
+        endpoint = typeof decrypted.endpoint === "string" ? decrypted.endpoint : undefined;
+        organization = typeof decrypted.organization === "string" ? decrypted.organization : undefined;
+        maskedKeyHint = typeof decrypted.apiKey === "string" ? maskKey(decrypted.apiKey) : undefined;
+      } catch (err) {
+        this.context.error?.(`Failed to decrypt user credentials for ${providerId}`, err);
+      }
+    }
+
+    const isDefault = !!(userAuth?.props?.isDefault === true);
+    const isAppDefault = !!appAuth?.enabled;
+
+    return {
+      provider: providerId,
+      authMethod,
+      configured: !!userAuth,
+      isDefault,
+      isAppDefault,
+      source: userAuth
+        ? "user"
+        : appAuth?.enabled
+          ? "app"
+          : provider?.status?.available
+            ? "environment"
+            : "none",
+      endpoint,
+      organization,
+      maskedKeyHint,
+      storedSecretFields,
+      fieldValues,
+      signedIn: false,
+      signedInAs: null,
+      sessionExpiresAt: null,
+    };
+  }
+
+  private findUserAuth(providerId: string): StoredAuthEntry | undefined {
+    const authKey = `${AUTH_KEY_PREFIX}${providerId}`;
+    const userAuths = (this.currentUser()?.authentications || []) as StoredAuthEntry[];
+    return userAuths.find((a) => a.provider === authKey);
+  }
+
+  private findAppAuth(providerId: string): StoredAuthEntry | undefined {
+    const authKey = `${AUTH_KEY_PREFIX}${providerId}`;
+    const partner = this.context?.partner as unknown as { auth_config?: StoredAuthEntry[] } | undefined;
+    return (partner?.auth_config || []).find((a) => a.provider === authKey);
+  }
+
   /**
    * Returns the auth status for each provider for the current user, plus a
-   * non-secret echo (endpoint, organization, maskedKeyHint) for providers the
-   * user has configured. The echo is derived server-side via
-   * redactCredentials(decrypt(...)) so the raw key never reaches the client.
+   * non-secret echo (endpoint, organization, maskedKeyHint, fieldValues) and
+   * the names of stored secrets for providers the user has configured. The
+   * echo is derived server-side from the decrypted credentials, so no secret
+   * reaches the client. OAUTH_DEVICE providers report the sign-in instead.
    */
   async getUserProviderAuth(): Promise<ReactorProviderAuthStatus[]> {
     const providers = await this.getProviders();
-    const user = this.context.user as any;
-    const userAuths: any[] = user?.authentications || [];
-    const partner = this.context.partner;
-    const appAuthConfigs: any[] = (partner as any)?.auth_config || [];
-
-    return providers.map((provider) => {
-      const authKey = `${AUTH_KEY_PREFIX}${provider.id}`;
-      const userAuth = userAuths.find((a: any) => a.provider === authKey);
-      const appAuth = appAuthConfigs.find((a: any) => a.provider === authKey);
-
-      let endpoint: string | undefined;
-      let organization: string | undefined;
-      let maskedKeyHint: string | undefined;
-
-      if (userAuth?.props) {
-        try {
-          const propsObj = userAuth.props.toObject ? userAuth.props.toObject() : userAuth.props;
-          const decrypted = decryptCredentials(propsObj);
-          const { isDefault: _isDefault, ...creds } = decrypted;
-          void _isDefault;
-          endpoint = creds.endpoint;
-          organization = creds.organization;
-          maskedKeyHint = creds.apiKey ? maskKey(creds.apiKey) : undefined;
-        } catch (err) {
-          this.context.error?.(`Failed to decrypt user credentials for ${provider.id}`, err);
-        }
-      }
-
-      const isDefault = !!(userAuth?.props?.isDefault === true);
-      const isAppDefault = !!appAuth?.enabled;
-
-      return {
-        provider: provider.id,
-        configured: !!userAuth,
-        isDefault,
-        isAppDefault,
-        source: userAuth
-          ? "user"
-          : appAuth?.enabled
-            ? "app"
-            : provider.status?.available
-              ? "environment"
-              : "none",
-        endpoint,
-        organization,
-        maskedKeyHint,
-      };
-    });
+    return providers.map((provider) =>
+      this.buildAuthStatus(provider.id, provider, this.findUserAuth(provider.id), this.findAppAuth(provider.id))
+    );
   }
 
   /**
@@ -1374,6 +1610,10 @@ class ReactorProviderService implements IReactorProviderService {
    * setAsAccountDefault is true — clears isDefault on every other ai-provider:*
    * auth the user holds so only one provider is flagged as default at a time.
    * When setAsAppDefault is true (ADMIN only), updates partner.auth_config.
+   *
+   * A secret field that is omitted or blank keeps its stored value, so a user
+   * can change only the endpoint. OAUTH_DEVICE providers take no credentials
+   * (users sign in) and can never be an app default.
    */
   async saveProviderAuth(input: {
     providerId: string;
@@ -1381,9 +1621,66 @@ class ReactorProviderService implements IReactorProviderService {
     setAsAccountDefault?: boolean;
     setAsAppDefault?: boolean;
   }): Promise<ReactorProviderAuthStatus> {
-    const { providerId, credentials, setAsAccountDefault = true, setAsAppDefault = false } = input;
+    const { providerId, setAsAccountDefault = true, setAsAppDefault = false } = input;
+    const credentials: Record<string, unknown> = { ...(input.credentials || {}) };
     const authKey = `${AUTH_KEY_PREFIX}${providerId}`;
-    const user = this.context.user as any;
+    const user = this.currentUser();
+    if (!user) throw new Error("Authentication required");
+    const provider = await this.getProvider(providerId);
+    const authMethod = normalizeAuthMethod(provider?.authMethod);
+    const providerName = provider?.name || providerId;
+
+    if (authMethod === "OAUTH_DEVICE") {
+      if (setAsAppDefault) {
+        throw new Error(
+          `${providerName} uses per-user sign-in, so it cannot be the app default. Each user signs in with their own account.`
+        );
+      }
+      const hasCredentials = Object.values(credentials).some((value) => !isBlank(value));
+      const signedIn = !!readStoredSignIn(this.currentUser(), providerId)?.refreshToken;
+      if (hasCredentials || !signedIn) {
+        throw new Error(`${providerName} uses sign-in instead of saved credentials. Use Sign in.`);
+      }
+      // Signed in and no credentials: only the account-default flag changes.
+      if (setAsAccountDefault === true) await this.clearOtherAccountDefaults(user, authKey);
+      const entry = this.findUserAuth(providerId);
+      if (entry?.props) {
+        entry.props = { ...(plainProps(entry.props) || {}), isDefault: setAsAccountDefault === true };
+        user.markModified?.("authentications");
+        await user.save();
+      }
+      return this.buildAuthStatus(providerId, provider, this.findUserAuth(providerId), undefined);
+    }
+
+    // Keep stored secrets the request leaves blank.
+    const existingEntry = this.findUserAuth(providerId);
+    const existingRaw = plainProps(existingEntry?.props);
+    let existing: Record<string, unknown> = {};
+    if (existingRaw) {
+      try {
+        existing = decryptCredentials(existingRaw);
+      } catch (err) {
+        this.context.error?.(`Failed to decrypt user credentials for ${providerId}`, err);
+      }
+    }
+    const secretNames = new Set<string>([
+      ...deriveCredentialFields(provider ?? {}).filter((field) => field.secret).map((field) => field.name),
+      ...Object.keys(credentials).filter(isSecretCredentialField),
+      ...Object.keys(existing).filter((name) => !OAUTH_STORAGE_KEYS.has(name) && isSecretCredentialField(name)),
+    ]);
+    for (const name of secretNames) {
+      if (isBlank(credentials[name]) && typeof existing[name] === "string" && existing[name]) {
+        credentials[name] = existing[name];
+      } else if (isBlank(credentials[name])) {
+        delete credentials[name];
+      }
+    }
+
+    // An entry left by an OAuth sign-in (the provider was switched to API keys)
+    // must not be merged into: it would keep the tokens.
+    if (existing.authMethod === "OAUTH_DEVICE") {
+      await user.removeAuthentication(authKey);
+    }
 
     const encrypted = encryptCredentials(credentials);
     if (setAsAccountDefault !== undefined) {
@@ -1392,19 +1689,8 @@ class ReactorProviderService implements IReactorProviderService {
 
     // Clear isDefault on every other ai-provider:* auth the user holds so only
     // one provider can be the user's default at a time.
-    if (setAsAccountDefault === true && Array.isArray(user?.authentications)) {
-      let mutated = false;
-      for (const auth of user.authentications) {
-        if (auth.provider?.startsWith?.(AUTH_KEY_PREFIX) && auth.provider !== authKey) {
-          if (auth.props?.isDefault === true) {
-            auth.props = { ...(auth.props.toObject ? auth.props.toObject() : auth.props), isDefault: false };
-            mutated = true;
-          }
-        }
-      }
-      if (mutated) {
-        await user.save();
-      }
+    if (setAsAccountDefault === true) {
+      await this.clearOtherAccountDefaults(user, authKey);
     }
 
     await user.setAuthentication({
@@ -1438,26 +1724,142 @@ class ReactorProviderService implements IReactorProviderService {
       }
     }
 
+    const status = this.buildAuthStatus(providerId, provider, this.findUserAuth(providerId), this.findAppAuth(providerId));
     return {
-      provider: providerId,
+      ...status,
       configured: true,
       isDefault: setAsAccountDefault !== false,
-      isAppDefault: setAsAppDefault === true,
+      isAppDefault: setAsAppDefault === true || status.isAppDefault,
       source: "user",
-      endpoint: credentials.endpoint,
-      organization: credentials.organization,
-      maskedKeyHint: credentials.apiKey ? maskKey(credentials.apiKey) : undefined,
+    };
+  }
+
+  /** Clears isDefault on every ai-provider:* auth except `keepAuthKey`. */
+  private async clearOtherAccountDefaults(user: AuthenticationOwner, keepAuthKey: string): Promise<void> {
+    if (!Array.isArray(user?.authentications)) return;
+    let mutated = false;
+    for (const auth of user.authentications) {
+      if (auth.provider?.startsWith?.(AUTH_KEY_PREFIX) && auth.provider !== keepAuthKey) {
+        if (auth.props?.isDefault === true) {
+          auth.props = { ...(plainProps(auth.props) || {}), isDefault: false };
+          mutated = true;
+        }
+      }
+    }
+    if (mutated) {
+      await user.save();
+    }
+  }
+
+  /**
+   * Removes provider auth credentials for the current user. For an
+   * OAUTH_DEVICE provider this is a sign-out: the refresh token is revoked
+   * (best effort) and the cached tokens are dropped.
+   */
+  async removeProviderAuth(providerId: string): Promise<boolean> {
+    const provider = await this.getProvider(providerId);
+    if (normalizeAuthMethod(provider?.authMethod) === "OAUTH_DEVICE") {
+      return this.signOutProvider(providerId);
+    }
+    const authKey = `${AUTH_KEY_PREFIX}${providerId}`;
+    await this.currentUser()?.removeAuthentication(authKey);
+    return true;
+  }
+
+  /**
+   * Starts an OAuth device sign-in for the current user. The device code stays
+   * on the server; the challenge carries only what the user must see.
+   */
+  async startProviderSignIn(providerId: string): Promise<ProviderSignInChallenge> {
+    const userId = this.requireUserId();
+    const provider = await this.requireDeviceAuthProvider(providerId);
+    return startDeviceSignIn({ userId, provider });
+  }
+
+  /**
+   * Polls a pending device sign-in once. On COMPLETE the tokens are stored
+   * (encrypted) on the user and the result carries the provider's auth status.
+   */
+  async pollProviderSignIn(providerId: string): Promise<{
+    state: ProviderSignInState;
+    message?: string;
+    auth?: ReactorProviderAuthStatus;
+  }> {
+    const userId = this.requireUserId();
+    const user = this.currentUser();
+    let provider: DeviceAuthProvider;
+    try {
+      provider = await this.requireDeviceAuthProvider(providerId);
+    } catch (err) {
+      return { state: "ERROR", message: (err as Error).message };
+    }
+    if (!user) return { state: "ERROR", message: "Authentication required" };
+
+    let outcome: { state: ProviderSignInState; message?: string };
+    try {
+      outcome = await pollDeviceSignIn({ userId, provider, user });
+    } catch (err) {
+      // Only the error's name: a storage error message could echo field values.
+      this.context?.error?.(
+        `[ReactorProviderService] could not complete sign-in to ${providerId}: ${(err as Error)?.name ?? "Error"}`
+      );
+      if (err instanceof CredentialKeyMissingError) {
+        return {
+          state: "ERROR",
+          message: `Signed in to ${provider.name}, but the server cannot store sign-ins: ` +
+            "credential encryption is not configured. An administrator must set REACTORY_CREDENTIAL_KEY.",
+        };
+      }
+      return { state: "ERROR", message: `Signed in to ${provider.name}, but the sign-in could not be saved. Try again.` };
+    }
+    if (outcome.state !== "COMPLETE") return outcome;
+
+    const config = await this.getProvider(providerId);
+    return {
+      state: "COMPLETE",
+      auth: this.buildAuthStatus(providerId, config, this.findUserAuth(providerId), undefined),
     };
   }
 
   /**
-   * Removes provider auth credentials for the current user.
+   * Signs the current user out of a provider: revokes the stored refresh token
+   * at the IdP (best effort), removes the stored sign-in and clears the caches.
    */
-  async removeProviderAuth(providerId: string): Promise<boolean> {
-    const authKey = `${AUTH_KEY_PREFIX}${providerId}`;
-    const user = this.context.user as any;
-    await user.removeAuthentication(authKey);
-    return true;
+  async signOutProvider(providerId: string): Promise<boolean> {
+    const userId = this.requireUserId();
+    const user = this.currentUser();
+    if (!user) return false;
+    const provider = await this.getProvider(providerId);
+    return signOutDeviceSignIn({
+      userId,
+      provider: { id: providerId, name: provider?.name || providerId, oauth: provider?.oauth },
+      user,
+    });
+  }
+
+  /**
+   * OAUTH_DEVICE credentials: only the current user's own sign-in counts.
+   * Returns an async key source that yields a current access token per request;
+   * the base URL comes from the provider's registry `endpointUrl`.
+   */
+  private resolveOAuthCredentials(provider: ProviderConfig, sessionOverride?: Record<string, unknown>): ResolvedCredentials {
+    if (sessionOverride && hasAnyCredential(sessionOverride)) {
+      this.context?.warn?.(
+        `[ReactorProviderService] ignored chat-only credentials for ${provider.id}: it uses per-user sign-in`
+      );
+    }
+    const userId = this.currentUserId();
+    const stored = readStoredSignIn(this.currentUser(), provider.id);
+    if (!userId || !stored?.refreshToken || !provider.oauth?.issuer) {
+      return { source: "none" };
+    }
+    const apiKeyProvider = createAccessTokenProvider({
+      userId,
+      provider: { id: provider.id, name: provider.name, oauth: provider.oauth },
+      loadUser: () => this.loadUserById(userId),
+      stored,
+    });
+    return { source: "oauth", apiKeyProvider, endpoint: undefined };
   }
 
   /**
@@ -1466,12 +1868,21 @@ class ReactorProviderService implements IReactorProviderService {
    * Decrypts any encrypted values before returning. The sessionOverride is a
    * per-request credential set supplied by the client (e.g. for a single chat
    * session); it is never persisted.
+   *
+   * OAUTH_DEVICE providers use the current user's sign-in only (source
+   * `oauth`): session overrides, app defaults, persona config and the
+   * environment never apply to them.
    */
   async resolveProviderCredentials(
     providerId: string,
     personaConfig?: Record<string, any>,
     sessionOverride?: Record<string, any>
   ): Promise<ResolvedCredentials> {
+    const provider = await this.getProvider(providerId);
+    if (provider && normalizeAuthMethod(provider.authMethod) === "OAUTH_DEVICE") {
+      return this.resolveOAuthCredentials(provider, sessionOverride);
+    }
+
     // 0. Per-request session override (client-supplied, never persisted)
     if (sessionOverride && hasAnyCredential(sessionOverride)) {
       return { ...sessionOverride, source: "session" };
@@ -1523,7 +1934,6 @@ class ReactorProviderService implements IReactorProviderService {
     }
 
     // 4. Fall back to environment variables
-    const provider = this.providers.get(providerId);
     if (provider?.credentialEnvVars) {
       const envCreds: Record<string, any> = {};
       let hasAny = false;

@@ -1,10 +1,44 @@
-import { query, mutation, resolver } from "@reactory/server-core/models/graphql/decorators/resolver";
+import { query, mutation, resolver, property } from "@reactory/server-core/models/graphql/decorators/resolver";
 import { IReactorProviderService, IAIPersonaProviderService } from "@reactory/server-modules/reactory-reactor/types/service.types";
 import ApiError from "@reactory/server-core/exceptions";
+import {
+  deriveCredentialFields,
+  normalizeAuthMethod,
+  type ProviderAuthMethod,
+  type ProviderCredentialField,
+  type ProviderOAuthConfig,
+} from "@reactory/server-modules/reactory-reactor/ai/providers/provider-auth";
+
+/** The provider fields the auth-related property resolvers read. */
+interface ProviderAuthFieldsSource {
+  authMethod?: string | null;
+  oauth?: ProviderOAuthConfig | null;
+  endpointUrl?: string | null;
+  credentialRequirements?: string[] | null;
+  credentialEnvVars?: Record<string, string> | null;
+}
 
 @resolver
 class ReactorProvidersResolver {
   resolver: any;
+
+  @property("ReactorProviderConfig", "authMethod")
+  ReactorProviderConfigAuthMethod(provider: ProviderAuthFieldsSource): ProviderAuthMethod {
+    return normalizeAuthMethod(provider?.authMethod);
+  }
+
+  /** The OAuth client settings, only for a sign-in provider. */
+  @property("ReactorProviderConfig", "oauth")
+  ReactorProviderConfigOAuth(provider: ProviderAuthFieldsSource): ProviderOAuthConfig | null {
+    if (normalizeAuthMethod(provider?.authMethod) !== "OAUTH_DEVICE") return null;
+    return provider?.oauth ?? null;
+  }
+
+  /** Credential inputs for the configure dialog; [] for OAUTH_DEVICE and NONE. */
+  @property("ReactorProviderConfig", "credentialFields")
+  ReactorProviderConfigCredentialFields(provider: ProviderAuthFieldsSource): ProviderCredentialField[] {
+    return deriveCredentialFields(provider ?? {});
+  }
 
   @query("ReactorProviders")
   async ReactorProviders(_: any, args: any, context: Reactory.Server.IReactoryContext) {

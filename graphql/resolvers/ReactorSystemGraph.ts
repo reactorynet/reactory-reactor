@@ -8,9 +8,9 @@ import {
 import {
   AttributeProvider,
   IProjectProcessor,
-  IReactorProject,
+  type IReactorProject,
   IReactorProjectMetrics,
-  IReactorProjectPathSpec,
+  type IReactorProjectPathSpec,
   ISystemGraphManager,
   PageReactorProjectResult,
   ReactorNodeAttributes,
@@ -24,10 +24,10 @@ import {
   PagingResult,
 } from "@reactory/server-core/database/types";
 import {
-  ReactorNode,
+  type ReactorNode,
   ReactorNodeType,
   ReactorNodeCategory,
-  ReactorNodeLink,
+  type ReactorNodeLink,
   ReactorLinkType,
 } from "@reactory/server-modules/reactory-reactor/types/model.types";
 import { nodeId } from "@reactory/server-modules/reactory-reactor/services/graph/GraphIdentity";

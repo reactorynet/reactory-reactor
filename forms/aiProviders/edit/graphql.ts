@@ -24,6 +24,7 @@ const graphql: Reactory.Forms.IFormGraphDefinition = {
           defaultModel
           authComponentFqn
           isEnabled
+          authMethod
         }
       }`,
       variables: {
@@ -40,6 +41,8 @@ const graphql: Reactory.Forms.IFormGraphDefinition = {
         'formData.credentialRequirements': 'input.credentialRequirements',
         'formData.rateLimits': 'input.rateLimits',
         'formData.isEnabled': 'input.isEnabled',
+        'formData.authMethod': 'input.authMethod',
+        'formData.oauth': 'input.oauth',
       },
       resultType: 'object',
       resultMap: {
@@ -60,6 +63,7 @@ const graphql: Reactory.Forms.IFormGraphDefinition = {
           defaultModel
           authComponentFqn
           isEnabled
+          authMethod
         }
       }`,
       variables: {
@@ -76,6 +80,8 @@ const graphql: Reactory.Forms.IFormGraphDefinition = {
         'formData.credentialRequirements': 'input.credentialRequirements',
         'formData.rateLimits': 'input.rateLimits',
         'formData.isEnabled': 'input.isEnabled',
+        'formData.authMethod': 'input.authMethod',
+        'formData.oauth': 'input.oauth',
       },
       resultType: 'object',
       resultMap: {

@@ -1,6 +1,9 @@
 import Reactory from "@reactorynet/reactory-core";
 import { service } from "@reactory/server-core/application/decorators/service";
-import GoogleGenAI, {
+// Namespace import: @google/genai is ESM with no default export. The code
+// below uses it as a namespace (new GoogleGenAI.GoogleGenAI, GoogleGenAI.Model).
+import * as GoogleGenAI from "@google/genai";
+import {
   FunctionCallingConfigMode,
   FunctionDeclaration,
   FunctionResponse,

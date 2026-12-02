@@ -26,7 +26,7 @@ import SupportMacros, {
   AttachSupportTicketFile,
 } from './support';
 
-export { MacroErrorCode, MacroError, createMacroError } from './errors';
+export { MacroErrorCode, type MacroError, createMacroError } from './errors';
 export { summarizeItems, truncateOutput } from './summarize';
 export { signMacroRequest, verifyMacroRequest } from './signing';
 import  { 

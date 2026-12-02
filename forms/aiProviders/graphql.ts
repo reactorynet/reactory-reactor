@@ -23,6 +23,13 @@ const providersQuery: Reactory.Forms.IReactoryFormQuery = {
         capabilities
         roles
         credentialRequirements
+        authMethod
+        oauth {
+          issuer
+          clientId
+          scopes
+          audience
+        }
         rateLimits {
           requestsPerMinute
           tokensPerMinute

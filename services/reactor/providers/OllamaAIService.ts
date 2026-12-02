@@ -4,7 +4,7 @@ import { Ollama, Message, Tool, ToolCall } from "ollama";
 import {
   AIStreamingCapabilities,
   IAIPersona,
-  IOpenAIServiceProps,
+  type IOpenAIServiceProps,
 } from "../../../types/service.types";
 import {
   AIChatParams,

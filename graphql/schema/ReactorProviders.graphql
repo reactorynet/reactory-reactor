@@ -47,6 +47,47 @@ type ReactorModelDefinition {
 }
 
 """
+How users authenticate to a provider.
+"""
+enum ReactorProviderAuthMethod {
+  "User or app pastes credentials (the default)."
+  API_KEY
+  "Each user signs in with the OAuth 2.0 Device Authorization Grant (RFC 8628)."
+  OAUTH_DEVICE
+  "No credentials (e.g. a local model server)."
+  NONE
+}
+
+"Non-secret settings of a public OAuth client. Configured by an admin on the provider."
+type ReactorProviderOAuthConfig {
+  "https URL; endpoints come from discovery"
+  issuer: String!
+  clientId: String!
+  scopes: [String!]!
+  audience: String
+}
+
+input ReactorProviderOAuthConfigInput {
+  issuer: String!
+  clientId: String!
+  scopes: [String!]!
+  audience: String
+}
+
+"One credential input the configure dialog should render, derived from the provider."
+type ReactorProviderCredentialField {
+  "Key in the credentials JSON: apiKey | endpoint | organization | deploymentName | apiVersion | ..."
+  name: String!
+  label: String!
+  "Render as a password; never echoed back."
+  secret: Boolean!
+  required: Boolean!
+  "For `endpoint`, the provider's endpointUrl."
+  placeholder: String
+  description: String
+}
+
+"""
 Configuration for a specific AI provider integration.
 """
 type ReactorProviderConfig {
@@ -65,6 +106,12 @@ type ReactorProviderConfig {
   credentialRequirements: [String]
   authComponentFqn: String
   isEnabled: Boolean
+  "How users authenticate. Defaults to API_KEY."
+  authMethod: ReactorProviderAuthMethod!
+  "Present only when authMethod is OAUTH_DEVICE."
+  oauth: ReactorProviderOAuthConfig
+  "Credential inputs for the configure dialog. Empty for OAUTH_DEVICE and NONE."
+  credentialFields: [ReactorProviderCredentialField!]!
 }
 
 """
@@ -110,6 +157,49 @@ type ReactorProviderAuthConfig {
   endpoint: String
   organization: String
   maskedKeyHint: String
+  authMethod: ReactorProviderAuthMethod!
+  "Names of secret credential fields that have a stored value (e.g. [\"apiKey\"])."
+  storedSecretFields: [String!]!
+  "Stored NON-secret credential values by field name (endpoint, organization, deploymentName, apiVersion, ...). Never secrets."
+  fieldValues: JSON
+  "OAUTH_DEVICE: a refresh token is stored for this user."
+  signedIn: Boolean!
+  "OAUTH_DEVICE: email or subject from the token, if known."
+  signedInAs: String
+  "OAUTH_DEVICE: when the stored sign-in ends (refresh token expiry if known), else null."
+  sessionExpiresAt: Date
+}
+
+"""
+A started device sign-in. The device code stays on the server.
+"""
+type ReactorProviderSignInChallenge {
+  providerId: String!
+  "Show large, monospace."
+  userCode: String!
+  verificationUri: String!
+  "Open this when present (code pre-filled)."
+  verificationUriComplete: String
+  expiresAt: Date!
+  "Minimum polling interval."
+  intervalSeconds: Int!
+}
+
+enum ReactorProviderSignInState {
+  PENDING
+  SLOW_DOWN
+  COMPLETE
+  EXPIRED
+  DENIED
+  ERROR
+}
+
+type ReactorProviderSignInResult {
+  state: ReactorProviderSignInState!
+  "Human-readable on DENIED, EXPIRED and ERROR."
+  message: String
+  "Present when COMPLETE."
+  auth: ReactorProviderAuthConfig
 }
 
 """
@@ -259,6 +349,8 @@ input ReactorCreateAiProviderInput {
   roles: [String!]
   rateLimits: ReactorProviderRateLimitsInput
   isEnabled: Boolean
+  authMethod: ReactorProviderAuthMethod
+  oauth: ReactorProviderOAuthConfigInput
 }
 
 input ReactorUpdateAiProviderInput {
@@ -274,6 +366,8 @@ input ReactorUpdateAiProviderInput {
   roles: [String!]
   rateLimits: ReactorProviderRateLimitsInput
   isEnabled: Boolean
+  authMethod: ReactorProviderAuthMethod
+  oauth: ReactorProviderOAuthConfigInput
 }
 
 input ReactorCreateAiModelInput {
@@ -339,9 +433,19 @@ extend type Mutation {
 
   """
   Removes provider authentication credentials for the current user and
-  clears any local default flag for that provider.
+  clears any local default flag for that provider. For an OAUTH_DEVICE
+  provider this is a sign-out (revoke + remove).
   """
   ReactorRemoveProviderAuth(input: ReactorRemoveProviderAuthInput!): Boolean!
+
+  "Starts a device sign-in for the current user. The device code stays on the server."
+  ReactorStartProviderSignIn(providerId: String!): ReactorProviderSignInChallenge!
+
+  "Polls once. Clients call it no more often than intervalSeconds (add 5s after SLOW_DOWN)."
+  ReactorPollProviderSignIn(providerId: String!): ReactorProviderSignInResult!
+
+  "Revokes the stored refresh token (best effort) and removes the user's sign-in."
+  ReactorProviderSignOut(providerId: String!): Boolean!
 
   """
   Create a new AI provider

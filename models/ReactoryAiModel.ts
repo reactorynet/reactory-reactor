@@ -7,6 +7,7 @@ import {
   ManyToOne,
   JoinColumn,
   Index,
+  type Relation,
 } from 'typeorm';
 import ReactoryAiProvider from './ReactoryAiProvider';
 
@@ -39,7 +40,7 @@ export default class ReactoryAiModel {
     onDelete: 'CASCADE',
   })
   @JoinColumn({ name: 'providerId' })
-  provider: ReactoryAiProvider;
+  provider: Relation<ReactoryAiProvider>;
 
   @Column({ type: 'varchar', length: 255 })
   name: string;

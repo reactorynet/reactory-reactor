@@ -101,6 +101,142 @@ Each provider supports persona-specific configuration:
 - Model configuration (temperature, maxTokens, etc.)
 - Custom endpoint URLs
 
+#### OpenAI-compatible gateways (custom base URL)
+
+`executeProviderChat` routes every provider id except `ollama`, `google` and
+`anthropic` to `OpenAIService`. Ids that have no branch of their own in
+`OpenAIService.initializeClient` (anything not in
+`DEDICATED_OPENAI_COMPATIBLE_PROVIDER_IDS` and not `openai`) are treated as
+**generic OpenAI-compatible providers**, e.g. an LLM gateway configured in the app:
+
+- **Base URL**: the `endpoint` from the resolved credentials (session, user,
+  app, persona or the env var named by `credentialEnvVars.endpoint`), otherwise
+  the provider's `endpointUrl` from the registry (DB entity, or YAML when the DB
+  is offline; the id is matched case-insensitively). A generic provider never
+  falls back to `api.openai.com`, `OPENAI_API_BASE_URL` or `OPENAI_API_KEY`.
+  With no base URL at all, the turn fails with a clear error before any request
+  is sent.
+- **Adapter**: `ReactorProviderService.getAdapter` returns the OpenAI-compatible
+  response adapter (named after the provider) for any id without a dedicated one.
+- **Short-lived keys**: resolved credentials and `persona.config` may carry an
+  optional `apiKeyProvider: () => Promise<string>`. When present, `OpenAIService`
+  passes it to the SDK as `apiKey`, which calls it before every request, so a
+  credential source can hand out keys that are refreshed per request instead of
+  a snapshot. OAuth device sign-in (below) is the source that produces one.
+
+Example provider (admin AI-provider form, or YAML in `$HOME/.reactor/providers.yaml`):
+
+```yaml
+providers:
+  - id: gateway
+    name: Example Gateway
+    providerType: openai
+    # Used when the credentials carry no endpoint.
+    endpointUrl: "${GATEWAY_URL:-https://gateway.example.com/v1}"
+    credentialRequirements: [apiKey]
+    credentialEnvVars:
+      apiKey: GATEWAY_API_KEY
+      endpoint: GATEWAY_URL
+    capabilities: [text-generation]
+    models:
+      - id: gateway-model
+        name: Gateway Model
+        capabilities: [text-generation]
+        contextLength: 128000
+        supportsStreaming: true
+        supportedTools: [function-calling]
+```
+
+Users can instead save their own key (and optionally an endpoint) for the
+provider in the app. Note that YAML is only seeded into PostgreSQL when the
+provider table is empty, so on a seeded deployment add the provider through the
+admin forms (or `ReactorSyncAiProvidersFromYaml` with `overwrite: true`, which
+also overwrites the seeded providers).
+
+### Provider authentication methods
+
+Every provider has an `authMethod` (DB column `authMethod`, YAML `authMethod`,
+GraphQL `ReactorProviderConfig.authMethod`):
+
+| Method | Who supplies credentials | Configure dialog |
+|--------|--------------------------|------------------|
+| `API_KEY` (default) | a user (My account), a chat (This chat only) or an admin (Everyone in this app), else env vars | `credentialFields` |
+| `OAUTH_DEVICE` | each user signs in with the OAuth 2.0 Device Authorization Grant (RFC 8628) | Sign in / Sign out |
+| `NONE` | nobody (e.g. a local model server) | a note only |
+
+Stored credentials and sign-ins are encrypted with AES-256-GCM using a key
+derived from the `REACTORY_CREDENTIAL_KEY` environment variable. Set it on every
+server (e.g. `openssl rand -hex 32`) and keep it stable: without it nothing can
+be saved, and changing it makes the stored credentials unreadable.
+
+**`credentialFields`** (API_KEY only) are derived from the provider's
+`credentialRequirements`, then any further `credentialEnvVars` keys. Known keys
+get labels (`apiKey`, `endpoint`, `organization`, `deploymentName`, `apiVersion`,
+`awsAccessKeyId`, `awsSecretAccessKey`, ...); names containing key, secret,
+token or password are `secret`. `apiKey` is always required, and is the only
+field when the provider declares none. `endpoint`'s placeholder is the
+provider's `endpointUrl`. `ReactorUserProviderAuth` reports `storedSecretFields`
+(names only) and `fieldValues` (non-secret values only), and a save that leaves
+a secret blank keeps the stored one.
+
+#### OAuth device sign-in (`OAUTH_DEVICE`)
+
+The provider holds the settings of a **public** OAuth client (no client
+secret), validated on save: `issuer` (an `https://` URL), `clientId` and
+`scopes` (include `offline_access` so a refresh token is issued), plus an
+optional `audience`. Endpoints come from the issuer's metadata
+(`{issuer}/.well-known/oauth-authorization-server`, falling back to
+`openid-configuration`, cached for an hour); the IdP must publish a
+`device_authorization_endpoint`.
+
+1. `ReactorStartProviderSignIn(providerId)` requests a device code. The device
+   code stays on the server (in memory, keyed by user and provider; a newer
+   start replaces an older one). The client shows `userCode` and opens
+   `verificationUriComplete || verificationUri`.
+2. `ReactorPollProviderSignIn(providerId)` polls the token endpoint once and
+   returns `PENDING`, `SLOW_DOWN`, `COMPLETE`, `EXPIRED`, `DENIED` or `ERROR`
+   with a readable `message`. A poll before the interval has passed returns
+   `SLOW_DOWN` without calling the IdP; the IdP's `slow_down` adds 5s.
+3. On `COMPLETE` the refresh token, the access token and the user's email (or
+   subject, read from the id/access token JWT without verification, for display
+   only) are stored encrypted in `user.authentications["ai-provider:<id>"]`.
+4. `resolveProviderCredentials` returns `{ source: "oauth", apiKeyProvider }`
+   for a signed-in user; the base URL is the provider's `endpointUrl`. The key
+   source returns the cached access token while it has more than 60s left, and
+   otherwise refreshes it (one refresh at a time per user and provider),
+   storing a rotated refresh token. An `invalid_grant` removes the sign-in and
+   fails the turn with "Sign in to <provider> again."
+5. `ReactorProviderSignOut` (and `ReactorRemoveProviderAuth`) revokes the
+   refresh token at the `revocation_endpoint` (best effort) and removes the
+   sign-in.
+
+Session overrides, app defaults, persona credentials and env vars never apply
+to an `OAUTH_DEVICE` provider, and `setAsAppDefault` is rejected. Access tokens,
+refresh tokens and device codes are never logged, returned to the client or
+stored unencrypted. Pending sign-ins and cached tokens live in the server
+process, so with several server instances the start and the polls must reach
+the same one. The key source is honoured by `OpenAIService`, i.e. by generic
+OpenAI-compatible providers.
+
+```yaml
+providers:
+  - id: gateway
+    name: Example Gateway
+    providerType: openai
+    endpointUrl: https://gateway.example.com/v1
+    authMethod: OAUTH_DEVICE
+    oauth:
+      issuer: https://idp.example.com/oauth2/default
+      clientId: example-client-id
+      scopes: [openid, email, offline_access, gateway]
+    capabilities: [text-generation]
+    models:
+      - id: gateway-model
+        name: Gateway Model
+        capabilities: [text-generation]
+        contextLength: 128000
+```
+
 ## Usage
 
 ### Basic Chat
