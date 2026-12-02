@@ -349,4 +349,19 @@ usage:
     - "Update domain-specific sections with relevant content"
     - "Ensure all required fields are populated"
     - "Validate the configuration before use"
-    - "Test the persona functionality after creation" 
+    - "Test the persona functionality after creation"
+# Optional additive speech routing. Provider is a speech adapter, NOT the LLM providerId.
+# Canonical BCP47 tags; engine-specific phonemizer locales come from the catalogue.
+# appearance:
+#   voice: [am_adam] # backward-compatible legacy voices
+#   voiceMappings:
+#     - language: en
+#       providerId: local
+#       engine: kokoro
+#       voiceId: am_adam
+#     - language: es
+#       providerId: local
+#       engine: kokoro
+#       voiceId: ef_dora
+#       speed: 1.0
+# Merging: omitted voiceMappings inherits, [] clears, supplied locale replaces that locale.

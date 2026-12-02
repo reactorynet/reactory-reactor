@@ -288,8 +288,18 @@ export interface IAIAppearanceArtefact {
     url?: string;
 }
 
+/** Speech routing, distinct from the persona's LLM providerId. No credentials or URLs. */
+export interface IAgentVoiceMapping {
+    language: string;
+    providerId: string;
+    engine: string;
+    voiceId: string;
+    speed?: number;
+}
+
 export interface IAIAppearance {
-    voice?: string[];    
+    voice?: string[];
+    voiceMappings?: IAgentVoiceMapping[];
     face?: string[];
     hair?: string[];
     body?: string[];
