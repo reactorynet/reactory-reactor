@@ -69,6 +69,12 @@ const REACTOR_YAML_WORKFLOWS: IReactorYamlWorkflow[] = [
   { nameSpace: 'core', name: 'ProcessAITicket', filename: 'ProcessAITicket.yaml', version: '1.4.8' },
   { nameSpace: 'core', name: 'DispatchAITickets', filename: 'DispatchAITickets.yaml', version: '1.0.0' },
   { nameSpace: 'core', name: 'RequestAIRouting', filename: 'RequestAIRouting.yaml', version: '1.0.0' },
+
+  // ── Shared, tracker-neutral AI engineering child ───────────────────────────
+  // Extracted from core.ProcessAITicket@1.4.8, which is unchanged above. Started by
+  // reactor.WorkflowProgrammeService for tracker-dispatched runs (reactory-atlassian
+  // spec §6.3); tracker writes go through reactor.TrackerAdapterRouter@1.0.0.
+  { nameSpace: 'reactor', name: 'ProcessAIWorkItem', filename: 'ProcessAIWorkItem.yaml', version: '1.0.0' },
 ];
 
 const Workflows: Reactory.Workflow.IWorkflow[] = REACTOR_YAML_WORKFLOWS

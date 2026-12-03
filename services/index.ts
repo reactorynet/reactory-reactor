@@ -35,6 +35,8 @@ import PersonaLoaderService from "@reactory/server-modules/reactory-reactor/ai/p
 // wake path holds the workflow instance's own identity.
 import AgentContinuationService from "./reactor/AgentContinuationService";
 import WorkflowProgrammeService from "./reactor/WorkflowProgrammeService";
+import TrackerAdapterRouter from "./reactor/tracker/TrackerAdapterRouter";
+import SupportTrackerAdapter from "./reactor/tracker/SupportTrackerAdapter";
 
 export default [
   ReactorMacroService,
@@ -71,5 +73,8 @@ export default [
   MarkdownProjectProcessor,
   // Dependency-graph programme reconciler (REACTORY-302016408).
   WorkflowProgrammeService,
+  // Tracker router for the shared AI engineering child (reactor.ProcessAIWorkItem).
+  TrackerAdapterRouter,
+  SupportTrackerAdapter,
   AgentContinuationService
 ];
