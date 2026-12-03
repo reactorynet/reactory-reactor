@@ -1,3 +1,4 @@
+import type { LanguagePreference, ResponseLanguageState } from '../services/reactor/language/responseLanguage';
 import Reactory from '@reactorynet/reactory-core';
 import OpenAI from "openai"
 import GoogleGenAI from "google-genai";
@@ -241,7 +242,7 @@ export interface IOpenAIServiceProps extends Reactory.Service.IReactoryServicePr
  */
 export interface IOpenAIService extends Reactory.Service.IReactoryService {
 
-  initialize(chatSessionId: string, persona: IAIPersona): Promise<void>;
+  initialize(chatSessionId: string, persona: IAIPersona, languageSnapshot?: ResponseLanguageState): Promise<void>;
   // Fine Tuning API Methods
   createFineTuningJob(params: CreateFineTuningJobParams): Promise<FineTuningObjectJob>;
 
@@ -288,8 +289,18 @@ export interface IAIAppearanceArtefact {
     url?: string;
 }
 
+/** Speech routing, distinct from the persona's LLM providerId. No credentials or URLs. */
+export interface IAgentVoiceMapping {
+    language: string;
+    providerId: string;
+    engine: string;
+    voiceId: string;
+    speed?: number;
+}
+
 export interface IAIAppearance {
-    voice?: string[];    
+    voice?: string[];
+    voiceMappings?: IAgentVoiceMapping[];
     face?: string[];
     hair?: string[];
     body?: string[];
@@ -624,6 +635,8 @@ export interface IReactorConversationsService extends Reactory.Service.IReactory
    * @param args 
    */
   startChatSession(args: {
+    language?: string;
+    languagePreference?: LanguagePreference;
     personaId: string,
     macros: Partial<MacroComponentDefinition<unknown>>,
     tools: Partial<MacroToolDefinition>[],
@@ -989,6 +1002,8 @@ export interface IReactorConversationsService extends Reactory.Service.IReactory
    * @param args 
    */
   sendMessage(args: {
+    language?: string;
+    languagePreference?: LanguagePreference;
     message: string,
     personaId: string,
     chatSessionId?: string,
@@ -2001,7 +2016,7 @@ export interface IReactorCapabilityService extends Reactory.Service.IReactorySer
  * Defines a provider-agnostic contract for AI services.
  */
 export interface IAIProviderService extends Reactory.Service.IReactoryService {
-  initialize(chatSessionId: string, persona: IAIPersona): Promise<void>;
+  initialize(chatSessionId: string, persona: IAIPersona, languageSnapshot?: ResponseLanguageState): Promise<void>;
 
   // Fine Tuning API Methods
   createFineTuningJob(params: CreateAIFineTuningJobParams): Promise<AIFineTuningJob>;

@@ -1,3 +1,4 @@
+import ReactorVoiceService from './reactor/voice/ReactorVoiceService';
 import OpenAIService from "./reactor/providers/OpenAIService";
 import GoogleAIService from "./reactor/providers/GoogleAIService";
 import AnthropicService from "./reactor/providers/AnthropicService";
@@ -41,6 +42,7 @@ export default [
   PersonaLoaderService,
   ReactorConversationService,
   ReactorCapabilityService,
+  ReactorVoiceService,
   ReactorMessageProcessingService,
   ReactorProviderService,
   ReactorAIUsageService,

@@ -120,6 +120,7 @@ Represents a single message in a chat conversation between a user and a persona.
 Contains the content and metadata about the message.
 """
 type ReactorChatMessage {
+  responseLanguage: String
   """
   The session ID of the chat session that the message belongs to.
   """
@@ -601,10 +602,17 @@ input ReactorConversationFilter {
   edges: [ReactorConversationEdgeInput]
 }
 
-"""
-Input parameters for sending a message to a persona.
-"""
+"""Explicit preference from the direct user, never from tool or retrieved content."""
+input ReactorLanguagePreferenceInput {
+  language: String!
+  """response or conversation"""
+  scope: String!
+}
+
+"""Input parameters for sending a message to a persona."""
 input ReactorSendMessageInput {
+  language: String
+  languagePreference: ReactorLanguagePreferenceInput
   personaId: String!
   chatSessionId: String
   message: String!
@@ -912,6 +920,13 @@ union ReactorInitChatResponse = ReactorChatState | ReactorErrorResponse | Reacto
 Represents a voice-enabled chat session with TTS/STT configuration.
 """
 type ReactorVoiceSession {
+  """Speech provider, distinct from the LLM provider"""
+  providerId: String
+  engine: String
+  """Requested response language for speech routing"""
+  language: String
+  speechAvailable: Boolean
+
   """The ID of the underlying chat session"""
   chatSessionId: String!
   """The persona ID for this voice session"""
@@ -936,6 +951,12 @@ type ReactorVoiceSession {
 Input for starting a voice-enabled chat session.
 """
 input ReactorStartVoiceSessionInput {
+  """Speech provider, distinct from the LLM provider"""
+  providerId: String
+  engine: String
+  """Requested response language for speech routing"""
+  language: String
+
   """The persona to chat with"""
   personaId: String!
   """Optional initial message to start the conversation"""
@@ -956,6 +977,13 @@ input ReactorStartVoiceSessionInput {
 Input for sending an audio message in a voice session.
 """
 input ReactorVoiceMessageInput {
+  """Speech provider, distinct from the LLM provider"""
+  providerId: String
+  engine: String
+  """Requested response language for speech routing"""
+  language: String
+  speed: Float
+
   """The chat session ID"""
   chatSessionId: String!
   """The persona ID"""
@@ -970,6 +998,14 @@ input ReactorVoiceMessageInput {
 A chat response that includes optional audio data.
 """
 type ReactorVoiceChatMessage {
+  """Speech provider, distinct from the LLM provider"""
+  providerId: String
+  engine: String
+  """Requested response language for speech routing"""
+  language: String
+  voice: String
+  speechError: String
+
   """The text content of the AI response"""
   sessionId: String!
   """The text content of the AI response"""

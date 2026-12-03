@@ -1484,6 +1484,7 @@ class GoogleAIService extends AIProviderBase {
         resolveImageUrls(completionImages),
       );
       try {
+        (completionEvent.data as any).responseLanguage = this.responseLanguageState?.responseLanguage;
         await this.streamingTransportManager.sendEventToSession(sessionId, completionEvent);
       } catch (error) {
         this.context.error(
@@ -1808,6 +1809,7 @@ class GoogleAIService extends AIProviderBase {
               ids,
               resolveImageUrls(sseImages),
             );
+            (completionEvent.data as any).responseLanguage = this.responseLanguageState?.responseLanguage;
             await this.streamingTransportManager.sendEventToSession(sessionId, completionEvent);
           }
         }
