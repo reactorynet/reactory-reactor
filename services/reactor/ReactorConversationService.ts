@@ -1,3 +1,4 @@
+import { nextResponseLanguage, LanguagePreference, persistResponseLanguage } from './language/responseLanguage';
 import Reactory from "@reactorynet/reactory-core";
 import { service } from "@reactory/server-core/application/decorators/service";
 import AnthropicService from "./providers/AnthropicService";
@@ -5691,6 +5692,7 @@ export default class ReactorConversationService
        * preventing the current turn from being sent to the model twice.
        */
       currentTurnMessageId?: string;
+      responseLanguageState?: import('./language/responseLanguage').ResponseLanguageState;
     }
   ): Promise<any> {
     // Capability gate: fail fast (and clearly) when structured output is requested
@@ -5726,7 +5728,7 @@ export default class ReactorConversationService
       switch (provider?.toLowerCase()) {
         case "ollama":
           // Ollama uses the native Ollama Node SDK via OllamaAIService
-          await this.ollamaService.initialize(chatSessionId, routedPersona);
+          await this.ollamaService.initialize(chatSessionId, routedPersona, chatArgs.responseLanguageState);
           this.ollamaService.excludeInFlightTurn(chatArgs.currentTurnMessageId);
           return await this.ollamaService.chat({
             ...chatArgs,
@@ -5735,7 +5737,7 @@ export default class ReactorConversationService
 
         case "google":
           // Google AI service implementation
-          await this.googleAIService.initialize(chatSessionId, routedPersona);
+          await this.googleAIService.initialize(chatSessionId, routedPersona, chatArgs.responseLanguageState);
           this.googleAIService.excludeInFlightTurn(chatArgs.currentTurnMessageId);
           return await this.googleAIService.chat({
             ...chatArgs,
@@ -5743,7 +5745,7 @@ export default class ReactorConversationService
           });
         case "anthropic":
           // Anthropic service implementation
-          await this.anthropicService.initialize(chatSessionId, routedPersona);
+          await this.anthropicService.initialize(chatSessionId, routedPersona, chatArgs.responseLanguageState);
           this.anthropicService.excludeInFlightTurn(chatArgs.currentTurnMessageId);
           return await this.anthropicService.chat({
             ...chatArgs,
@@ -5751,7 +5753,7 @@ export default class ReactorConversationService
           });
         default:
           // x-ai, openai, copilot, and azure-openai use the same OpenAI-compatible service
-          await this.openaiService.initialize(chatSessionId, routedPersona);
+          await this.openaiService.initialize(chatSessionId, routedPersona, chatArgs.responseLanguageState);
           this.openaiService.excludeInFlightTurn(chatArgs.currentTurnMessageId);
           return await this.openaiService.chat({
             ...chatArgs,
@@ -6236,6 +6238,8 @@ export default class ReactorConversationService
   }
 
   async sendMessage(args: {
+    language?: string;
+    languagePreference?: LanguagePreference;
     personaId?: string;
     chatSessionId?: string;
     message: string | any;
@@ -6281,6 +6285,8 @@ export default class ReactorConversationService
   }
 
   private async sendMessageUnlocked(args: {
+    language?: string;
+    languagePreference?: LanguagePreference;
     personaId?: string;
     chatSessionId?: string;
     message: string | any;
@@ -6324,6 +6330,12 @@ export default class ReactorConversationService
       providerConfig,
     } = args;
     const { user } = this.context;
+    // Validate request preference before any transcript side effects.
+    nextResponseLanguage(undefined, {
+      language: args.language, languagePreference: args.languagePreference,
+      role: args.role, continueAfterTools: args.continueAfterTools,
+    }, (user as any)?.il8n?.locale || 'en');
+
 
     // Budget gate, before any provider work is done or tokens are spent. Placed
     // after persona/session resolution so the refusal can be logged against the
@@ -6932,6 +6944,30 @@ export default class ReactorConversationService
           await this.updateConversationTokenCount(conversation._id.toString());
         }
 
+        // Persist separately from history so compaction, persona changes and
+        // server-owned tool continuations retain language without prompt drift.
+        let previousLanguageState = (conversation as any).responseLanguageState;
+        let inheritedLanguage: string | undefined;
+        if (!previousLanguageState?.uiLanguage && parentSessionId) {
+          const parent = await ReactorConversationModel.findOne({
+            _id: parentSessionId, user: this.context.user._id, ...this.conversationReadScope(),
+          }).exec();
+          if (parent) {
+            previousLanguageState = (parent as any).responseLanguageState;
+            inheritedLanguage = previousLanguageState?.responseLanguage;
+          }
+        }
+        const responseLanguageState = nextResponseLanguage(
+          previousLanguageState?.uiLanguage ? previousLanguageState : undefined,
+          { language: args.language, languagePreference: args.languagePreference, role, continueAfterTools, message },
+          (this.context.user as any)?.il8n?.locale || 'en',
+        );
+        if (inheritedLanguage && args.language === undefined && args.languagePreference === undefined) {
+          responseLanguageState.responseLanguage = inheritedLanguage;
+        }
+        await persistResponseLanguage(ReactorConversationModel, conversation._id, this.context.user._id, responseLanguageState);
+        (conversation as any).responseLanguageState = responseLanguageState;
+
         // Get provider adapter
         const adapter = await this.providerService.getAdapter(provider);
 
@@ -7000,8 +7036,11 @@ export default class ReactorConversationService
             streamingMode,
             providerConfig,
             currentTurnMessageId: persistedTurnId,
+            responseLanguageState,
           }
         );
+
+        if (response) response.responseLanguage = responseLanguageState.responseLanguage;
 
         // Process AI response and update conversation history
         response = await this.processAIResponse(
@@ -8153,6 +8192,7 @@ export default class ReactorConversationService
         // Per-item so the mirror can receive the same object as the fallback.
         const assistantHistoryItem = {
           id: new ObjectId(),
+          responseLanguage: response?.responseLanguage || conversation.responseLanguageState?.responseLanguage,
           response, // add the original response for debugging
           role: responseMessage?.role,
           content: responseMessage?.content,
@@ -8335,6 +8375,7 @@ export default class ReactorConversationService
         id: response.id || new ObjectId().toString(),
         role: msg.role,
         content: msg.content,
+        responseLanguage: response.responseLanguage || conversation.responseLanguageState?.responseLanguage,
         thinking: response.reasoning || response.__reasoning || undefined,
         images: resolveImageUrls(response.images || response.__images) || undefined,
         timestamp: new Date(),
@@ -11728,6 +11769,8 @@ export default class ReactorConversationService
   }
 
   async startChatSession(args: {
+    language?: string;
+    languagePreference?: LanguagePreference;
     personaId: string;
     macros: Partial<MacroComponentDefinition<unknown>>[];
     tools: Partial<MacroToolDefinition>[];
@@ -11772,6 +11815,13 @@ export default class ReactorConversationService
         );
         throw new Error("Failed to create new conversation");
       }
+
+      const responseLanguageState = nextResponseLanguage(
+        (conversation as any).responseLanguageState?.uiLanguage ? (conversation as any).responseLanguageState : undefined, {
+        language: args.language, languagePreference: args.languagePreference, role: 'user',
+      }, (this.context.user as any)?.il8n?.locale || 'en');
+      await persistResponseLanguage(ReactorConversationModel, conversation._id, this.context.user._id, responseLanguageState);
+      (conversation as any).responseLanguageState = responseLanguageState;
 
       // Apply model/provider overrides if specified
       let modelOrProviderChanged = false;

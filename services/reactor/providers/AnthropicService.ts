@@ -1412,6 +1412,8 @@ class AnthropicService extends AIProviderBase {
               id: new ObjectId(),
               role: "assistant",
               content: accumulatedText,
+              responseLanguage: this.responseLanguageState?.responseLanguage,
+              response: { responseLanguage: this.responseLanguageState?.responseLanguage },
               thinking: accumulatedReasoning || undefined,
               // Verbatim reasoning blocks — required to build a valid tool-result
               // turn on the follow-up request (see convertHistoryToAnthropicFormat).
@@ -1435,6 +1437,7 @@ class AnthropicService extends AIProviderBase {
       sessionId
     );
     completionEvent.messageId = messageId;
+    (completionEvent.data as any).responseLanguage = this.responseLanguageState?.responseLanguage;
     await this.streamingTransportManager.sendEventToSession(sessionId, completionEvent);
 
     return {

@@ -1,3 +1,4 @@
+import type { LanguagePreference } from '../../services/reactor/language/responseLanguage';
 import type ReactorVoiceService from '../../services/reactor/voice/ReactorVoiceService';
 import {
   mutation,
@@ -279,6 +280,8 @@ class ReactorChatResolver {
     _: any,
     args: {
       initSession: {
+        language?: string;
+        languagePreference?: LanguagePreference;
         personaId: string;
         message: string;
         systemPrompt: string;
@@ -1031,6 +1034,8 @@ class ReactorChatResolver {
     _: any,
     args: {
       message: {
+        language?: string;
+        languagePreference?: LanguagePreference;
         message: string;
         personaId: string;
         chatSessionId?: string;
@@ -1078,6 +1083,8 @@ class ReactorChatResolver {
         personaId: args.message.personaId,
         chatSessionId: args.message.chatSessionId,
         message: args.message.message || '',
+        language: args.message.language,
+        languagePreference: args.message.languagePreference,
         streamingMode: args.message.streamingMode,
         role: args.message.role,
         tool_call_id: args.message.tool_call_id,
@@ -1584,6 +1591,7 @@ class ReactorChatResolver {
         personaId: args.input.personaId,
         chatSessionId: args.input.chatSessionId,
         message: transcription.text,
+        language: args.input.language,
       });
 
       // Extract the assistant's response text
@@ -1599,7 +1607,9 @@ class ReactorChatResolver {
       if (args.input.synthesizeResponse && responseContent) {
         try {
           const voiceService = context.getService<ReactorVoiceService>('reactor.ReactorVoiceService@1.0.0');
-          const { audio, resolution } = await voiceService.synthesize(responseContent, args.input);
+          const { audio, resolution } = await voiceService.synthesize(responseContent, {
+            ...args.input, language: chatResponse?.responseLanguage || args.input.language,
+          });
           voiceMetadata = resolution.available ? {
             voice: resolution.voiceId, providerId: resolution.providerId,
             engine: resolution.engine, language: resolution.requestedLanguage,

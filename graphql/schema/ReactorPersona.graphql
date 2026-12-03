@@ -354,6 +354,8 @@ enum ReactorPromptMergeStrategy {
 }
 
 input ReactorInitSession {
+  language: String
+  languagePreference: ReactorLanguagePreferenceInput
   personaId: String!
   message: String
   systemPrompt: String

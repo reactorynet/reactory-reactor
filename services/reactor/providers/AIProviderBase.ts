@@ -1,3 +1,4 @@
+import { applyResponseLanguage, nextResponseLanguage, stripResponseLanguageInstruction, ResponseLanguageState } from '../language/responseLanguage';
 import Reactory from "@reactorynet/reactory-core";
 import Mongoose from "mongoose";
 import ReactorConversationModel from "@reactory/server-modules/reactory-reactor/models/ReactorChatState";
@@ -24,6 +25,7 @@ import { loadHistoryForContext } from "../conversationHistoryLoader";
 abstract class AIProviderBase implements IAIProviderService {
   context: Reactory.Server.IReactoryContext;
   props: any;
+  protected responseLanguageState?: ResponseLanguageState;
   chatStateModel: Mongoose.Document;
   chatState: ChatState;
   personaProvider: any;
@@ -289,7 +291,12 @@ abstract class AIProviderBase implements IAIProviderService {
     // YAML personas declare their system prompt as ${buildSystemPrompt()}; the
     // PersonaLoaderService resolves that at load time. This call is a no-op for
     // already-resolved content and a safety net for personas that bypassed the loader.
-    const promptContent = resolvePromptDirectives(promptTemplate.content || "", {
+    const persistedLanguage = (this.chatStateModel as any)?.responseLanguageState;
+    const languageState = this.responseLanguageState || (persistedLanguage?.uiLanguage ? persistedLanguage : undefined) || nextResponseLanguage(
+      undefined, {}, (this.context.user as any)?.il8n?.locale || 'en',
+    );
+    const scopedPersona = applyResponseLanguage(persona, [], languageState).persona;
+    const promptContent = resolvePromptDirectives(scopedPersona.prompts.system.content || "", {
       persona: persona.persona,
       features: persona.features,
       tools: persona.tools || [],
@@ -328,7 +335,9 @@ abstract class AIProviderBase implements IAIProviderService {
   /**
    * Initialize the AI provider with a chat session and persona
    */
-  public async initialize(chatSessionId: string, persona: IAIPersona): Promise<void> {
+  public async initialize(chatSessionId: string, persona: IAIPersona, languageSnapshot?: ResponseLanguageState): Promise<void> {
+    this.responseLanguageState = languageSnapshot ? { ...languageSnapshot } : undefined;
+    this.chatStateModel = null;
     try {
       await this.initializeClient(persona);
       
@@ -336,6 +345,7 @@ abstract class AIProviderBase implements IAIProviderService {
       
       if (isNewSession) {
         const SYSTEM_INITIALIZER_MESSAGE = this.createSystemPrompt(persona);
+        SYSTEM_INITIALIZER_MESSAGE.content = stripResponseLanguageInstruction(SYSTEM_INITIALIZER_MESSAGE.content);
         
         //@ts-ignore
         this.chatState = {
@@ -363,6 +373,15 @@ abstract class AIProviderBase implements IAIProviderService {
 
         await this.persistChatState();
       }
+
+      const persistedLanguage = (this.chatStateModel as any)?.responseLanguageState;
+      const languageState = this.responseLanguageState || (persistedLanguage?.uiLanguage ? persistedLanguage : undefined) || nextResponseLanguage(
+        undefined, {}, (this.context.user as any)?.il8n?.locale || 'en',
+      );
+      this.responseLanguageState = languageState;
+      const scoped = applyResponseLanguage(persona, this.chatState.history, languageState);
+      this.chatState.history = scoped.history;
+      persona = scoped.persona;
 
       // Always ensure the persona is set from the caller's parameter.
       // loadChatState may have resolved an outdated or undefined persona;

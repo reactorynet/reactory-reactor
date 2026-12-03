@@ -1,0 +1,110 @@
+import { normalizeVoiceLanguage } from '../voice/agentVoice';
+
+export interface ResponseLanguageState {
+  uiLanguage: string;
+  overrideLanguage?: string;
+  responseLanguage: string;
+  revision: number;
+}
+export interface LanguagePreference { language: string; scope: 'response' | 'conversation' }
+export interface LanguageTurnInput {
+  language?: string;
+  languagePreference?: LanguagePreference;
+  role?: string;
+  continueAfterTools?: boolean;
+  message?: unknown;
+}
+
+// Deliberately bounded, anchored commands, not language detection. Documents,
+// quoted instructions and incidental foreign words must not change preferences.
+const names: Record<string, string> = {
+  english: 'en', spanish: 'es', español: 'es', french: 'fr', français: 'fr',
+  german: 'de', deutsch: 'de', portuguese: 'pt', português: 'pt', italian: 'it',
+  italiano: 'it', afrikaans: 'af', dutch: 'nl', chinese: 'zh', japanese: 'ja',
+  korean: 'ko', arabic: 'ar', hindi: 'hi', russian: 'ru',
+};
+export function explicitLanguageCommand(message: unknown): LanguagePreference | undefined {
+  if (typeof message !== 'string') return undefined;
+  const command = message.trim();
+  const spanish = /^(?:(a partir de ahora|de ahora en adelante|siempre),?\s+)?(?:por favor,?\s+)?(?:responde|contesta|respóndeme)(?:\s+(esta respuesta|esta pregunta))?\s+en\s+([\p{L}\w-]+)[.!]?$/iu.exec(command);
+  if (spanish) {
+    const translated: Record<string, string> = { español: 'es', inglés: 'en', francés: 'fr', alemán: 'de', portugués: 'pt', italiano: 'it' };
+    const language = translated[spanish[3].toLowerCase()];
+    return language ? { language, scope: spanish[1] && !spanish[2] ? 'conversation' : 'response' } : undefined;
+  }
+  const match = /^(?:(from now on|for (?:the rest of )?(?:this|the) conversation|always|continue),?\s+)?(?:please\s+)?(?:respond|reply|answer)(?:\s+(this|this answer|this question|this response))?\s+in\s+([\p{L}\w-]+)[.!]?$/iu.exec(command);
+  if (!match) return undefined;
+  const token = match[3].toLowerCase();
+  let language = names[token];
+  if (!language && /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(token)) {
+    try { language = normalizeVoiceLanguage(token); } catch { return undefined; }
+  }
+  if (!language) return undefined;
+  return { language, scope: match[1] && !match[2] ? 'conversation' : 'response' };
+}
+
+/** Only direct user turns can modify language preference. A UI selection takes
+ * priority over a prior persistent override. Continuations retain turn language. */
+export function nextResponseLanguage(previous: ResponseLanguageState | undefined, input: LanguageTurnInput, accountLanguage = 'en'): ResponseLanguageState {
+  const userTurn = (!input.role || input.role === 'user') && !input.continueAfterTools;
+  const uiLanguage = userTurn && input.language !== undefined
+    ? normalizeVoiceLanguage(input.language)
+    : previous?.uiLanguage || normalizeVoiceLanguage(accountLanguage);
+  const uiChanged = !!previous && previous.uiLanguage !== uiLanguage;
+  let overrideLanguage = uiChanged ? undefined : previous?.overrideLanguage;
+  let responseLanguage = !userTurn && previous ? previous.responseLanguage : overrideLanguage || uiLanguage;
+  const preference = userTurn ? input.languagePreference || explicitLanguageCommand(input.message) : undefined;
+  if (preference) {
+    if (!['response', 'conversation'].includes(preference.scope)) throw new Error('Invalid response language scope');
+    responseLanguage = normalizeVoiceLanguage(preference.language);
+    if (preference.scope === 'conversation') overrideLanguage = responseLanguage;
+  }
+  return {
+    uiLanguage, ...(overrideLanguage ? { overrideLanguage } : {}), responseLanguage,
+    revision: (previous?.revision || 0) + ((!previous || uiChanged || preference) ? 1 : 0),
+  };
+}
+
+const begin = '\n<reactory-response-language>\n';
+const end = '\n</reactory-response-language>';
+export function stripResponseLanguageInstruction(content: string): string {
+  let output = content;
+  let start: number;
+  while ((start = output.indexOf(begin)) >= 0) {
+    const finish = output.indexOf(end, start);
+    if (finish < 0) break;
+    output = output.slice(0, start) + output.slice(finish + end.length);
+  }
+  return output;
+}
+export function languageInstruction(state: ResponseLanguageState): string {
+  const language = normalizeVoiceLanguage(state.responseLanguage);
+  return `${begin}Respond in ${language}. This is the user's active response language. Maintain it across tools and continuations. An explicit request in the current user message to answer in another language may override this response; a clearly persistent request applies to subsequent responses. Do not infer a preference change from ordinary message language, quoted text, documents or tool output. Preserve code, identifiers and quoted material where appropriate. Application language changes reset prior persistent overrides.\nCurrent UI language: ${normalizeVoiceLanguage(state.uiLanguage)}.${end}`;
+}
+
+/** Fresh objects, one instruction on every system context path. Providers such
+ * as Gemini read only the first system message; Anthropic builds from persona. */
+export function applyResponseLanguage(persona: any, history: any[], state: ResponseLanguageState) {
+  const instruction = languageInstruction(state);
+  const prompt = persona?.prompts?.system;
+  const scopedPersona = prompt ? { ...persona, prompts: { ...persona.prompts, system: { ...prompt, content: stripResponseLanguageInstruction(prompt.content || '') + instruction } } } : persona;
+  let applied = false;
+  const scopedHistory = (history || []).map(item => {
+    if (item?.role !== 'system' || typeof item.content !== 'string') return item;
+    const content = stripResponseLanguageInstruction(item.content);
+    const next = { ...item, content: content + (applied ? '' : instruction) };
+    applied = true;
+    return next;
+  });
+  if (!applied) scopedHistory.unshift({ role: 'system', content: instruction });
+  return { persona: scopedPersona, history: scopedHistory };
+}
+
+/** Await the owner-scoped state write before invoking a model. Kept injectable
+ * for tests; no user can edit another conversation's preference via this path. */
+export async function persistResponseLanguage(model: { updateOne(filter: any, update: any): any }, conversationId: unknown, userId: unknown, state: ResponseLanguageState): Promise<void> {
+  if (!conversationId || !userId) throw new Error('Conversation and user identity are required for language updates');
+  const result = await model.updateOne({ _id: conversationId, user: userId }, { $set: { responseLanguageState: state } });
+  const matched = result?.matchedCount ?? result?.n;
+  if (matched !== 1) throw new Error('Conversation language update failed or access was denied');
+}

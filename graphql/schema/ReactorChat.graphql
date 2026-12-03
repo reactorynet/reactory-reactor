@@ -120,6 +120,7 @@ Represents a single message in a chat conversation between a user and a persona.
 Contains the content and metadata about the message.
 """
 type ReactorChatMessage {
+  responseLanguage: String
   """
   The session ID of the chat session that the message belongs to.
   """
@@ -601,10 +602,17 @@ input ReactorConversationFilter {
   edges: [ReactorConversationEdgeInput]
 }
 
-"""
-Input parameters for sending a message to a persona.
-"""
+"""Explicit preference from the direct user, never from tool or retrieved content."""
+input ReactorLanguagePreferenceInput {
+  language: String!
+  """response or conversation"""
+  scope: String!
+}
+
+"""Input parameters for sending a message to a persona."""
 input ReactorSendMessageInput {
+  language: String
+  languagePreference: ReactorLanguagePreferenceInput
   personaId: String!
   chatSessionId: String
   message: String!
