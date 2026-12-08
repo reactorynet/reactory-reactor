@@ -29,6 +29,10 @@
 #     credentialEnvVars:
 #       apiKey: GATEWAY_API_KEY
 #       endpoint: GATEWAY_URL
+#
+# At startup any provider or model listed here (or in ~/.reactor/providers.yaml)
+# that PostgreSQL lacks is inserted; existing rows are never changed. Use the admin
+# "Sync YAML" action to overwrite existing rows with these values.
 
 providers:
   - id: openai

@@ -148,10 +148,13 @@ providers:
 ```
 
 Users can instead save their own key (and optionally an endpoint) for the
-provider in the app. Note that YAML is only seeded into PostgreSQL when the
-provider table is empty, so on a seeded deployment add the provider through the
-admin forms (or `ReactorSyncAiProvidersFromYaml` with `overwrite: true`, which
-also overwrites the seeded providers).
+provider in the app. On every start, any provider or model (matched on provider
+`id` + model `id`) that is in the YAML but not in PostgreSQL is inserted; rows that
+already exist are never changed, so admin edits survive a restart. To push YAML
+changes onto existing rows, use **Sync YAML** (`ReactorSyncAiProvidersFromYaml`
+with `overwrite: true`), which overwrites every provider and model the YAML lists.
+Nothing is deleted either way: a shipped model you delete comes back on the next
+start, so disable it instead.
 
 ### Provider authentication methods
 

@@ -92,9 +92,8 @@ describe('ReactoryAiProvider and ReactoryAiModel Entities & Seeder', () => {
 
   describe('seedAiProviders', () => {
     it('seeds the auth method and OAuth settings, defaulting to API_KEY', async () => {
-      mockProviderRepo.count.mockResolvedValue(0);
-      mockProviderRepo.findOne.mockResolvedValue(null);
-      mockModelRepo.findOne.mockResolvedValue(null);
+      mockProviderRepo.find.mockResolvedValue([]);
+      mockModelRepo.find.mockResolvedValue([]);
       (loadProviders as jest.Mock).mockReturnValue([
         ...sampleProviders,
         {
@@ -132,15 +131,12 @@ describe('ReactoryAiProvider and ReactoryAiModel Entities & Seeder', () => {
     });
 
     it('should seed providers and models when table is empty', async () => {
-      mockProviderRepo.count.mockResolvedValue(0);
-      mockProviderRepo.findOne.mockResolvedValue(null);
-      mockModelRepo.findOne.mockResolvedValue(null);
+      mockProviderRepo.find.mockResolvedValue([]);
+      mockModelRepo.find.mockResolvedValue([]);
 
       const result = await seedAiProviders(mockDataSource, false);
 
-      expect(mockProviderRepo.count).toHaveBeenCalled();
-      expect(result.providersCount).toBe(2);
-      expect(result.modelsCount).toBe(2);
+      expect(result).toEqual({ providersCount: 2, modelsCount: 2, providersAdded: 2, modelsAdded: 2 });
 
       // Verify provider saves
       expect(mockProviderRepo.save).toHaveBeenCalledTimes(2);
@@ -185,28 +181,123 @@ describe('ReactoryAiProvider and ReactoryAiModel Entities & Seeder', () => {
       );
     });
 
-    it('should skip seeding when providers already exist and overwrite is false', async () => {
-      mockProviderRepo.count.mockResolvedValue(5);
-      mockModelRepo.count.mockResolvedValue(25);
+    it('leaves existing providers and models untouched when everything is already present', async () => {
+      mockProviderRepo.find.mockResolvedValue([{ id: 'openai' }, { id: 'anthropic' }, { id: 'custom' }] as any);
+      mockModelRepo.find.mockResolvedValue([
+        { providerId: 'openai', modelKey: 'gpt-4o', sortOrder: 0 },
+        { providerId: 'anthropic', modelKey: 'claude-opus-4-8', sortOrder: 0 },
+        { providerId: 'custom', modelKey: 'x', sortOrder: 0 },
+      ] as any);
 
       const result = await seedAiProviders(mockDataSource, false);
 
-      expect(result).toEqual({ providersCount: 5, modelsCount: 25 });
+      expect(result).toEqual({ providersCount: 3, modelsCount: 3, providersAdded: 0, modelsAdded: 0 });
       expect(mockProviderRepo.save).not.toHaveBeenCalled();
       expect(mockModelRepo.save).not.toHaveBeenCalled();
+      expect(mockProviderRepo.findOne).not.toHaveBeenCalled();
+      expect(mockModelRepo.findOne).not.toHaveBeenCalled();
+    });
+
+    it('adds a new model to an existing provider after its existing models, without touching the provider', async () => {
+      (loadProviders as jest.Mock).mockReturnValue([
+        {
+          ...sampleProviders[0],
+          models: [
+            sampleProviders[0].models[0],
+            { id: 'gpt-5', name: 'GPT-5', capabilities: ['text-generation'], contextLength: 400000 },
+          ],
+        },
+      ]);
+      mockProviderRepo.find.mockResolvedValue([{ id: 'openai' }] as any);
+      mockModelRepo.find.mockResolvedValue([
+        { providerId: 'openai', modelKey: 'gpt-4o', sortOrder: 0 },
+        { providerId: 'openai', modelKey: 'admin-added', sortOrder: 4 },
+      ] as any);
+
+      const result = await seedAiProviders(mockDataSource, false);
+
+      expect(result).toEqual({ providersCount: 1, modelsCount: 3, providersAdded: 0, modelsAdded: 1 });
+      expect(mockProviderRepo.save).not.toHaveBeenCalled();
+      expect(mockModelRepo.save).toHaveBeenCalledTimes(1);
+      expect(mockModelRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          providerId: 'openai',
+          modelKey: 'gpt-5',
+          name: 'GPT-5',
+          contextLength: 400000,
+          isEnabled: true,
+          sortOrder: 5,
+        })
+      );
+    });
+
+    it('adds a provider that is new in YAML together with all its models', async () => {
+      mockProviderRepo.find.mockResolvedValue([{ id: 'openai' }] as any);
+      mockModelRepo.find.mockResolvedValue([{ providerId: 'openai', modelKey: 'gpt-4o', sortOrder: 0 }] as any);
+
+      const result = await seedAiProviders(mockDataSource, false);
+
+      expect(result).toEqual({ providersCount: 2, modelsCount: 2, providersAdded: 1, modelsAdded: 1 });
+      expect(mockProviderRepo.save).toHaveBeenCalledTimes(1);
+      expect(mockProviderRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'anthropic', isSystem: true, isEnabled: true })
+      );
+      expect(mockModelRepo.save).toHaveBeenCalledTimes(1);
+      expect(mockModelRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({ providerId: 'anthropic', modelKey: 'claude-opus-4-8', sortOrder: 0 })
+      );
+    });
+
+    it('treats a unique violation from a concurrent insert as already present', async () => {
+      mockProviderRepo.find.mockResolvedValue([]);
+      mockModelRepo.find.mockResolvedValue([]);
+      mockProviderRepo.save.mockRejectedValueOnce(Object.assign(new Error('dup'), { code: '23505' }));
+      mockModelRepo.save.mockRejectedValueOnce(
+        Object.assign(new Error('dup'), { driverError: { code: '23505' } })
+      );
+
+      const result = await seedAiProviders(mockDataSource, false);
+
+      expect(result.providersAdded).toBe(1);
+      expect(result.modelsAdded).toBe(1);
+    });
+
+    it('rethrows errors other than a unique violation', async () => {
+      mockProviderRepo.find.mockResolvedValue([]);
+      mockModelRepo.find.mockResolvedValue([]);
+      mockProviderRepo.save.mockRejectedValueOnce(new Error('connection lost'));
+
+      await expect(seedAiProviders(mockDataSource, false)).rejects.toThrow('connection lost');
     });
 
     it('should re-seed when providers exist if overwrite is true', async () => {
-      mockProviderRepo.count.mockResolvedValue(5);
       mockProviderRepo.findOne.mockResolvedValue(null);
       mockModelRepo.findOne.mockResolvedValue(null);
 
       const result = await seedAiProviders(mockDataSource, true);
 
-      expect(result.providersCount).toBe(2);
-      expect(result.modelsCount).toBe(2);
+      expect(result).toEqual({ providersCount: 2, modelsCount: 2, providersAdded: 2, modelsAdded: 2 });
       expect(mockProviderRepo.save).toHaveBeenCalledTimes(2);
       expect(mockModelRepo.save).toHaveBeenCalledTimes(2);
+    });
+
+    it('overwrites existing rows with YAML values when overwrite is true', async () => {
+      const existingProvider = Object.assign(new ReactoryAiProvider(), { id: 'openai', name: 'Edited', isEnabled: false });
+      const existingModel = Object.assign(new ReactoryAiModel(), {
+        id: 'uuid-1', providerId: 'openai', modelKey: 'gpt-4o', name: 'Edited', isEnabled: false, sortOrder: 9,
+      });
+      mockProviderRepo.findOne.mockImplementation(async ({ where }: any) =>
+        where.id === 'openai' ? existingProvider : null
+      );
+      mockModelRepo.findOne.mockImplementation(async ({ where }: any) =>
+        where.modelKey === 'gpt-4o' ? existingModel : null
+      );
+
+      const result = await seedAiProviders(mockDataSource, true);
+
+      expect(result).toEqual({ providersCount: 2, modelsCount: 2, providersAdded: 1, modelsAdded: 1 });
+      expect(existingProvider).toMatchObject({ name: 'OpenAI', isEnabled: true });
+      expect(existingModel).toMatchObject({ id: 'uuid-1', name: 'GPT-4o', isEnabled: true, sortOrder: 0 });
     });
   });
 
