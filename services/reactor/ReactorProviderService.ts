@@ -1211,11 +1211,55 @@ class ReactorProviderService implements IReactorProviderService {
     };
   }
 
+  /**
+   * Provider types with a dedicated service of their own. A registry provider of
+   * one of these types is served by that service whatever its id, so a gateway
+   * such as `claude-gateway` (providerType `anthropic`) reaches AnthropicService.
+   * Every other provider keeps routing by id, as it always has.
+   */
+  private static TYPE_ROUTED_SERVICES = new Set<string>(["anthropic"]);
+
+  /**
+   * The routing key for a provider: its type when that type has its own service,
+   * else its lowercased id. Reads the in-memory map, so callers await
+   * `ensureLoaded()` first: a provider that exists only in PostgreSQL is not in the
+   * YAML bootstrap map until hydration finishes.
+   */
+  private serviceTypeOf(providerId: string): string {
+    const id = `${providerId ?? ""}`.toLowerCase();
+    let provider = this.providers.get(providerId) ?? this.providers.get(id);
+    if (!provider) {
+      // Registry ids may be mixed case ("Claude-Gateway") while conversations carry them lowercased.
+      for (const [key, value] of this.providers) {
+        if (key.toLowerCase() === id) {
+          provider = value;
+          break;
+        }
+      }
+    }
+    const type = `${provider?.providerType ?? ""}`.toLowerCase();
+    return ReactorProviderService.TYPE_ROUTED_SERVICES.has(type) ? type : id;
+  }
+
+  /**
+   * Which service handles a provider's chats: "anthropic", "google", "ollama", or
+   * anything else for the OpenAI-compatible service. See TYPE_ROUTED_SERVICES.
+   */
+  async resolveServiceType(providerId: string): Promise<string> {
+    await this.ensureLoaded();
+    return this.serviceTypeOf(providerId);
+  }
+
   async getAdapter(providerId: string): Promise<any> {
+    await this.ensureLoaded();
     // Adapters are registered under lowercase provider-type keys (e.g. "ollama").
     // Provider IDs from the registry may be cased differently (e.g. "Ollama"),
-    // so normalize before lookup to avoid returning undefined.
-    const known = this.adapters.get(providerId) ?? this.adapters.get(providerId?.toLowerCase());
+    // so normalize before lookup to avoid returning undefined. A provider whose
+    // type has its own service (see TYPE_ROUTED_SERVICES) uses that type's adapter.
+    const known =
+      this.adapters.get(providerId) ??
+      this.adapters.get(providerId?.toLowerCase()) ??
+      this.adapters.get(this.serviceTypeOf(providerId));
     if (known || !providerId || !this.openaiCompatibleAdapterFactory) return known;
 
     // Any provider id without a dedicated adapter is routed to OpenAIService by
@@ -1260,8 +1304,12 @@ class ReactorProviderService implements IReactorProviderService {
     providerId: string,
     modelId?: string,
   ): Promise<boolean> {
+    await this.ensureLoaded();
     const normalized = (providerId || "").toLowerCase();
-    if (!ReactorProviderService.STRUCTURED_OUTPUT_PROVIDERS.has(normalized)) {
+    if (
+      !ReactorProviderService.STRUCTURED_OUTPUT_PROVIDERS.has(normalized) &&
+      !ReactorProviderService.STRUCTURED_OUTPUT_PROVIDERS.has(this.serviceTypeOf(providerId))
+    ) {
       return false;
     }
     if (!modelId) return true;

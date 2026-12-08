@@ -93,7 +93,8 @@ import { IReactorProviderService } from "../../../types/service.types";
  * --------------------------
  * The provider registry, i.e. PostgreSQL. `ReactorProviderService.ensureLoaded()`
  * replaces the in-memory provider map with the database rows; `providers.yaml` only
- * seeds an empty table, and is reused solely when the database is unavailable.
+ * inserts rows the database lacks (it never updates an existing one), and is reused
+ * solely when the database is unavailable.
  *
  * Reading `providers.yaml` here was tempting, because rows seeded before this change
  * still hold `apiVersion: v1` and 1.24.0 never sent that value (it defaulted to
@@ -273,8 +274,8 @@ class GoogleAIService extends AIProviderBase {
    * Read the `apiVersion` off the provider registry record.
    *
    * The registry is PostgreSQL (`ReactorProviderService.ensureLoaded()` hydrates it),
-   * which is the source of truth: `providers.yaml` only seeds an empty table and is
-   * reused only when the database is unavailable. Reading it here is what makes an
+   * which is the source of truth: `providers.yaml` only inserts rows the database
+   * lacks and is reused only when the database is unavailable. Reading it here is what makes an
    * admin's `updateProvider` change reach the wire.
    *
    * Looked up by the caller's provider id, not a hardcoded `"google"`, so a database

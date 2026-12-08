@@ -187,4 +187,45 @@ describe("ReactorConversationService - provider resolution", () => {
       expect(service.providerService.resolveProviderCredentials).not.toHaveBeenCalled();
     });
   });
+  describe("executeProviderChat service selection", () => {
+    const fakeService = (name: string) => ({
+      initialize: jest.fn(async () => undefined),
+      excludeInFlightTurn: jest.fn(),
+      chat: jest.fn(async () => ({ servedBy: name })),
+    });
+
+    beforeEach(() => {
+      service.anthropicService = fakeService("anthropic");
+      service.openaiService = fakeService("openai");
+      service.googleAIService = fakeService("google");
+      service.ollamaService = fakeService("ollama");
+    });
+
+    it("sends a provider whose type is anthropic to AnthropicService", async () => {
+      service.providerService = {
+        resolveServiceType: jest.fn(async (id: string) => (id === "claude-gateway" ? "anthropic" : id)),
+      };
+      const persona = { id: "p1", providerId: "claude-gateway", modelId: "claude-haiku-5-5", config: {} };
+
+      const result = await service.executeProviderChat("claude-gateway", undefined, persona, {
+        personaId: "p1",
+        message: "hi",
+      });
+
+      expect(result).toEqual({ servedBy: "anthropic" });
+      expect(service.anthropicService.initialize).toHaveBeenCalledTimes(1);
+      expect(service.anthropicService.initialize.mock.calls[0][1]).toBe(persona);
+      expect(service.openaiService.chat).not.toHaveBeenCalled();
+    });
+
+    it("falls back to routing by id when the provider service cannot resolve a type", async () => {
+      service.providerService = {};
+      const persona = { id: "p1", providerId: "gateway", modelId: "gpt-oss-120b", config: {} };
+
+      const result = await service.executeProviderChat("gateway", undefined, persona, { personaId: "p1", message: "hi" });
+
+      expect(result).toEqual({ servedBy: "openai" });
+      expect(service.anthropicService.chat).not.toHaveBeenCalled();
+    });
+  });
 });

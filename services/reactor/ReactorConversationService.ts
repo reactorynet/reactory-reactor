@@ -5723,9 +5723,14 @@ export default class ReactorConversationService
     // truth here closes that class of bug for every caller.
     const routedPersona = await this.resolveRoutedPersona(provider, persona);
 
+    // Route by provider type where the type has a dedicated service, so a
+    // gateway registered as providerType "anthropic" reaches AnthropicService.
+    const serviceType =
+      (await this.providerService.resolveServiceType?.(provider)) ?? provider?.toLowerCase();
+
     const llmStartTime = Date.now();
     try {
-      switch (provider?.toLowerCase()) {
+      switch (serviceType) {
         case "ollama":
           // Ollama uses the native Ollama Node SDK via OllamaAIService
           await this.ollamaService.initialize(chatSessionId, routedPersona, chatArgs.responseLanguageState);
