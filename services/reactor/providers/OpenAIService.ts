@@ -45,6 +45,7 @@ import { StreamingTransportManager } from "../StreamingTransportManager";
 import { StreamingEventFactory, StreamingEventIds } from "../streaming/StreamingEventFactory";
 import { TokenPacer } from "../streaming/TokenPacer";
 import { IReactorProviderService } from "../../../types/service.types";
+import { resolveRegistryEndpointUrl } from "./registryEndpoint";
 import { ChatSessionResourceManager } from "../ChatSessionResourceManager";
 
 /**
@@ -339,20 +340,7 @@ class OpenAIService extends AIProviderBase {
    * registry ids may be mixed case (e.g. "Gateway").
    */
   private async resolveRegistryEndpointUrl(providerId: string): Promise<string | undefined> {
-    if (!this.providerService?.getProvider) return undefined;
-    try {
-      let provider: { id?: unknown; endpointUrl?: unknown } | undefined =
-        await this.providerService.getProvider(providerId);
-      if (!provider && this.providerService.getProviders) {
-        const wanted = providerId.toLowerCase();
-        const all: Array<{ id?: unknown; endpointUrl?: unknown }> = await this.providerService.getProviders();
-        provider = all.find((p) => typeof p?.id === "string" && p.id.toLowerCase() === wanted);
-      }
-      const endpointUrl = typeof provider?.endpointUrl === "string" ? provider.endpointUrl.trim() : "";
-      return endpointUrl || undefined;
-    } catch {
-      return undefined;
-    }
+    return resolveRegistryEndpointUrl(this.providerService, providerId);
   }
 
   // --- Tool definitions ---

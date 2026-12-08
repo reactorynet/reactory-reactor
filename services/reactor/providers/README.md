@@ -156,6 +156,30 @@ with `overwrite: true`), which overwrites every provider and model the YAML list
 Nothing is deleted either way: a shipped model you delete comes back on the next
 start, so disable it instead.
 
+A gateway that speaks the Anthropic Messages API (rather than OpenAI's) takes
+`providerType: anthropic`. Any provider of that type is served by
+`AnthropicService` whatever its id, with the base URL from its credentials or
+`endpointUrl` (the SDK appends `/v1/messages`, and a trailing `/v1` is accepted),
+and the key or sign-in token sent as the API key. Such a provider never borrows
+`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_BASE_URL`. For example,
+Claude behind a sign-in gateway:
+
+```yaml
+  - id: claude-gateway
+    name: Example Gateway (Claude)
+    providerType: anthropic
+    endpointUrl: "${CLAUDE_GATEWAY_URL:-https://gateway.example.com/anthropic}"
+    authMethod: OAUTH_DEVICE
+    oauth: { issuer: ..., clientId: ..., scopes: [openid, email, offline_access] }
+    models:
+      - id: claude-sonnet-5-5
+        name: Claude Sonnet 5.5 (gateway)
+        contextLength: 1000000
+```
+
+Sign-ins are kept per provider id, so a user signs in to each gateway provider
+separately even when they share an OAuth client.
+
 ### Provider authentication methods
 
 Every provider has an `authMethod` (DB column `authMethod`, YAML `authMethod`,

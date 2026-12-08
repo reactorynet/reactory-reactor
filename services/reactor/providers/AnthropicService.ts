@@ -33,6 +33,8 @@ import {
 import AIPersonaProvider from "../AIPersonaProvider";
 import AIProviderBase from "./AIProviderBase";
 import { AIProviderError } from "./AIProviderError";
+import { normalizeAnthropicBaseURL, resolveRegistryEndpointUrl } from "./registryEndpoint";
+import { IReactorProviderService } from "../../../types/service.types";
 import { ObjectId } from "mongodb";
 import ReactorMacroService from "./ReactorMacroService";
 import {
@@ -128,9 +130,11 @@ type SamplingParams = {
     { id: "reactor.ReactorMacroService@1.0.0", alias: "macroService" },
     { id: "reactor.StreamingTransportManager@1.0.0", alias: "streamingTransportManager" },
     { id: "reactor.StreamingSessionManager@1.0.0", alias: "streamingSessionManager" },
+    { id: "reactor.ReactorProviderService@1.0.0", alias: "providerService" },
   ],
 })
 class AnthropicService extends AIProviderBase {
+  providerService?: IReactorProviderService;
   anthropic: Anthropic;
   modelId: string;
   fileService: Reactory.Service.IReactoryFileService;
@@ -160,13 +164,44 @@ class AnthropicService extends AIProviderBase {
   }
 
   protected async initializeClient(persona: IAIPersona): Promise<void> {
-    const apiKey = persona.config?.apiKey || process.env.ANTHROPIC_API_KEY;
+    // Any registry provider whose providerType is "anthropic" is served here, so
+    // `persona.providerId` may be a gateway (e.g. "claude-gateway") rather than
+    // Anthropic itself. A gateway takes its endpoint from its credentials or the
+    // registry's `endpointUrl`, and never borrows ANTHROPIC_API_KEY,
+    // ANTHROPIC_AUTH_TOKEN or ANTHROPIC_BASE_URL: those belong to api.anthropic.com.
+    const providerId = `${persona.providerId ?? "anthropic"}`.trim().toLowerCase() || "anthropic";
+    const isGateway = providerId !== "anthropic";
+
+    // A sign-in provider (OAUTH_DEVICE) supplies an async key source; the SDK
+    // calls it before every request, so a long turn keeps a current token.
+    const keyProvider = persona.config?.apiKeyProvider;
+    const apiKey: string | (() => Promise<string>) | undefined =
+      typeof keyProvider === "function"
+        ? keyProvider
+        : persona.config?.apiKey || (isGateway ? undefined : process.env.ANTHROPIC_API_KEY);
     if (!apiKey) {
-      throw new AIProviderError("Anthropic API key is not set");
+      throw new AIProviderError(
+        isGateway
+          ? `No credentials for provider '${providerId}'. Sign in to it, or save an API key for it.`
+          : "Anthropic API key is not set",
+      );
+    }
+
+    let baseURL: string | undefined = persona.config?.apiBaseURL || undefined;
+    if (!baseURL && isGateway) {
+      baseURL = await resolveRegistryEndpointUrl(this.providerService, providerId);
+      if (!baseURL) {
+        throw new AIProviderError(
+          `Provider '${providerId}' has no base URL. Set 'endpointUrl' for it in providers.yaml ` +
+          "(or $HOME/.reactor/providers.yaml), or save an endpoint with its credentials.",
+        );
+      }
     }
 
     this.anthropic = new Anthropic({
       apiKey,
+      ...(baseURL ? { baseURL: normalizeAnthropicBaseURL(baseURL) } : {}),
+      ...(isGateway ? { authToken: null } : {}),
       // OpenTelemetry is opt-out in @anthropic-ai/sdk 1.x: with no `openTelemetry`
       // option the client uses the GLOBAL tracer provider, and `propagation` defaults
       // to true, so it injects the global propagator's traceparent/tracestate/baggage

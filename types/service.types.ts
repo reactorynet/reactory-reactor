@@ -1760,6 +1760,8 @@ export interface IReactorProviderService extends Reactory.Service.IReactoryServi
    * Get adapter for provider
    */
   getAdapter(providerId: string): Promise<any>;
+  /** Which service handles a provider's chats (its type when that type has a dedicated service, else its id). */
+  resolveServiceType?(providerId: string): Promise<string>;
 
   /**
    * Whether the given provider/model can honour a structured-output request.

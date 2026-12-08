@@ -30,6 +30,10 @@
 #       apiKey: GATEWAY_API_KEY
 #       endpoint: GATEWAY_URL
 #
+# A gateway that speaks the Anthropic Messages API instead takes
+# `providerType: anthropic`: it is then served by AnthropicService whatever its id,
+# using its own credentials and endpointUrl, never ANTHROPIC_API_KEY/ANTHROPIC_BASE_URL.
+#
 # At startup any provider or model listed here (or in ~/.reactor/providers.yaml)
 # that PostgreSQL lacks is inserted; existing rows are never changed. Use the admin
 # "Sync YAML" action to overwrite existing rows with these values.
