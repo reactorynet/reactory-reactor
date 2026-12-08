@@ -1508,8 +1508,18 @@ class ReactorChatResolver {
         chatSessionId = session?.id || session?._id?.toString();
       }
 
-      const resolution = input.ttsEnabled === false ? null : await context
-        .getService<ReactorVoiceService>('reactor.ReactorVoiceService@1.0.0').resolve(input);
+      // Speech routing must not block the session: speech-to-text works without
+      // a voice, and the catalogue, persona or speech module can be unavailable.
+      // A failure reports `speechAvailable: false` instead of failing the start.
+      let resolution: Awaited<ReturnType<ReactorVoiceService['resolve']>> | null = null;
+      if (input.ttsEnabled !== false) {
+        try {
+          resolution = await context
+            .getService<ReactorVoiceService>('reactor.ReactorVoiceService@1.0.0').resolve(input);
+        } catch (error) {
+          context.warn?.('Voice session speech resolution failed', { error: error?.message });
+        }
+      }
 
       return {
         __typename: "ReactorVoiceSession",

@@ -6962,7 +6962,7 @@ export default class ReactorConversationService
           { language: args.language, languagePreference: args.languagePreference, role, continueAfterTools, message },
           (this.context.user as any)?.il8n?.locale || 'en',
         );
-        if (inheritedLanguage && args.language === undefined && args.languagePreference === undefined) {
+        if (inheritedLanguage && args.language == null && args.languagePreference == null) {
           responseLanguageState.responseLanguage = inheritedLanguage;
         }
         await persistResponseLanguage(ReactorConversationModel, conversation._id, this.context.user._id, responseLanguageState);

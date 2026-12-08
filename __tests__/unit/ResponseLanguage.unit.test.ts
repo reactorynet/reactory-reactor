@@ -42,6 +42,20 @@ describe('response language policy', () => {
     expect(explicitLanguageCommand('The document says "respond in French"')).toBeUndefined();
     expect(explicitLanguageCommand('"From now on respond in French"')).toBeUndefined();
   });
+  it('falls back to English when the stored account locale is invalid', () => {
+    expect(nextResponseLanguage(undefined, {}, 'en_US')).toMatchObject({ uiLanguage: 'en', responseLanguage: 'en' });
+    expect(nextResponseLanguage(undefined, { role: 'tool', continueAfterTools: true }, 'english').uiLanguage).toBe('en');
+  });
+  it('treats an explicit GraphQL null language as absent', () => {
+    expect(nextResponseLanguage(initial(), { language: null as any })).toMatchObject({ uiLanguage: 'es', responseLanguage: 'es' });
+  });
+  it('does not read short English words as language codes', () => {
+    for (const message of ['Reply in one.', 'Answer in it.', 'From now on reply in DMs', 'Respond in few']) {
+      expect(explicitLanguageCommand(message)).toBeUndefined();
+    }
+    expect(explicitLanguageCommand('Respond in pt-br')).toEqual({ language: 'pt-BR', scope: 'response' });
+    expect(explicitLanguageCommand('From now on respond in es')).toEqual({ language: 'es', scope: 'conversation' });
+  });
   it('keeps independent conversation states and does not mutate prior state', () => {
     const state = initial();
     expect(nextResponseLanguage(state, { language: 'de' }).responseLanguage).toBe('de');

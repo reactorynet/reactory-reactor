@@ -40,9 +40,14 @@ catalogue. Duplicate provider/engine/voice identities are rejected as ambiguous.
 
 Order: compatible explicit selection → exact agent locale → base agent language →
 compatible legacy voice array → exact/base application default → compatible catalogue
-voice. Generic catalogue selection prefers exact locale, then lexical identity order
-(independent of catalogue ordering). Accent fallback is permitted; different base
-languages or writing systems are not. A bad mapping cannot relabel an English voice
+voice. Generic catalogue selection prefers an exact locale only when the request names
+a region or script (`es-MX`, `en-GB`); then the configured engine preference
+(`REACTOR_SPEECH_ENGINE_PREFERENCE`, comma-separated, default `kokoro`); then lexical
+identity order (independent of catalogue ordering). A bare request such as `es` gives
+no bonus to rows labelled `es`, so an engine that labels voices with bare tags cannot
+win every fallback just because its id sorts first. Accent fallback is permitted;
+different base languages or writing systems are not (`nb` is treated as `no`). Language
+tags must start with a 2–3 letter ISO 639 code. A bad mapping cannot relabel an English voice
 as Spanish. Invalid configuration throws; a valid configuration without usable speech
 returns `available: false` with a reason. Text response language must remain unchanged.
 
@@ -87,3 +92,10 @@ PR. Deploy both PRs together (speech contract first); old speech modules do not
 provide the required catalogue and are rejected rather than silently using English.
 Account `user.il8n.locale` is the language fallback until Phase 3 propagates active
 response language. No prompt policy or client integration is included here.
+
+Speech problems never block a voice session: if resolution fails (catalogue or
+speech module unavailable, missing persona, unknown legacy voice), the session still
+starts with `speechAvailable: false` and speech-to-text keeps working. A stored account
+locale that is not a valid tag (for example `en_ZA` from before locale validation)
+falls back to `en` instead of failing; client-supplied languages are still validated
+strictly. GraphQL `null` for `language` or `speed` means "not set".

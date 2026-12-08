@@ -5,7 +5,22 @@ export function normalizeVoiceLanguage(language: string): string {
   if (typeof language !== 'string' || !language.trim()) throw new Error('Voice language is required');
   const tag = Intl.getCanonicalLocales(language.trim())[0];
   if (!tag || tag === 'und' || tag.startsWith('und-')) throw new Error('Voice language must be defined');
+  // BCP 47 also permits 5–8 letter primary subtags, so Intl accepts words such
+  // as "english". Every language a UI or speech catalogue uses is ISO 639 (2–3
+  // letters); anything longer is a label, not a language code.
+  if (!/^[a-z]{2,3}(?:-|$)/.test(tag)) throw new Error('Voice language must start with a 2–3 letter language code');
   return tag;
+}
+
+/** Stored account locales are server data that may predate validation (for
+ * example `en_ZA`). An invalid value must not block chat or speech, so it falls
+ * back instead of throwing; client-supplied languages stay strictly validated. */
+export function accountVoiceLanguage(locale: unknown, fallback = 'en'): string {
+  try {
+    return normalizeVoiceLanguage(locale as string);
+  } catch {
+    return fallback;
+  }
 }
 
 const identifier = /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,199}$/;
@@ -80,6 +95,9 @@ export interface AgentVoiceResolutionInput {
   appearance?: IAIAppearance;
   explicit?: IAgentVoiceMapping;
   applicationDefaults?: IAgentVoiceMapping[];
+  /** Engines to try first in generic catalogue fallback, most preferred first.
+   * Unlisted engines rank after listed ones. */
+  enginePreference?: readonly string[];
   catalogue: readonly AgentVoiceDescriptor[];
 }
 export type AgentVoiceResolution = {
@@ -101,10 +119,18 @@ export type AgentVoiceResolution = {
 };
 
 const baseLanguage = (tag: string) => tag.split('-')[0];
+// Codes that name the same spoken language but that Intl does not canonicalise
+// to one another. Browsers report Norwegian Bokmål as `nb`; speech catalogues
+// commonly label the voice `no`.
+const languageAliases: Record<string, string> = { nb: 'no' };
+const languageFamily = (tag: string) => {
+  const base = baseLanguage(tag);
+  return languageAliases[base] || base;
+};
 // Regional accents may fall back; incompatible writing systems must not (e.g.
 // zh-Hant vs zh-Hans, or sr-Latn vs sr-Cyrl). maximize also resolves implicit scripts.
 const sameLanguage = (left: string, right: string) =>
-  baseLanguage(left) === baseLanguage(right) &&
+  languageFamily(left) === languageFamily(right) &&
   new Intl.Locale(left).maximize().script === new Intl.Locale(right).maximize().script;
 const identity = (voice: AgentVoiceDescriptor) => JSON.stringify([voice.providerId, voice.engine, voice.voiceId]);
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
@@ -117,14 +143,25 @@ export function resolveAgentVoice(input: AgentVoiceResolutionInput): AgentVoiceR
   const defaults = normalizeVoiceMappings(input.applicationDefaults || []);
   const diagnostics: string[] = [];
   const seen = new Set<string>();
+  // An exact tag only means something when the request names a region or
+  // script (es-MX, en-GB, zh-Hant). For a bare request such as `es`, a catalogue
+  // row labelled `es` is no better than one labelled `es-ES`, so it must not beat
+  // the engine preference: otherwise whichever engine labels voices with bare tags
+  // (and sorts first) wins every fallback.
+  const regionalRequest = requestedLanguage !== baseLanguage(requestedLanguage);
+  const preference = input.enginePreference || [];
+  const engineRank = (engine: string) => {
+    const index = preference.indexOf(engine);
+    return index < 0 ? preference.length : index;
+  };
   const catalogue = input.catalogue.map(voice => {
     if (seen.has(identity(voice))) throw new Error('Duplicate provider/engine/voice identity in catalogue');
     seen.add(identity(voice));
     return { ...voice, language: normalizeVoiceLanguage(voice.language) };
   }).sort((a, b) => {
-    const aExact = a.language === requestedLanguage ? 0 : 1;
-    const bExact = b.language === requestedLanguage ? 0 : 1;
-    return aExact - bExact || compare(identity(a), identity(b));
+    const aExact = regionalRequest && a.language === requestedLanguage ? 0 : 1;
+    const bExact = regionalRequest && b.language === requestedLanguage ? 0 : 1;
+    return aExact - bExact || engineRank(a.engine) - engineRank(b.engine) || compare(identity(a), identity(b));
   });
 
   const select = (candidates: AgentVoiceDescriptor[], source: AgentVoiceResolutionSource, mapping?: IAgentVoiceMapping): AgentVoiceResolution | undefined => {

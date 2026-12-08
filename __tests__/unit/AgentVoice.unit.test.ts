@@ -4,7 +4,7 @@ import path from 'path';
 import * as yaml from 'js-yaml';
 import PersonaLoaderService from '../../ai/persona/loader/persona-loader';
 import type { IAIAppearance, IAgentVoiceMapping } from '../../types/service.types';
-import { AgentVoiceDescriptor, mergeAgentAppearance, normalizeVoiceMappings, resolveAgentVoice } from '../../services/reactor/voice/agentVoice';
+import { AgentVoiceDescriptor, accountVoiceLanguage, mergeAgentAppearance, normalizeVoiceMappings, resolveAgentVoice } from '../../services/reactor/voice/agentVoice';
 
 const es: IAgentVoiceMapping = { language: 'es', providerId: 'local', engine: 'kokoro', voiceId: 'ef_dora' };
 const en: IAgentVoiceMapping = { ...es, language: 'en', voiceId: 'am_adam' };
@@ -151,6 +151,26 @@ describe('agent voice resolver', () => {
     const simplified = { ...es, language: 'zh-CN', voiceId: 'chinese' };
     expect(resolveAgentVoice({ language: 'zh-Hant', catalogue: [descriptor(simplified)] })).toMatchObject({ available: false });
     expect(resolveAgentVoice({ language: 'zh-Hans', catalogue: [descriptor(simplified)] })).toMatchObject({ available: true });
+  });
+  it('ranks catalogue fallback by engine preference for bare requests, not by which engine labels voices with bare tags', () => {
+    const multilingual = descriptor({ ...es, engine: 'chatterbox_multilingual', voiceId: 'cbm_es' });
+    const kokoro = descriptor({ ...es, language: 'es-ES' });
+    expect(resolveAgentVoice({ language: 'es', catalogue: [multilingual, kokoro], enginePreference: ['kokoro'] })).toMatchObject({ engine: 'kokoro', voiceId: 'ef_dora' });
+    const multilingualEnglish = descriptor({ ...en, engine: 'chatterbox_multilingual', voiceId: 'cbm_en' });
+    expect(resolveAgentVoice({ language: 'en', catalogue: [multilingualEnglish, descriptor(en, { language: 'en-US' })], enginePreference: ['kokoro'] })).toMatchObject({ engine: 'kokoro', voiceId: 'am_adam' });
+  });
+  it('still prefers an exact regional voice over engine preference', () => {
+    const british = descriptor({ ...en, language: 'en-GB', engine: 'other', voiceId: 'gb_voice' });
+    expect(resolveAgentVoice({ language: 'en-GB', catalogue: [descriptor(en, { language: 'en-US' }), british], enginePreference: ['kokoro'] })).toMatchObject({ voiceId: 'gb_voice' });
+  });
+  it('treats Norwegian Bokmål (nb) and Norwegian (no) as the same language', () => {
+    const norwegian = descriptor({ ...es, language: 'no', voiceId: 'nor' });
+    expect(resolveAgentVoice({ language: 'nb-NO', catalogue: [norwegian] })).toMatchObject({ available: true, voiceId: 'nor' });
+  });
+  it('falls back to English for an invalid stored account locale instead of throwing', () => {
+    expect(accountVoiceLanguage('en_US')).toBe('en');
+    expect(accountVoiceLanguage(undefined)).toBe('en');
+    expect(accountVoiceLanguage('es-mx')).toBe('es-MX');
   });
   it('rejects sparse mapping arrays instead of bypassing validation', () => {
     expect(() => normalizeVoiceMappings(new Array(1))).toThrow(/sparse/);
