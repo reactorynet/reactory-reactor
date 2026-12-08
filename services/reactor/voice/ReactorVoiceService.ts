@@ -1,7 +1,13 @@
 import Reactory from '@reactorynet/reactory-core';
 import { service } from '@reactory/server-core/application/decorators/service';
 import type { IAIPersona } from '../../../types/service.types';
-import { AgentVoiceDescriptor, AgentVoiceResolution, normalizeVoiceLanguage, resolveAgentVoice } from './agentVoice';
+import { AgentVoiceDescriptor, AgentVoiceResolution, accountVoiceLanguage, normalizeVoiceLanguage, resolveAgentVoice } from './agentVoice';
+
+/** Engines tried first when an agent has no mapping for the requested language.
+ * Defaults to the real-time primary engine so fallback never lands on a slower
+ * expressive engine just because its id sorts first. Comma-separated. */
+export const speechEnginePreference = (value = process.env.REACTOR_SPEECH_ENGINE_PREFERENCE): string[] =>
+  (value ?? 'kokoro').split(',').map(engine => engine.trim()).filter(Boolean);
 
 export interface ReactorVoiceRequest {
   personaId: string;
@@ -42,9 +48,16 @@ export default class ReactorVoiceService {
   }
 
   async resolve(input: ReactorVoiceRequest): Promise<AgentVoiceResolution> {
-    const language = normalizeVoiceLanguage(input.language || (this.context.user as any)?.il8n?.locale || 'en');
+    // A client-supplied language is validated strictly; the stored account
+    // locale falls back to English rather than failing the request.
+    const language = input.language
+      ? normalizeVoiceLanguage(input.language)
+      : accountVoiceLanguage((this.context.user as any)?.il8n?.locale);
+    // GraphQL sends null for an unset nullable Float; treat it as absent.
+    const speed = input.speed ?? undefined;
     const personaProvider = this.context.getService<Reactory.Service.IReactoryService & { getPersona(id: string): Promise<IAIPersona> }>('reactor.AIPersonaProvider@1.0.0');
     const persona = await personaProvider.getPersona(input.personaId);
+    if (!persona) throw new Error(`Persona ${input.personaId} is not available`);
     const catalogue = await this.speech().getVoiceCatalogue();
     // Legacy clients supply only a voice ID. Obtain provider/engine/language from
     // authorized catalogue metadata; do not guess an engine or relabel its language.
@@ -56,14 +69,16 @@ export default class ReactorVoiceService {
       if (!candidate) throw new Error('Requested voice is not in the speech catalogue');
       const identities = new Set(candidates.map(voice => `${voice.providerId}:${voice.engine}`));
       if (identities.size > 1) throw new Error('Ambiguous voice ID: specify providerId and engine');
-      explicit = { language: candidate.language, providerId: candidate.providerId, engine: candidate.engine, voiceId: candidate.voiceId, speed: input.speed };
+      explicit = { language: candidate.language, providerId: candidate.providerId, engine: candidate.engine, voiceId: candidate.voiceId, speed };
     } else if (input.providerId || input.engine) {
       throw new Error('A provider or engine override requires a voice ID');
     }
-    const resolved = resolveAgentVoice({ language, appearance: persona.appearance, explicit, catalogue });
-    if (input.speed !== undefined) {
-      if (!Number.isFinite(input.speed) || input.speed < 0.5 || input.speed > 2) throw new Error('Speech speed must be between 0.5 and 2');
-      if (resolved.available) return { ...resolved, speed: input.speed };
+    const resolved = resolveAgentVoice({
+      language, appearance: persona.appearance, explicit, catalogue, enginePreference: speechEnginePreference(),
+    });
+    if (speed !== undefined) {
+      if (!Number.isFinite(speed) || speed < 0.5 || speed > 2) throw new Error('Speech speed must be between 0.5 and 2');
+      if (resolved.available) return { ...resolved, speed };
     }
     return resolved;
   }

@@ -1,4 +1,4 @@
-import { normalizeVoiceLanguage } from '../voice/agentVoice';
+import { accountVoiceLanguage, normalizeVoiceLanguage } from '../voice/agentVoice';
 
 export interface ResponseLanguageState {
   uiLanguage: string;
@@ -23,6 +23,11 @@ const names: Record<string, string> = {
   italiano: 'it', afrikaans: 'af', dutch: 'nl', chinese: 'zh', japanese: 'ja',
   korean: 'ko', arabic: 'ar', hindi: 'hi', russian: 'ru',
 };
+// Bare codes accepted in a typed command ("respond in pt-BR"). Any 2–3 letter
+// word is a syntactically valid language subtag, so an open check turned
+// "reply in one" or "reply in DMs" into a language switch. `it` is left out on
+// purpose: "answer in it" is ordinary English; Italian still matches by name.
+const commandCodes = new Set(['en', 'es', 'fr', 'de', 'pt', 'af', 'nl', 'zh', 'ja', 'ko', 'ar', 'hi', 'ru']);
 export function explicitLanguageCommand(message: unknown): LanguagePreference | undefined {
   if (typeof message !== 'string') return undefined;
   const command = message.trim();
@@ -36,7 +41,8 @@ export function explicitLanguageCommand(message: unknown): LanguagePreference | 
   if (!match) return undefined;
   const token = match[3].toLowerCase();
   let language = names[token];
-  if (!language && /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(token)) {
+  const code = /^([a-z]{2,3})(?:-[a-z0-9]{2,8})*$/i.exec(token);
+  if (!language && code && commandCodes.has(code[1].toLowerCase())) {
     try { language = normalizeVoiceLanguage(token); } catch { return undefined; }
   }
   if (!language) return undefined;
@@ -47,9 +53,12 @@ export function explicitLanguageCommand(message: unknown): LanguagePreference | 
  * priority over a prior persistent override. Continuations retain turn language. */
 export function nextResponseLanguage(previous: ResponseLanguageState | undefined, input: LanguageTurnInput, accountLanguage = 'en'): ResponseLanguageState {
   const userTurn = (!input.role || input.role === 'user') && !input.continueAfterTools;
-  const uiLanguage = userTurn && input.language !== undefined
+  // GraphQL sends an explicit null for an unset nullable input; treat it as
+  // absent. The account locale is stored server data, so an invalid value
+  // falls back rather than rejecting the turn.
+  const uiLanguage = userTurn && input.language != null
     ? normalizeVoiceLanguage(input.language)
-    : previous?.uiLanguage || normalizeVoiceLanguage(accountLanguage);
+    : previous?.uiLanguage || accountVoiceLanguage(accountLanguage);
   const uiChanged = !!previous && previous.uiLanguage !== uiLanguage;
   let overrideLanguage = uiChanged ? undefined : previous?.overrideLanguage;
   let responseLanguage = !userTurn && previous ? previous.responseLanguage : overrideLanguage || uiLanguage;

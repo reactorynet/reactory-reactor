@@ -954,7 +954,10 @@ input ReactorStartVoiceSessionInput {
   """Speech provider, distinct from the LLM provider"""
   providerId: String
   engine: String
-  """Requested response language for speech routing"""
+  """
+  The user's active UI language (BCP 47). Used to resolve the session voice;
+  falls back to the account locale when omitted.
+  """
   language: String
 
   """The persona to chat with"""
@@ -980,7 +983,11 @@ input ReactorVoiceMessageInput {
   """Speech provider, distinct from the LLM provider"""
   providerId: String
   engine: String
-  """Requested response language for speech routing"""
+  """
+  The user's active UI language (BCP 47), not a speech-only setting. It is
+  reported as the turn's UI language (a change clears a persistent response
+  language override) and routes speech when the reply has no recorded language.
+  """
   language: String
   speed: Float
 
