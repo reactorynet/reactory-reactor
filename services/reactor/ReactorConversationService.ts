@@ -19,6 +19,7 @@ import ReactorConversationModel, {
   TReactorConversationDocument,
 } from "@reactory/server-modules/reactory-reactor/models/ReactorChatState";
 import AIPersonaProvider from "./AIPersonaProvider";
+import { toRequestPersona, withResolvedCredentials } from "./requestPersona";
 import { ReactorProviderConfig } from "../../types/model.types";
 import { parseStructuredContent } from "./providers/providerConfigTranslators";
 import ReactorMessageProcessingService from "./ReactorMessageProcessingService";
@@ -2041,8 +2042,8 @@ export default class ReactorConversationService
     const tempConversationId = new ObjectId();
 
     // Build a minimal persona for the summary call
-    const summaryPersona = {
-      ...await this.personaProvider.getPersona(conversation.personaId),
+    let summaryPersona: IAIPersona = {
+      ...toRequestPersona(await this.personaProvider.getPersona(conversation.personaId)),
       tools: [],
       macros: [],
       resources: [],
@@ -2082,15 +2083,7 @@ export default class ReactorConversationService
         provider,
         summaryPersona.config,
       );
-      if (resolvedCreds.source !== 'none' && resolvedCreds.source !== 'persona') {
-        summaryPersona.config = {
-          ...summaryPersona.config,
-          apiKey: resolvedCreds.apiKey || summaryPersona.config?.apiKey,
-          apiOrg: resolvedCreds.organization || summaryPersona.config?.apiOrg,
-          apiBaseURL: resolvedCreds.endpoint || summaryPersona.config?.apiBaseURL,
-          apiKeyProvider: resolvedCreds.apiKeyProvider,
-        };
-      }
+      summaryPersona = withResolvedCredentials(summaryPersona, resolvedCreds);
 
       const response = await this.executeProviderChat(
         provider,
@@ -6451,16 +6444,11 @@ export default class ReactorConversationService
           storedProviderId
         );
         // Apply overrides: if caller specified a different model/provider, use it
-        const hasOverride = effectiveModelId !== persona.modelId || provider !== persona.providerId;
-        const effectivePersona = hasOverride
-          ? { ...persona, modelId: effectiveModelId, providerId: provider }
-          : persona;
-
-        // if we added a persona model / provider override we need to 
-        // remove the persona.config since it may contain provider/model specific settings that are no longer valid.
-        if (hasOverride) {
-          delete effectivePersona.config;
-        }
+        // A copy owned by this request: `persona` can be the registry's shared
+        // object, and the credentials resolved below belong to this user only.
+        // With a model / provider override the persona's config is dropped, since
+        // it holds settings for the persona's own model and provider.
+        let effectivePersona = toRequestPersona(persona, { modelId: effectiveModelId, providerId: provider });
 
         // Save message to conversation history
         let conversation;
@@ -7005,18 +6993,7 @@ export default class ReactorConversationService
           effectivePersona.config,
           providerAuthOverride
         );
-        if (resolvedCreds.source !== "none" && resolvedCreds.source !== "persona") {
-          effectivePersona.config = {
-            ...effectivePersona.config,
-            apiKey: resolvedCreds.apiKey || effectivePersona.config?.apiKey,
-            apiOrg: resolvedCreds.organization || effectivePersona.config?.apiOrg,
-            apiBaseURL: resolvedCreds.endpoint || effectivePersona.config?.apiBaseURL,
-            // Present only for a source that issues short-lived keys: lets
-            // OpenAIService fetch a current key per request instead of pinning
-            // this snapshot.
-            apiKeyProvider: resolvedCreds.apiKeyProvider,
-          };
-        }
+        effectivePersona = withResolvedCredentials(effectivePersona, resolvedCreds);
 
         let response = await this.executeProviderChat(
           provider,
