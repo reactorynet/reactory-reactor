@@ -15,14 +15,16 @@ This directory contains implementations of various AI provider services for the 
   - Tool result handling
 
 ### 2. AWSBedrockService
-- **Provider**: AWS Bedrock (Claude, Llama, etc.)
-- **Package**: `@aws-sdk/client-bedrock-runtime`
+- **Provider**: Amazon Bedrock (Claude, Nova, OpenAI gpt-oss, Qwen, Mistral and other text models)
+- **Package**: `@aws-sdk/client-bedrock-runtime` (Converse API), `@aws-sdk/credential-providers`
+- **Routing**: every registry provider with `providerType: bedrock` (one per region, for example)
 - **Key Features**:
-  - Token streaming support via `InvokeModelWithResponseStreamCommand`
-  - Limited tool streaming (converted to user messages)
-  - AWS credential management
-  - Anthropic Claude model compatibility
-  - Message format conversion for Bedrock API
+  - One request shape for every Bedrock model (`Converse` / `ConverseStream`)
+  - Token, reasoning and tool-call streaming over SSE; server-side tool loop for non-streaming turns
+  - Native tool use (`toolUse` / `toolResult`), structured output as a forced tool
+  - Images and attached documents (PDF, CSV, Office, HTML, text) inline
+  - AWS Signature V4 with the server's credentials: no keys stored (`authMethod: AWS_SIGV4`)
+  - Extended thinking for Claude models whose registry entry enables it
 
 ### 3. AnthropicService
 - **Provider**: Anthropic Claude
@@ -43,11 +45,11 @@ This directory contains implementations of various AI provider services for the 
 - Supports system instructions in chat session config
 - Tool calls are embedded in content parts
 
-#### AWS Bedrock
-- Uses Anthropic-compatible message format
-- System prompts are passed as separate parameters
-- Tool calls use `tool_use` and `tool_result` content blocks
-- Requires message format conversion from OpenAI-style
+#### Amazon Bedrock
+- Converse message format: content blocks (`text`, `image`, `document`, `toolUse`, `toolResult`, `reasoningContent`)
+- System prompt is the separate `system` field
+- Conversations must start with a user turn and alternate; orphaned tool blocks are removed
+- A request that declares no tools may not carry tool blocks, so they are rewritten as text then
 
 #### Anthropic
 - Native message format with `tool_use` and `tool_result`
@@ -59,7 +61,7 @@ This directory contains implementations of various AI provider services for the 
 | Provider | Token Streaming | Tool Streaming | Function Streaming | Notes |
 |----------|----------------|----------------|-------------------|-------|
 | Google AI | ✅ | ✅ | ✅ | Full streaming support |
-| AWS Bedrock | ✅ | ❌ | ❌ | Limited to token streaming |
+| Amazon Bedrock | ✅ | ✅ | ✅ | Converse streaming; reasoning streamed when the model emits it |
 | Anthropic | ✅ | ✅ | ✅ | Full streaming support |
 
 ### Tool/Function Calling
@@ -69,10 +71,10 @@ This directory contains implementations of various AI provider services for the 
 - Tool results integrated into conversation flow
 - Automatic retry for tool-related errors
 
-#### AWS Bedrock
-- Tool calls converted to user messages
-- Limited tool streaming support
-- Requires manual message format conversion
+#### Amazon Bedrock
+- Native tool use through `toolConfig`; tool names must match `[a-zA-Z0-9_-]{1,64}`
+- Sampling (`temperature`, `topP`) is opt-in per model in the registry: many Bedrock models reject it
+- Throttling and transient errors are retried with backoff; credential errors are not
 
 #### Anthropic
 - Native tool calling support
@@ -91,7 +93,26 @@ All providers implement:
 
 #### Environment Variables
 - **Google AI**: `GOOGLE_AI_API_KEY`, `GOOGLE_AI_PROJECT_ID`, `GOOGLE_AI_MODEL_ID`
-- **AWS Bedrock**: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `AWS_BEDROCK_MODEL_ID`
+- **Amazon Bedrock**: none required. The provider's `aws` block sets `region` and, optionally, `profile`, `roleArn` and `roleSessionName`; credentials come from the server's AWS chain (`AWS_PROFILE`, `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`, SSO, web identity or instance role). The bundled `amazon-bedrock` entry reads `AWS_BEDROCK_REGION`, `AWS_BEDROCK_PROFILE` and `AWS_BEDROCK_ROLE_ARN`.
+
+Example of an extra Bedrock provider in `$HOME/.reactor/providers.yaml`:
+
+```yaml
+providers:
+  - id: amazon-bedrock-eu
+    name: Amazon Bedrock (EU)
+    providerType: bedrock
+    authMethod: AWS_SIGV4
+    aws:
+      region: eu-central-1
+      profile: bedrock          # a profile in ~/.aws/config (may use SSO / assume a role)
+    defaultModel: eu.amazon.nova-pro-v1:0
+    models:
+      - id: eu.amazon.nova-pro-v1:0
+        name: Amazon Nova Pro (EU)
+        capabilities: [text-generation, image-understanding]
+        supportedTools: [function-calling]
+```
 - **Anthropic**: `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL_ID`
 
 #### Persona Configuration
@@ -310,7 +331,7 @@ Each provider can be tested independently:
 # Test Google AI Service
 npm test -- --grep "GoogleAIService"
 
-# Test AWS Bedrock Service
+# Test Amazon Bedrock Service
 npm test -- --grep "AWSBedrockService"
 
 # Test Anthropic Service

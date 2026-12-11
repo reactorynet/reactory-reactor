@@ -13,10 +13,33 @@
  * - `OAUTH_DEVICE` each user signs in with the OAuth 2.0 Device Authorization
  *                  Grant (RFC 8628); the server keeps the refresh token.
  * - `NONE`         no credentials (e.g. a local model server).
+ * - `AWS_SIGV4`    the server signs each request with AWS Signature V4, using
+ *                  the AWS credentials of the server process (environment,
+ *                  shared config profile or SSO, web identity, container or
+ *                  instance role), optionally a named profile and a role to
+ *                  assume. Users enter nothing. Settings: {@link ProviderAwsConfig}.
  */
-export type ProviderAuthMethod = 'API_KEY' | 'OAUTH_DEVICE' | 'NONE';
+export type ProviderAuthMethod = 'API_KEY' | 'OAUTH_DEVICE' | 'NONE' | 'AWS_SIGV4';
 
-export const PROVIDER_AUTH_METHODS: readonly ProviderAuthMethod[] = ['API_KEY', 'OAUTH_DEVICE', 'NONE'];
+export const PROVIDER_AUTH_METHODS: readonly ProviderAuthMethod[] = ['API_KEY', 'OAUTH_DEVICE', 'NONE', 'AWS_SIGV4'];
+
+/**
+ * Non-secret AWS settings of an `AWS_SIGV4` provider. No keys are stored: the
+ * credentials come from the server's AWS credential chain.
+ *
+ * - `region`          the AWS region to call (e.g. `eu-central-1`).
+ * - `profile`         a named profile in the server's shared AWS config. When
+ *                     absent the default chain applies (environment first).
+ * - `roleArn`         a role to assume with the resolved credentials before
+ *                     calling the service.
+ * - `roleSessionName` the session name for that role (default `reactory-bedrock`).
+ */
+export interface ProviderAwsConfig {
+  region: string;
+  profile?: string;
+  roleArn?: string;
+  roleSessionName?: string;
+}
 
 /**
  * Non-secret settings of a public OAuth client (there is no client secret).
@@ -127,17 +150,67 @@ export function validateProviderOAuthConfig(value: unknown): ProviderOAuthConfig
 }
 
 /**
+ * Normalises an AWS config object (YAML, GraphQL input or the jsonb column):
+ * trims every value and drops empty optional ones. Returns undefined when the
+ * value is not an object. Validation is separate ({@link validateProviderAwsConfig}).
+ */
+export function normalizeAwsConfig(value: unknown): ProviderAwsConfig | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const text = (input: unknown): string => (typeof input === 'string' ? input.trim() : '');
+  const profile = text(raw.profile);
+  const roleArn = text(raw.roleArn);
+  const roleSessionName = text(raw.roleSessionName);
+  return {
+    region: text(raw.region).toLowerCase(),
+    ...(profile ? { profile } : {}),
+    ...(roleArn ? { roleArn } : {}),
+    ...(roleSessionName ? { roleSessionName } : {}),
+  };
+}
+
+const AWS_REGION_PATTERN = /^[a-z]{2}(-[a-z]+)+-\d+$/;
+const AWS_PROFILE_PATTERN = /^[A-Za-z0-9._@+=,-]{1,128}$/;
+const AWS_ROLE_ARN_PATTERN = /^arn:aws[a-z-]*:iam::\d{12}:role\/[\w+=,.@/-]{1,512}$/;
+const AWS_ROLE_SESSION_NAME_PATTERN = /^[\w+=,.@-]{2,64}$/;
+
+/**
+ * Validates the AWS settings of an `AWS_SIGV4` provider and returns the
+ * normalised value. Throws an Error with an admin-readable message.
+ */
+export function validateProviderAwsConfig(value: unknown): ProviderAwsConfig {
+  const config = normalizeAwsConfig(value);
+  if (!config) {
+    throw new Error('AWS sign-in needs AWS settings: at least a region.');
+  }
+  if (!AWS_REGION_PATTERN.test(config.region)) {
+    throw new Error('The AWS region is required and must look like eu-central-1.');
+  }
+  if (config.profile && !AWS_PROFILE_PATTERN.test(config.profile)) {
+    throw new Error('The AWS profile must be a profile name from the shared AWS config, without spaces.');
+  }
+  if (config.roleArn && !AWS_ROLE_ARN_PATTERN.test(config.roleArn)) {
+    throw new Error('The role ARN must look like arn:aws:iam::123456789012:role/path/name.');
+  }
+  if (config.roleSessionName && !AWS_ROLE_SESSION_NAME_PATTERN.test(config.roleSessionName)) {
+    throw new Error('The role session name must be 2 to 64 letters, digits or +=,.@_- characters.');
+  }
+  return config;
+}
+
+/**
  * Validates and normalises the auth settings of a provider create/update.
  *
  * `existing` is the provider's current settings (update) so that changing only
- * the method, or only the OAuth config, is checked against the stored other half.
- * Returns the values to store; `oauth` is undefined when the input leaves it as is.
+ * the method, or only the OAuth or AWS config, is checked against the stored
+ * other half. Returns the values to store; `oauth` and `aws` are undefined when
+ * the input leaves them as they are.
  */
 export function resolveProviderAuthSettings(
-  input: { authMethod?: unknown; oauth?: unknown },
-  existing?: { authMethod?: unknown; oauth?: ProviderOAuthConfig | null }
-): { authMethod?: ProviderAuthMethod; oauth?: ProviderOAuthConfig | null } {
-  const result: { authMethod?: ProviderAuthMethod; oauth?: ProviderOAuthConfig | null } = {};
+  input: { authMethod?: unknown; oauth?: unknown; aws?: unknown },
+  existing?: { authMethod?: unknown; oauth?: ProviderOAuthConfig | null; aws?: ProviderAwsConfig | null }
+): { authMethod?: ProviderAuthMethod; oauth?: ProviderOAuthConfig | null; aws?: ProviderAwsConfig | null } {
+  const result: { authMethod?: ProviderAuthMethod; oauth?: ProviderOAuthConfig | null; aws?: ProviderAwsConfig | null } = {};
 
   if (input.authMethod !== undefined && input.authMethod !== null) {
     if (!isProviderAuthMethod(input.authMethod)) {
@@ -154,6 +227,14 @@ export function resolveProviderAuthSettings(
   } else if (oauthGiven) {
     // Kept so an admin can switch back to sign-in later; only validated when used.
     result.oauth = normalizeOAuthConfig(input.oauth) ?? null;
+  }
+
+  const awsGiven = input.aws !== undefined && input.aws !== null;
+  if (effectiveMethod === 'AWS_SIGV4') {
+    result.aws = validateProviderAwsConfig(awsGiven ? input.aws : existing?.aws);
+  } else if (awsGiven) {
+    // Same as OAuth: kept for a later switch back, validated only when used.
+    result.aws = normalizeAwsConfig(input.aws) ?? null;
   }
 
   return result;
@@ -213,7 +294,8 @@ function humanizeFieldName(name: string): string {
 /**
  * The credential inputs the configure dialog renders for a provider.
  *
- * - `OAUTH_DEVICE` and `NONE`: none (users sign in, or nothing is needed).
+ * - `OAUTH_DEVICE`, `NONE` and `AWS_SIGV4`: none (users sign in, nothing is
+ *   needed, or the server's AWS credentials are used).
  * - `API_KEY`: the provider's `credentialRequirements`, then any further
  *   `credentialEnvVars` keys, in declaration order. A field is required when it
  *   is listed in `credentialRequirements`; `apiKey` is always required. When the

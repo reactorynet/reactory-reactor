@@ -3,6 +3,7 @@ import {
   toOllamaParams,
   toAnthropicParams,
   toGeminiConfig,
+  toBedrockConverseParams,
   structuredOutputDisablesTools,
   parseStructuredContent,
 } from "../providerConfigTranslators";
@@ -258,6 +259,38 @@ describe("providerConfigTranslators", () => {
       const cfg = { structuredOutput: { schema: SCHEMA } };
       expect(parseStructuredContent(null, cfg)).toBeUndefined();
       expect(parseStructuredContent(undefined, cfg)).toBeUndefined();
+    });
+  });
+
+  describe("toBedrockConverseParams", () => {
+    it("returns no tool and an empty inference config without a config", () => {
+      expect(toBedrockConverseParams(undefined)).toEqual({ inferenceConfig: {}, disableTools: false });
+    });
+
+    it("maps sampling, the output limit and stop sequences to inferenceConfig", () => {
+      const out = toBedrockConverseParams({ temperature: 0.2, topP: 0.9, maxTokens: 512, stopSequences: ["END"] });
+      expect(out.inferenceConfig).toEqual({ temperature: 0.2, topP: 0.9, maxTokens: 512, stopSequences: ["END"] });
+    });
+
+    it("forces a schema tool for structured output", () => {
+      const out = toBedrockConverseParams({ structuredOutput: { schema: SCHEMA, name: "answer_schema" } });
+      expect(out.tool).toEqual({
+        toolSpec: { name: "answer_schema", description: expect.any(String), inputSchema: { json: SCHEMA } },
+      });
+      expect(out.toolChoice).toEqual({ tool: { name: "answer_schema" } });
+      expect(out.structuredToolName).toBe("answer_schema");
+    });
+
+    it("maps tool choices, and reports none as disabled tools", () => {
+      expect(toBedrockConverseParams({ toolChoice: "auto" }).toolChoice).toEqual({ auto: {} });
+      expect(toBedrockConverseParams({ toolChoice: { name: "lookup" } }).toolChoice).toEqual({ tool: { name: "lookup" } });
+      const none = toBedrockConverseParams({ toolChoice: "none" });
+      expect(none.disableTools).toBe(true);
+      expect(none.toolChoice).toBeUndefined();
+    });
+
+    it("passes raw through as additional model request fields", () => {
+      expect(toBedrockConverseParams({ raw: { top_k: 10 } }).additionalModelRequestFields).toEqual({ top_k: 10 });
     });
   });
 });

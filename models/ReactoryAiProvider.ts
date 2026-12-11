@@ -8,7 +8,7 @@ import {
   Index,
 } from 'typeorm';
 import ReactoryAiModel from './ReactoryAiModel';
-import type { ProviderAuthMethod, ProviderOAuthConfig } from '../ai/providers/provider-auth';
+import type { ProviderAuthMethod, ProviderAwsConfig, ProviderOAuthConfig } from '../ai/providers/provider-auth';
 
 export interface ProviderRateLimitsJson {
   requestsPerMinute?: number;
@@ -58,7 +58,7 @@ export default class ReactoryAiProvider {
   credentialEnvVars: Record<string, string>;
 
   /**
-   * How users authenticate: `API_KEY` (default), `OAUTH_DEVICE` or `NONE`.
+   * How users authenticate: `API_KEY` (default), `OAUTH_DEVICE`, `NONE` or `AWS_SIGV4`.
    * Added by migration AddProviderAuthMethod20261201120000.
    */
   @Column({ type: 'varchar', length: 32, default: 'API_KEY' })
@@ -70,6 +70,14 @@ export default class ReactoryAiProvider {
    */
   @Column({ type: 'jsonb', nullable: true })
   oauthConfig?: ProviderOAuthConfig | null;
+
+  /**
+   * AWS settings for `AWS_SIGV4`: `{region, profile?, roleArn?, roleSessionName?}`.
+   * Non-secret: credentials come from the server's AWS credential chain.
+   * Added by migration AddProviderAwsConfig20261211120000.
+   */
+  @Column({ type: 'jsonb', nullable: true })
+  awsConfig?: ProviderAwsConfig | null;
 
   @Column('text', { array: true, default: '{}' })
   capabilities: string[];

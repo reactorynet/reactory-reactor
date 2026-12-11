@@ -56,6 +56,8 @@ enum ReactorProviderAuthMethod {
   OAUTH_DEVICE
   "No credentials (e.g. a local model server)."
   NONE
+  "The server signs requests with AWS Signature V4 using its own AWS credentials (Amazon Bedrock)."
+  AWS_SIGV4
 }
 
 "Non-secret settings of a public OAuth client. Configured by an admin on the provider."
@@ -72,6 +74,27 @@ input ReactorProviderOAuthConfigInput {
   clientId: String!
   scopes: [String!]!
   audience: String
+}
+
+"""
+Non-secret AWS settings of an AWS_SIGV4 provider. Credentials come from the
+server's AWS credential chain; these only choose the region and which identity signs.
+"""
+type ReactorProviderAwsConfig {
+  "e.g. eu-central-1"
+  region: String!
+  "A profile in the server's shared AWS config (may itself use SSO or assume a role)"
+  profile: String
+  "A role to assume with the resolved credentials"
+  roleArn: String
+  roleSessionName: String
+}
+
+input ReactorProviderAwsConfigInput {
+  region: String!
+  profile: String
+  roleArn: String
+  roleSessionName: String
 }
 
 "One credential input the configure dialog should render, derived from the provider."
@@ -110,7 +133,9 @@ type ReactorProviderConfig {
   authMethod: ReactorProviderAuthMethod!
   "Present only when authMethod is OAUTH_DEVICE."
   oauth: ReactorProviderOAuthConfig
-  "Credential inputs for the configure dialog. Empty for OAUTH_DEVICE and NONE."
+  "Present only when authMethod is AWS_SIGV4, and only for ADMIN users."
+  aws: ReactorProviderAwsConfig
+  "Credential inputs for the configure dialog. Empty for OAUTH_DEVICE, NONE and AWS_SIGV4."
   credentialFields: [ReactorProviderCredentialField!]!
 }
 
@@ -351,6 +376,7 @@ input ReactorCreateAiProviderInput {
   isEnabled: Boolean
   authMethod: ReactorProviderAuthMethod
   oauth: ReactorProviderOAuthConfigInput
+  aws: ReactorProviderAwsConfigInput
 }
 
 input ReactorUpdateAiProviderInput {
@@ -368,6 +394,7 @@ input ReactorUpdateAiProviderInput {
   isEnabled: Boolean
   authMethod: ReactorProviderAuthMethod
   oauth: ReactorProviderOAuthConfigInput
+  aws: ReactorProviderAwsConfigInput
 }
 
 input ReactorCreateAiModelInput {

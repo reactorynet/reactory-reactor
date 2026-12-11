@@ -3,6 +3,7 @@ import OpenAIService from "./reactor/providers/OpenAIService";
 import GoogleAIService from "./reactor/providers/GoogleAIService";
 import AnthropicService from "./reactor/providers/AnthropicService";
 import OllamaAIService from "./reactor/providers/OllamaAIService";
+import AWSBedrockService from "./reactor/providers/AWSBedrockService";
 import PersonaService from "./reactor/AIPersonaProvider";
 import ReactorConversationService from "./reactor/ReactorConversationService";
 import ReactorCapabilityService from "./reactor/ReactorCapabilityService";
@@ -52,6 +53,7 @@ export default [
   GoogleAIService,
   AnthropicService,
   OllamaAIService,
+  AWSBedrockService,
   ReactorProjectService,
   SystemGraphManager,
   JavaProjectProcessor,

@@ -3,13 +3,15 @@ import * as fs from 'fs';
 import * as path from 'path';
 import {
   normalizeAuthMethod,
+  normalizeAwsConfig,
   normalizeOAuthConfig,
   type ProviderAuthMethod,
+  type ProviderAwsConfig,
   type ProviderOAuthConfig,
 } from './provider-auth';
 
-export type { ProviderAuthMethod, ProviderOAuthConfig } from './provider-auth';
-export { normalizeAuthMethod, normalizeOAuthConfig, PROVIDER_AUTH_METHODS } from './provider-auth';
+export type { ProviderAuthMethod, ProviderAwsConfig, ProviderOAuthConfig } from './provider-auth';
+export { normalizeAuthMethod, normalizeAwsConfig, normalizeOAuthConfig, PROVIDER_AUTH_METHODS } from './provider-auth';
 
 /**
  * Declares which sampling parameters a model accepts. Newer models (e.g. the
@@ -119,6 +121,8 @@ export interface ProviderConfig {
   authMethod?: ProviderAuthMethod;
   /** OAuth client settings; used only when `authMethod` is `OAUTH_DEVICE`. */
   oauth?: ProviderOAuthConfig;
+  /** AWS settings (region, profile, role); used only when `authMethod` is `AWS_SIGV4`. */
+  aws?: ProviderAwsConfig;
   rateLimits?: {
     requestsPerMinute?: number;
     tokensPerMinute?: number;
@@ -143,10 +147,12 @@ interface ProviderYamlEntry {
   credentialEnvVars?: Record<string, string>;
   authComponentFqn?: string;
   roles?: string[];
-  /** `API_KEY` (default), `OAUTH_DEVICE` or `NONE`. */
+  /** `API_KEY` (default), `OAUTH_DEVICE`, `NONE` or `AWS_SIGV4`. */
   authMethod?: unknown;
   /** OAuth client settings: `{ issuer, clientId, scopes, audience? }`. */
   oauth?: unknown;
+  /** AWS settings: `{ region, profile?, roleArn?, roleSessionName? }`. */
+  aws?: unknown;
   models?: ProviderModelConfig[];
 }
 
@@ -201,6 +207,7 @@ function toProviderConfig(entry: ProviderYamlEntry): ProviderConfig {
 
   const authMethod = normalizeAuthMethod(entry.authMethod);
   const oauth = normalizeOAuthConfig(entry.oauth);
+  const aws = normalizeAwsConfig(entry.aws);
 
   return {
     id: entry.id,
@@ -208,6 +215,7 @@ function toProviderConfig(entry: ProviderYamlEntry): ProviderConfig {
     ...(providerType ? { providerType } : {}),
     authMethod,
     ...(oauth ? { oauth } : {}),
+    ...(aws ? { aws } : {}),
     endpointUrl: entry.endpointUrl,
     apiVersion: entry.apiVersion,
     models,
@@ -220,7 +228,12 @@ function toProviderConfig(entry: ProviderYamlEntry): ProviderConfig {
     // TODO: add realtime status checks for availability, uptime, response time, error rate, etc.
     status: {
       // A sign-in provider has no server credentials to probe: each user signs in.
-      available: authMethod === 'OAUTH_DEVICE' || resolveAvailability(entry),
+      // An AWS provider uses the server's AWS credential chain, which can only be
+      // proven by calling AWS (the connection test does); a region means it is set up.
+      available:
+        authMethod === 'OAUTH_DEVICE' ||
+        (authMethod === 'AWS_SIGV4' && !!aws?.region) ||
+        resolveAvailability(entry),
       lastChecked: new Date(),
       uptime: 99.9,
       responseTime: 350,

@@ -43,6 +43,7 @@ const graphql: Reactory.Forms.IFormGraphDefinition = {
         'formData.isEnabled': 'input.isEnabled',
         'formData.authMethod': 'input.authMethod',
         'formData.oauth': 'input.oauth',
+        'formData.aws': 'input.aws',
       },
       resultType: 'object',
       resultMap: {
@@ -82,6 +83,7 @@ const graphql: Reactory.Forms.IFormGraphDefinition = {
         'formData.isEnabled': 'input.isEnabled',
         'formData.authMethod': 'input.authMethod',
         'formData.oauth': 'input.oauth',
+        'formData.aws': 'input.aws',
       },
       resultType: 'object',
       resultMap: {

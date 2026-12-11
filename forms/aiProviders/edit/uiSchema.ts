@@ -42,7 +42,7 @@ const uiSchema: Reactory.Schema.IFormUISchema = {
     {
       title: 'Access',
       icon: 'key',
-      fields: ['authMethod', 'oauth', 'capabilities', 'roles', 'credentialRequirements', 'isEnabled'],
+      fields: ['authMethod', 'oauth', 'aws', 'capabilities', 'roles', 'credentialRequirements', 'isEnabled'],
     },
     {
       title: 'Limits',
@@ -70,6 +70,7 @@ const uiSchema: Reactory.Schema.IFormUISchema = {
     // Access
     { authMethod: { xs: 12, sm: 12, md: 6, lg: 6 } },
     { oauth: { xs: 12 } },
+    { aws: { xs: 12 } },
     {
       capabilities: { xs: 12, sm: 12, md: 6, lg: 6 },
       roles: { xs: 12, sm: 12, md: 6, lg: 6 },
@@ -123,6 +124,7 @@ const uiSchema: Reactory.Schema.IFormUISchema = {
         { value: 'API_KEY', label: 'API key' },
         { value: 'OAUTH_DEVICE', label: 'OAuth device sign-in (per user)' },
         { value: 'NONE', label: 'None' },
+        { value: 'AWS_SIGV4', label: "AWS (server's credentials)" },
       ],
       remoteData: false,
     },
@@ -150,6 +152,31 @@ const uiSchema: Reactory.Schema.IFormUISchema = {
     },
     audience: {
       'ui:placeholder': 'api://gateway',
+    },
+  },
+  // Shown only for AWS_SIGV4 (schema `dependencies`).
+  aws: {
+    'ui:options': {
+      variant: 'section',
+    },
+    'ui:grid-layout': [
+      {
+        region: { xs: 12, sm: 6, md: 4, lg: 4 },
+        profile: { xs: 12, sm: 6, md: 8, lg: 8 },
+      },
+      {
+        roleArn: { xs: 12, sm: 12, md: 8, lg: 8 },
+        roleSessionName: { xs: 12, sm: 12, md: 4, lg: 4 },
+      },
+    ],
+    region: {
+      'ui:placeholder': 'us-east-1',
+    },
+    profile: {
+      'ui:placeholder': 'bedrock',
+    },
+    roleArn: {
+      'ui:placeholder': 'arn:aws:iam::123456789012:role/bedrock-invoke',
     },
   },
   isEnabled: {

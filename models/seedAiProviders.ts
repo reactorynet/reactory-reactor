@@ -1,6 +1,6 @@
 import { DataSource } from 'typeorm';
 import { loadProviders, ProviderConfig, ProviderModelConfig } from '../ai/providers/provider-loader';
-import { normalizeAuthMethod, normalizeOAuthConfig } from '../ai/providers/provider-auth';
+import { normalizeAuthMethod, normalizeAwsConfig, normalizeOAuthConfig } from '../ai/providers/provider-auth';
 import ReactoryAiProvider from './ReactoryAiProvider';
 import ReactoryAiModel from './ReactoryAiModel';
 
@@ -32,6 +32,7 @@ function applyProviderFields(provider: ReactoryAiProvider, p: ProviderConfig): v
   provider.credentialEnvVars = p.credentialEnvVars || {};
   provider.authMethod = normalizeAuthMethod(p.authMethod);
   provider.oauthConfig = normalizeOAuthConfig(p.oauth) ?? null;
+  provider.awsConfig = normalizeAwsConfig(p.aws) ?? null;
   provider.capabilities = p.capabilities || [];
   provider.roles = p.roles || ['USER'];
   provider.rateLimits = p.rateLimits;
