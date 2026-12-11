@@ -123,6 +123,34 @@ const NO_SAMPLING_MODEL_PATTERNS = ["claude-opus-4-7", "claude-opus-4-8", "claud
 const DEFAULT_MAX_TOKENS = 4096;
 const DEFAULT_ANTHROPIC_MAX_TOKENS = 16000;
 
+/**
+ * Reads an attachment through a single file descriptor, so the size check and
+ * the read see the same file: checking a path and then reading it again by path
+ * would let the file be swapped in between. Returns null when the file is
+ * missing, not a regular file, empty, or larger than `maxBytes`.
+ */
+export function readAttachment(filePath: string, maxBytes: number): Buffer | null {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(filePath, "r");
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > maxBytes) return null;
+    const buffer = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < stat.size) {
+      const read = fs.readSync(fd, buffer, offset, stat.size - offset, offset);
+      if (read === 0) break;
+      offset += read;
+    }
+    return offset > 0 ? buffer.subarray(0, offset) : null;
+  } catch (error: any) {
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
 type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
 
 interface TurnUsage {
@@ -319,20 +347,22 @@ class AWSBedrockService extends AIProviderBase {
 
     files.forEach((f: any, index: number) => {
       const filePath = f?.path || f?.location;
-      if (!filePath || !fs.existsSync(filePath)) return;
+      if (!filePath || typeof filePath !== "string") return;
+      const mimeType = `${f.mimetype || (filePath.endsWith(".pdf") ? "application/pdf" : "")}`.toLowerCase();
+      const imageFormat = IMAGE_FORMATS[mimeType];
+      const documentFormat = DOCUMENT_FORMATS[mimeType];
+      if (!imageFormat && !documentFormat) return;
       try {
-        const size = fs.statSync(filePath).size;
-        const mimeType = `${f.mimetype || (filePath.endsWith(".pdf") ? "application/pdf" : "")}`.toLowerCase();
-        const imageFormat = IMAGE_FORMATS[mimeType];
-        const documentFormat = DOCUMENT_FORMATS[mimeType];
-        if (imageFormat && size > 0 && size <= MAX_IMAGE_BYTES) {
-          blocks.push({ image: { format: imageFormat, source: { bytes: fs.readFileSync(filePath) } } } as ContentBlock);
-        } else if (documentFormat && size > 0 && size <= MAX_DOCUMENT_BYTES) {
+        const bytes = readAttachment(filePath, imageFormat ? MAX_IMAGE_BYTES : MAX_DOCUMENT_BYTES);
+        if (!bytes) return;
+        if (imageFormat) {
+          blocks.push({ image: { format: imageFormat, source: { bytes } } } as ContentBlock);
+        } else {
           blocks.push({
             document: {
               format: documentFormat,
               name: this.toDocumentName(`${f.filename || f.alias || filePath.split("/").pop() || ""}`, index),
-              source: { bytes: fs.readFileSync(filePath) },
+              source: { bytes },
             },
           } as ContentBlock);
         }

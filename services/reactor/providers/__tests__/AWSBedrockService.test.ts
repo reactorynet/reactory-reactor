@@ -9,7 +9,7 @@ jest.mock("../bedrockClient", () => {
   return { ...actual, getBedrockRuntimeClient: (settings: any) => mockGetClient(settings) };
 });
 
-import AWSBedrockService from "../AWSBedrockService";
+import AWSBedrockService, { readAttachment } from "../AWSBedrockService";
 import ReactorConversationModel from "../../../../models/ReactorChatState";
 import { StreamingMode } from "../../types/streaming.types";
 import { TOOL_LOOP_TRUNCATED_FINISH_REASON } from "../../toolIterations";
@@ -168,6 +168,49 @@ describe("AWSBedrockService: transcript to Converse messages", () => {
       { reasoningContent: { reasoningText: { text: "let me think", signature: "sig" } } },
       { text: "a" },
     ]);
+  });
+});
+
+describe("AWSBedrockService: attachments", () => {
+  let dir: string;
+  const file = (name: string, bytes: Buffer | string) => {
+    const filePath = path.join(dir, name);
+    fs.writeFileSync(filePath, bytes);
+    return filePath;
+  };
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "bedrock-attachments-"));
+  });
+
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("reads a file through one descriptor, and refuses missing, empty, oversized and non-regular files", () => {
+    expect(readAttachment(file("a.txt", "hello"), 10)?.toString()).toBe("hello");
+    expect(readAttachment(path.join(dir, "missing.txt"), 10)).toBeNull();
+    expect(readAttachment(file("empty.txt", ""), 10)).toBeNull();
+    expect(readAttachment(file("big.txt", "x".repeat(11)), 10)).toBeNull();
+    fs.mkdirSync(path.join(dir, "folder"));
+    expect(readAttachment(path.join(dir, "folder"), 10)).toBeNull();
+  });
+
+  it("adds the session's images and documents to the latest user turn, skipping what it cannot send", () => {
+    const svc = createService();
+    svc.chatState.files = [
+      { path: file("shot.png", Buffer.from("png-bytes")), mimetype: "image/png" },
+      { path: file("Q3 report (final)!.pdf", Buffer.from("%PDF-1.7")), mimetype: "application/pdf", filename: "Q3 report (final)!.pdf" },
+      { path: file("huge.png", Buffer.alloc(3_750_001)), mimetype: "image/png" },
+      { path: path.join(dir, "gone.pdf"), mimetype: "application/pdf" },
+      { path: file("archive.zip", "zip"), mimetype: "application/zip" },
+    ];
+    const [message] = svc.convertHistoryToConverseFormat([{ role: "user", content: "summarise these" }]);
+    expect(message.content).toHaveLength(3);
+    expect(message.content[0]).toEqual({ text: "summarise these" });
+    expect(message.content[1].image.format).toBe("png");
+    expect(Buffer.from(message.content[1].image.source.bytes).toString()).toBe("png-bytes");
+    expect(message.content[2].document).toMatchObject({ format: "pdf", name: "Q3 report (final)" });
   });
 });
 
