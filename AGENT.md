@@ -59,7 +59,7 @@ reactory-reactor/
 | `OpenAIService` | OpenAI GPT models |
 | `AnthropicService` | Anthropic Claude models |
 | `GoogleAIService` | Google GenAI models |
-| `AWSBedrockService` | AWS Bedrock models |
+| `AWSBedrockService` | Amazon Bedrock models through the Converse API (providerType `bedrock`, auth `AWS_SIGV4`) |
 | `ReactorMacroService` | Built-in macro execution engine |
 
 ## Dependencies (package.json)
@@ -67,7 +67,9 @@ reactory-reactor/
 - `openai` -- OpenAI SDK
 - `@anthropic-ai/sdk` -- Anthropic SDK
 - `@google/genai` -- Google GenAI SDK
-- `@aws-sdk/client-bedrock` -- AWS Bedrock SDK
+- `@aws-sdk/client-bedrock-runtime` -- Amazon Bedrock Converse API
+- `@aws-sdk/credential-providers` -- AWS credential chain, profiles and role assumption for Bedrock
+- `@aws-sdk/client-bedrock` -- Amazon Bedrock control plane SDK
 - `@modelcontextprotocol/sdk` -- MCP SDK
 
 ## Form Schemas (18 categories)

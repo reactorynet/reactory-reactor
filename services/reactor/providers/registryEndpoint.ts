@@ -9,17 +9,28 @@ export async function resolveRegistryEndpointUrl(
   providerService: Pick<IReactorProviderService, "getProvider" | "getProviders"> | undefined,
   providerId: string,
 ): Promise<string | undefined> {
+  const provider = await findRegistryProvider(providerService, providerId);
+  const endpointUrl = typeof provider?.endpointUrl === "string" ? provider.endpointUrl.trim() : "";
+  return endpointUrl || undefined;
+}
+
+/**
+ * The registry entry for a provider, matched case-insensitively like
+ * {@link resolveRegistryEndpointUrl}. Undefined when there is none or the lookup fails.
+ */
+export async function findRegistryProvider(
+  providerService: Pick<IReactorProviderService, "getProvider" | "getProviders"> | undefined,
+  providerId: string,
+): Promise<any | undefined> {
   if (!providerService?.getProvider) return undefined;
   try {
-    let provider: { id?: unknown; endpointUrl?: unknown } | undefined =
-      await providerService.getProvider(providerId);
+    let provider: { id?: unknown } | undefined = await providerService.getProvider(providerId);
     if (!provider && providerService.getProviders) {
       const wanted = providerId.toLowerCase();
-      const all: Array<{ id?: unknown; endpointUrl?: unknown }> = await providerService.getProviders();
+      const all: Array<{ id?: unknown }> = await providerService.getProviders();
       provider = all.find((p) => typeof p?.id === "string" && p.id.toLowerCase() === wanted);
     }
-    const endpointUrl = typeof provider?.endpointUrl === "string" ? provider.endpointUrl.trim() : "";
-    return endpointUrl || undefined;
+    return provider ?? undefined;
   } catch {
     return undefined;
   }

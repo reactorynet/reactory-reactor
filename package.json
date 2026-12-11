@@ -25,6 +25,8 @@
   "dependencies": {
     "@anthropic-ai/sdk": "1.8.0",
     "@aws-sdk/client-bedrock": "3.1169.0",
+    "@aws-sdk/client-bedrock-runtime": "3.1169.0",
+    "@aws-sdk/credential-providers": "3.1169.0",
     "@google/genai": "3.3.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "neo-blessed": "^0.2.0",

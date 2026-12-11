@@ -1950,7 +1950,7 @@ export interface IModelContextLengthResolution {
  */
 export interface ReactorProviderAuthStatus {
   provider: string;
-  /** For OAUTH_DEVICE, the same as `signedIn`. */
+  /** For OAUTH_DEVICE, the same as `signedIn`. Always true for AWS_SIGV4 (server credentials). */
   configured: boolean;
   isDefault: boolean;
   isAppDefault: boolean;
@@ -1958,8 +1958,8 @@ export interface ReactorProviderAuthStatus {
   endpoint?: string;
   organization?: string;
   maskedKeyHint?: string;
-  /** `API_KEY` | `OAUTH_DEVICE` | `NONE`. */
-  authMethod: "API_KEY" | "OAUTH_DEVICE" | "NONE";
+  /** `API_KEY` | `OAUTH_DEVICE` | `NONE` | `AWS_SIGV4`. */
+  authMethod: "API_KEY" | "OAUTH_DEVICE" | "NONE" | "AWS_SIGV4";
   /** Names of secret credential fields that have a stored value. Never the values. */
   storedSecretFields: string[];
   /** Stored non-secret credential values by field name. Never secrets. */

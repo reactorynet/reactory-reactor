@@ -2,59 +2,183 @@ import Reactory from "@reactorynet/reactory-core";
 import { service } from "@reactory/server-core/application/decorators/service";
 import {
   BedrockRuntimeClient,
-  InvokeModelCommand,
-  InvokeModelWithResponseStreamCommand,
-  InvokeModelCommandInput,
-  InvokeModelWithResponseStreamCommandInput,
+  ConverseCommand,
+  ConverseStreamCommand,
+  type ContentBlock,
+  type ConverseCommandInput,
+  type ConverseCommandOutput,
+  type ConverseStreamCommandInput,
+  type InferenceConfiguration,
+  type Message,
+  type Tool,
+  type ToolChoice,
+  type ToolUseBlock,
 } from "@aws-sdk/client-bedrock-runtime";
+import fs from "fs";
 import {
   AIChatParams,
-  AIAudioChatParams,
   AIChatCompletion,
+  AIChatCompletionUsage,
+  ReactorProviderConfig,
 } from "../../../types/model.types";
+import { structuredOutputDisablesTools, toBedrockConverseParams } from "./providerConfigTranslators";
 import {
-  AICompletionStreamingData,
-  AIErrorStreamingData,
+  loadProviders,
+  findModelById,
+  resolveThinkingSupport,
+  type ProviderConfig,
+  type ProviderModelConfig,
+} from "../../../ai/providers/provider-loader";
+import {
   AIStreamingCapabilities,
-  AIStreamingEvent,
-  AIStreamingEventType,
-  AITokenStreamingData,
-  AIToolCallStreamingData,
   IAIPersona,
+  IReactorProviderService,
 } from "../../../types/service.types";
 import AIPersonaProvider from "../AIPersonaProvider";
 import AIProviderBase from "./AIProviderBase";
 import { AIProviderError } from "./AIProviderError";
+import { findRegistryProvider } from "./registryEndpoint";
+import { BedrockTextSplitter, writesInlineThinkingTags } from "./bedrockTextSplitter";
+import {
+  describeBedrockError,
+  getBedrockRuntimeClient,
+  isAwsCredentialError,
+  resolveBedrockConnectionSettings,
+  type BedrockConnectionSettings,
+} from "./bedrockClient";
 import { ObjectId } from "mongodb";
 import ReactorMacroService from "./ReactorMacroService";
-import {
-  MacroComponentDefinition,
-  MacroToolDefinition,
-} from "@reactory/server-modules/reactory-reactor/ai/openai/types/chat";
-import {
-  ChatHistoryItem,
+import { MacroToolDefinition } from "@reactory/server-modules/reactory-reactor/ai/openai/types/chat";
+import ReactorConversationModel, {
   ReactorConversationHistory,
   ReactorConversationHistoryItem,
-  ReactorToolResult,
-  ValidProviderResponseTypes,
 } from "@reactory/server-modules/reactory-reactor/models/ReactorChatState";
 import {
-  ChatCompletionAssistantMessageParam,
-  ChatCompletionDeveloperMessageParam,
-  ChatCompletionMessage,
-  ChatCompletionToolMessageParam,
-  ChatCompletionUserMessageParam,
-} from "openai/resources";
-import path from "path";
-import { CompletionStreamingEvent, ErrorStreamingEvent, StreamingEvent, StreamingEventType, StreamingMode, TokenStreamingEvent, ToolCallStreamingEvent } from "../types/streaming.types";
+  CompletionStreamingEvent,
+  ReasoningStreamingEvent,
+  RetryStreamingEvent,
+  StreamingEvent,
+  StreamingEventType,
+  StreamingMode,
+  TokenStreamingEvent,
+  ToolCallStreamingEvent,
+} from "../types/streaming.types";
 import { StreamingSessionManager } from "../StreamingSessionManager";
 import { StreamingTransportManager } from "../StreamingTransportManager";
+import { StreamingEventFactory } from "../streaming/StreamingEventFactory";
+import {
+  resolveMaxToolIterations,
+  TOOL_LOOP_TRUNCATED_FINISH_REASON,
+  toolLoopTruncationFields,
+} from "../toolIterations";
 
+// The provider/model registry (providers.yaml plus ~/.reactor/providers.yaml),
+// loaded once per process: the source of per-model output limits, sampling
+// support and thinking modes.
+let cachedProviderRegistry: ProviderConfig[] | null = null;
+function getProviderRegistry(): ProviderConfig[] {
+  if (cachedProviderRegistry === null) {
+    try {
+      cachedProviderRegistry = loadProviders();
+    } catch {
+      cachedProviderRegistry = [];
+    }
+  }
+  return cachedProviderRegistry;
+}
+
+/** Converse image formats, by MIME type. Anything else is described in text. */
+const IMAGE_FORMATS: Record<string, "png" | "jpeg" | "gif" | "webp"> = {
+  "image/png": "png",
+  "image/jpeg": "jpeg",
+  "image/jpg": "jpeg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+};
+
+/** Converse document formats, by MIME type. */
+const DOCUMENT_FORMATS: Record<string, "pdf" | "csv" | "doc" | "docx" | "xls" | "xlsx" | "html" | "txt" | "md"> = {
+  "application/pdf": "pdf",
+  "text/csv": "csv",
+  "application/msword": "doc",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+  "application/vnd.ms-excel": "xls",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+  "text/html": "html",
+  "text/plain": "txt",
+  "text/markdown": "md",
+};
+
+/** Converse limits for inline attachments. */
+const MAX_IMAGE_BYTES = 3_750_000;
+const MAX_DOCUMENT_BYTES = 4_500_000;
+
+/**
+ * Claude families that reject `temperature`/`top_p` with a 400. Used when a
+ * model is not in the registry; the registry's `sampling` flags win otherwise.
+ */
+const NO_SAMPLING_MODEL_PATTERNS = ["claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-sonnet-5", "claude-fable-5", "claude-mythos-5"];
+
+/** Default output limit when neither the persona nor the registry sets one. */
+const DEFAULT_MAX_TOKENS = 4096;
+const DEFAULT_ANTHROPIC_MAX_TOKENS = 16000;
+
+/**
+ * Reads an attachment through a single file descriptor, so the size check and
+ * the read see the same file: checking a path and then reading it again by path
+ * would let the file be swapped in between. Returns null when the file is
+ * missing, not a regular file, empty, or larger than `maxBytes`.
+ */
+export function readAttachment(filePath: string, maxBytes: number): Buffer | null {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(filePath, "r");
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > maxBytes) return null;
+    const buffer = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < stat.size) {
+      const read = fs.readSync(fd, buffer, offset, stat.size - offset, offset);
+      if (read === 0) break;
+      offset += read;
+    }
+    return offset > 0 ? buffer.subarray(0, offset) : null;
+  } catch (error: any) {
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
+
+interface TurnUsage {
+  promptTokens: number;
+  completionTokens: number;
+  cacheHitTokens: number;
+  cacheMissTokens: number;
+}
+
+/**
+ * Amazon Bedrock through the Converse API, so one service serves every Bedrock
+ * text model (Anthropic Claude, Amazon Nova, OpenAI, Qwen, Mistral, ...) with
+ * the same request shape, tool use, streaming and usage reporting.
+ *
+ * Authentication is AWS Signature V4 with the server's AWS credentials; the
+ * provider's `aws` settings choose the region and, optionally, a profile and a
+ * role to assume (see bedrockClient.ts). Any registry provider whose
+ * providerType is `bedrock` is routed here.
+ *
+ * Behaviour mirrors AnthropicService: non-streaming turns run the tool loop on
+ * the server; SSE turns stream text, reasoning and tool calls, and the client
+ * executes the tools and continues with role "tool".
+ */
 @service({
   id: "reactor.AWSBedrockService@1.0.0",
   name: "AWS Bedrock Service",
   nameSpace: "reactor",
-  description: "Service for managing AWS Bedrock API requests",
+  description: "Amazon Bedrock models through the Converse API",
   serviceType: "ai",
   dependencies: [
     { id: "core.ReactoryFileService@1.0.0", alias: "fileService" },
@@ -64,10 +188,13 @@ import { StreamingTransportManager } from "../StreamingTransportManager";
     { id: "reactor.ReactorMacroService@1.0.0", alias: "macroService" },
     { id: "reactor.StreamingTransportManager@1.0.0", alias: "streamingTransportManager" },
     { id: "reactor.StreamingSessionManager@1.0.0", alias: "streamingSessionManager" },
+    { id: "reactor.ReactorProviderService@1.0.0", alias: "providerService" },
   ],
 })
 class AWSBedrockService extends AIProviderBase {
+  providerService?: IReactorProviderService;
   bedrockClient: BedrockRuntimeClient;
+  connectionSettings?: BedrockConnectionSettings;
   modelId: string;
   fileService: Reactory.Service.IReactoryFileService;
   userService: Reactory.Service.IReactoryUserService;
@@ -82,565 +209,983 @@ class AWSBedrockService extends AIProviderBase {
     this.streamingMode = props.streamingMode || StreamingMode.NONE;
   }
 
-  /**
-   * Get streaming capabilities for AWS Bedrock
-   */
   async getStreamingCapabilities(): Promise<AIStreamingCapabilities> {
     return {
       supportsTokenStreaming: true,
-      supportsToolStreaming: false, // Bedrock doesn't support tool streaming in the same way
-      supportsFunctionStreaming: false,
+      supportsToolStreaming: true,
+      supportsFunctionStreaming: true,
       maxConcurrentStreams: 10,
       supportedFormats: ["json", "text", "sse"],
     };
   }
 
+  /**
+   * Resolves the region, profile and role from the provider's registry entry
+   * (any providerType `bedrock` provider, e.g. one per region) and takes the
+   * shared client for them. Credentials are loaded lazily by the client.
+   */
   protected async initializeClient(persona: IAIPersona): Promise<void> {
-    const accessKeyId = persona.config?.accessKeyId || process.env.AWS_ACCESS_KEY_ID;
-    const secretAccessKey = persona.config?.secretAccessKey || process.env.AWS_SECRET_ACCESS_KEY;
-    const region = persona.config?.region || process.env.AWS_REGION || "us-east-1";
-    
-    if (!accessKeyId || !secretAccessKey) {
-      throw new AIProviderError("AWS credentials are not set");
+    const providerId = `${persona.providerId ?? ""}`.trim() || "amazon-bedrock";
+    const provider = await findRegistryProvider(this.providerService, providerId);
+    let settings: BedrockConnectionSettings;
+    try {
+      settings = resolveBedrockConnectionSettings(provider ?? { id: providerId });
+    } catch (error: any) {
+      throw new AIProviderError(error?.message || String(error));
     }
 
-    this.bedrockClient = new BedrockRuntimeClient({
-      region,
-      credentials: {
-        accessKeyId,
-        secretAccessKey,
-      },
-    });
+    const modelId = `${persona.modelId || process.env.AWS_BEDROCK_MODEL_ID || ""}`.trim();
+    if (!modelId) {
+      throw new AIProviderError(
+        `No model selected for Amazon Bedrock provider '${providerId}'. Pick a model, or set AWS_BEDROCK_MODEL_ID.`,
+      );
+    }
 
-    this.modelId = persona.modelId || process.env.AWS_BEDROCK_MODEL_ID || "anthropic.claude-3-sonnet-20240229-v1:0";
+    this.connectionSettings = settings;
+    this.bedrockClient = getBedrockRuntimeClient(settings);
+    this.modelId = modelId;
   }
 
-  /**
-   * Convert chat history to Bedrock format
-   */
-  /**
-   * Convert OpenAI-style message content (plain string or a content-parts array)
-   * into Bedrock/Anthropic content blocks.
-   *
-   * Data-URL images become inline base64 image blocks so historical vision turns
-   * survive. Remote (non-data) image URLs cannot be fetched by Bedrock, so they
-   * become a text placeholder instead of being dropped silently — the previous
-   * implementation joined array parts with `.join(" ")`, discarding every image.
-   */
-  private toBedrockContentBlocks(content: any): any[] {
-    if (content == null) return [];
+  // ---------------------------------------------------------------------------
+  // Registry lookups
+  // ---------------------------------------------------------------------------
 
-    if (typeof content === "string") {
-      return content.trim() ? [{ type: "text", text: content }] : [];
-    }
-
-    if (Array.isArray(content)) {
-      const blocks: any[] = [];
-      for (const part of content) {
-        if (!part) continue;
-        if (typeof part === "string") {
-          if (part.trim()) blocks.push({ type: "text", text: part });
-          continue;
-        }
-        if (part.type === "image_url" && part.image_url?.url) {
-          const imageBlock = this.toBedrockImageBlock(part.image_url.url);
-          blocks.push(imageBlock ?? { type: "text", text: `[Image: ${part.image_url.url}]` });
-          continue;
-        }
-        if (typeof part.text === "string" && part.text.trim()) {
-          blocks.push({ type: "text", text: part.text });
-        }
-      }
-      return blocks;
-    }
-
-    if (typeof content === "object" && typeof content.text === "string") {
-      return content.text.trim() ? [{ type: "text", text: content.text }] : [];
-    }
-
-    return [];
+  private findModelConfig(): ProviderModelConfig | undefined {
+    return findModelById(getProviderRegistry(), this.modelId)?.model;
   }
 
-  /**
-   * Build a Bedrock inline image block from a `data:` URL, or null when the URL
-   * is not an inline payload Bedrock can consume.
-   */
-  private toBedrockImageBlock(url: string): any | null {
-    const match = /^data:([^;]+);base64,(.+)$/.exec(url);
+  /** True for Anthropic models, whose ids contain `anthropic.` (e.g. `eu.anthropic.claude-...`). */
+  private isAnthropicModel(): boolean {
+    return /(^|\.)anthropic\./.test(this.modelId);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Content conversion
+  // ---------------------------------------------------------------------------
+
+  /** A Converse image block from a `data:` URL, or null when it cannot be inlined. */
+  private dataUrlToImageBlock(url: string): ContentBlock | null {
+    const match = /^data:([^;,]+);base64,(.+)$/.exec(url);
     if (!match) return null;
-    return {
-      type: "image",
-      source: { type: "base64", media_type: match[1], data: match[2] },
-    };
+    const format = IMAGE_FORMATS[match[1].toLowerCase()];
+    if (!format) return null;
+    const bytes = Buffer.from(match[2], "base64");
+    if (bytes.length === 0 || bytes.length > MAX_IMAGE_BYTES) return null;
+    return { image: { format, source: { bytes } } } as ContentBlock;
   }
 
-  private convertHistoryToBedrockFormat(history: ReactorConversationHistoryItem[]): any[] {
-    const messages: any[] = [];
-
-    for (const msg of history) {
-      let role = "user";
-      let contentBlocks: any[] = [];
-      
-      switch (msg.role) {
-        case "assistant":
-          role = "assistant";
-          break;
-        case "system":
-          role = "user"; // Bedrock doesn't have system role, convert to user
-          break;
-        case "tool":
-          role = "user"; // Convert tool messages to user messages
-          break;
-        default:
-          role = "user";
+  /**
+   * Converts OpenAI-style message content (a string or content parts) into
+   * Converse content blocks. Blank text is dropped (Converse rejects it).
+   * Images that cannot be inlined (remote URLs, unsupported formats, too
+   * large) become a short text note instead of disappearing.
+   */
+  private toConverseContentBlocks(content: any): ContentBlock[] {
+    if (content == null) return [];
+    if (typeof content === "string") {
+      return content.trim() ? [{ text: content } as ContentBlock] : [];
+    }
+    const parts = Array.isArray(content) ? content : [content];
+    const blocks: ContentBlock[] = [];
+    for (const part of parts) {
+      if (!part) continue;
+      if (typeof part === "string") {
+        if (part.trim()) blocks.push({ text: part } as ContentBlock);
+        continue;
       }
-
-      // Extract content blocks (text parts + inline images)
-      if (msg.content) {
-        contentBlocks = this.toBedrockContentBlocks(msg.content);
+      if (part.type === "image_url" && part.image_url?.url) {
+        const url = String(part.image_url.url);
+        const image = this.dataUrlToImageBlock(url);
+        blocks.push(image ?? ({ text: `[Image: ${url.startsWith("data:") ? "inline image not supported" : url}]` } as ContentBlock));
+        continue;
       }
-
-      // Handle tool calls and results
-      if (msg.tool_calls && msg.tool_calls.length > 0) {
-        for (const toolCall of msg.tool_calls) {
-          messages.push({
-            role: "assistant",
-            content: [
-              {
-                type: "tool_use",
-                name: toolCall.function?.name || (toolCall as any).name,
-                input: toolCall.function?.arguments || (toolCall as any).arguments || {},
-              }
-            ]
-          });
-        }
-      }
-
-      if (msg.tool_results && msg.tool_results.length > 0) {
-        for (const toolResult of msg.tool_results) {
-          messages.push({
-            role: "user",
-            content: [
-              {
-                type: "tool_result",
-                tool_use_id: toolResult.tool_call_id || new ObjectId().toString(),
-                content: toolResult.content || toolResult.result || "",
-              }
-            ]
-          });
-        }
-      }
-
-      if (contentBlocks.length > 0) {
-        messages.push({ role, content: contentBlocks });
+      if (typeof part.text === "string" && part.text.trim()) {
+        blocks.push({ text: part.text } as ContentBlock);
       }
     }
+    return blocks;
+  }
 
-    return messages;
+  /** Plain text of a content value, or null when it has none. */
+  private extractTextContent(content: any): string | null {
+    if (!content) return null;
+    if (typeof content === "string") return content.trim() || null;
+    if (Array.isArray(content)) {
+      const texts = content
+        .map((c) => (typeof c === "string" ? c : c?.type === "text" && c.text ? c.text : ""))
+        .filter(Boolean);
+      return texts.length > 0 ? texts.join("\n") : null;
+    }
+    if (typeof content === "object" && typeof content.text === "string") {
+      return content.text.trim() || null;
+    }
+    return null;
   }
 
   /**
-   * Create a token streaming event
+   * A document name Converse accepts: letters, digits, single spaces, hyphens,
+   * parentheses and square brackets.
    */
-  private createTokenEvent(
-    content: string,
-    delta: string,
-    position: number,
-    isComplete: boolean = false,
-    sessionId?: string
-  ): TokenStreamingEvent {
-    const tokenData: AITokenStreamingData = {
-      content,
-      delta,
-      position,
-      isComplete,
+  private toDocumentName(fileName: string, index: number): string {
+    const base = fileName.replace(/\.[^.]+$/, "");
+    const cleaned = base
+      .replace(/[^A-Za-z0-9\s\-()[\]]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 100);
+    return cleaned || `document ${index + 1}`;
+  }
+
+  /**
+   * Files attached to the session (images and documents) as Converse blocks,
+   * added to the latest user turn.
+   */
+  private getFileContentBlocksForSession(): ContentBlock[] {
+    const blocks: ContentBlock[] = [];
+    const files = this.chatState?.files;
+    if (!Array.isArray(files)) return blocks;
+
+    files.forEach((f: any, index: number) => {
+      const filePath = f?.path || f?.location;
+      if (!filePath || typeof filePath !== "string") return;
+      const mimeType = `${f.mimetype || (filePath.endsWith(".pdf") ? "application/pdf" : "")}`.toLowerCase();
+      const imageFormat = IMAGE_FORMATS[mimeType];
+      const documentFormat = DOCUMENT_FORMATS[mimeType];
+      if (!imageFormat && !documentFormat) return;
+      try {
+        const bytes = readAttachment(filePath, imageFormat ? MAX_IMAGE_BYTES : MAX_DOCUMENT_BYTES);
+        if (!bytes) return;
+        if (imageFormat) {
+          blocks.push({ image: { format: imageFormat, source: { bytes } } } as ContentBlock);
+        } else {
+          blocks.push({
+            document: {
+              format: documentFormat,
+              name: this.toDocumentName(`${f.filename || f.alias || filePath.split("/").pop() || ""}`, index),
+              source: { bytes },
+            },
+          } as ContentBlock);
+        }
+      } catch (err: any) {
+        this.context.warn(`Failed to read file ${filePath} for Bedrock attachment: ${err.message}`, {}, "AWSBedrockService");
+      }
+    });
+    return blocks;
+  }
+
+  private safeParseJSON(str: string): Record<string, unknown> {
+    try {
+      const parsed = JSON.parse(str);
+      return typeof parsed === "object" && parsed !== null ? parsed : { value: parsed };
+    } catch {
+      return { raw: str };
+    }
+  }
+
+  /**
+   * Reasoning blocks stored on an assistant turn, as Converse blocks. Only
+   * signed reasoning text and redacted reasoning can be replayed.
+   */
+  private extractReasoningBlocks(msg: ReactorConversationHistoryItem): ContentBlock[] {
+    const stored = (msg as any).thinking_blocks;
+    if (!Array.isArray(stored)) return [];
+    const blocks: ContentBlock[] = [];
+    for (const block of stored) {
+      if (block?.type === "thinking" && typeof block.signature === "string" && block.signature) {
+        blocks.push({ reasoningContent: { reasoningText: { text: block.thinking ?? "", signature: block.signature } } } as ContentBlock);
+      } else if (block?.type === "redacted_thinking" && typeof block.data === "string" && block.data) {
+        blocks.push({ reasoningContent: { redactedContent: Buffer.from(block.data, "base64") } } as ContentBlock);
+      }
+    }
+    return blocks;
+  }
+
+  /**
+   * Converts the transcript to Converse messages.
+   *
+   * - System turns are dropped (the system prompt is a request field).
+   * - Assistant tool calls become `toolUse` blocks; tool results become
+   *   `toolResult` blocks in a user turn, one per tool call id.
+   * - Consecutive same-role turns are merged, unpaired tool blocks are removed,
+   *   and leading assistant turns are dropped: Converse requires the
+   *   conversation to start with a user turn and to alternate.
+   */
+  private convertHistoryToConverseFormat(history: ReactorConversationHistoryItem[]): Message[] {
+    const messages: Message[] = [];
+    const seenToolResultIds = new Set<string>();
+    const lastUserMsgIdx = history.map((m) => m?.role).lastIndexOf("user");
+
+    for (let idx = 0; idx < history.length; idx++) {
+      const msg = history[idx];
+      if (!msg || msg.role === "system") continue;
+
+      if (msg.role === "assistant") {
+        const blocks: ContentBlock[] = [];
+        const text = this.extractTextContent(msg.content);
+        if (text) blocks.push({ text } as ContentBlock);
+        for (const toolCall of (msg as any).tool_calls || []) {
+          const name = toolCall?.function?.name || toolCall?.name;
+          if (!name) continue;
+          const rawArgs = toolCall.function?.arguments ?? toolCall.arguments ?? {};
+          blocks.push({
+            toolUse: {
+              toolUseId: toolCall.id || toolCall.tool_call_id || new ObjectId().toHexString(),
+              name,
+              input: typeof rawArgs === "string" ? this.safeParseJSON(rawArgs || "{}") : rawArgs,
+            },
+          } as ContentBlock);
+        }
+        if (blocks.length > 0) {
+          messages.push({ role: "assistant", content: [...this.extractReasoningBlocks(msg), ...blocks] });
+        }
+        continue;
+      }
+
+      if (msg.role === "tool" || ((msg as any).tool_results && (msg as any).tool_results.length > 0)) {
+        const results: ContentBlock[] = [];
+        for (const toolResult of (msg as any).tool_results || []) {
+          const toolUseId = toolResult?.tool_call_id || toolResult?.id;
+          if (!toolUseId || seenToolResultIds.has(toolUseId)) continue;
+          seenToolResultIds.add(toolUseId);
+          const raw = toolResult.content ?? toolResult.result ?? "";
+          const text = typeof raw === "string" ? raw : JSON.stringify(raw);
+          results.push({
+            toolResult: {
+              toolUseId,
+              content: [{ text: text || "(no output)" }],
+              status: toolResult.is_error ? "error" : "success",
+            },
+          } as ContentBlock);
+        }
+        if (msg.role === "tool" && results.length === 0) {
+          const toolUseId = (msg as any).tool_call_id;
+          if (toolUseId && !seenToolResultIds.has(toolUseId)) {
+            seenToolResultIds.add(toolUseId);
+            results.push({
+              toolResult: { toolUseId, content: [{ text: this.extractTextContent(msg.content) || "(no output)" }] },
+            } as ContentBlock);
+          }
+        }
+        if (results.length > 0) messages.push({ role: "user", content: results });
+        continue;
+      }
+
+      let blocks = this.toConverseContentBlocks(msg.content);
+      if (idx === lastUserMsgIdx) {
+        blocks = [...blocks, ...this.getFileContentBlocksForSession()];
+      }
+      if (blocks.length > 0) messages.push({ role: "user", content: blocks });
+    }
+
+    const alternated = this.ensureMessageAlternation(messages);
+    const paired = this.sanitizeToolBlocks(alternated);
+    while (paired.length > 0 && paired[0].role !== "user") paired.shift();
+    return paired;
+  }
+
+  /** Merges consecutive same-role messages; Converse requires alternation. */
+  private ensureMessageAlternation(messages: Message[]): Message[] {
+    const result: Message[] = [];
+    for (const msg of messages) {
+      const last = result[result.length - 1];
+      if (last && last.role === msg.role) {
+        last.content = [...(last.content || []), ...(msg.content || [])];
+      } else {
+        result.push({ role: msg.role, content: [...(msg.content || [])] });
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Keeps a `toolUse` only when the next user turn answers it, and a
+   * `toolResult` only when the previous assistant turn asked for it. Converse
+   * rejects either kind of orphan. Messages left empty are dropped.
+   */
+  private sanitizeToolBlocks(messages: Message[]): Message[] {
+    const result: Message[] = [];
+    for (let i = 0; i < messages.length; i++) {
+      const msg = messages[i];
+      if (msg.role === "assistant") {
+        const next = messages[i + 1];
+        const answered = new Set<string>(
+          next?.role === "user"
+            ? (next.content || []).map((b: any) => b?.toolResult?.toolUseId).filter(Boolean)
+            : [],
+        );
+        const content = (msg.content || []).filter((b: any) => !b?.toolUse || answered.has(b.toolUse.toolUseId));
+        if (content.some((b: any) => !b?.reasoningContent)) result.push({ ...msg, content });
+        continue;
+      }
+      const prev = result[result.length - 1];
+      const asked = new Set<string>(
+        prev?.role === "assistant"
+          ? (prev.content || []).map((b: any) => b?.toolUse?.toolUseId).filter(Boolean)
+          : [],
+      );
+      const content = (msg.content || []).filter((b: any) => !b?.toolResult || asked.has(b.toolResult.toolUseId));
+      if (content.length > 0) result.push({ ...msg, content });
+    }
+    // Dropping an empty message can make two user turns adjacent again.
+    return this.ensureMessageAlternation(result);
+  }
+
+  /** Removes reasoning blocks, which are only valid when the request enables thinking. */
+  private stripReasoningBlocks(messages: Message[]): Message[] {
+    return messages
+      .map((msg) =>
+        msg.role === "assistant"
+          ? { ...msg, content: (msg.content || []).filter((b: any) => !b?.reasoningContent) }
+          : msg,
+      )
+      .filter((msg) => (msg.content || []).length > 0);
+  }
+
+  /**
+   * Rewrites tool blocks as text. Converse refuses `toolUse`/`toolResult`
+   * blocks in a request that declares no tools, which is the case when tools
+   * are switched off for a turn that follows tool use.
+   */
+  private flattenToolBlocks(messages: Message[]): Message[] {
+    const flattened = messages.map((msg) => ({
+      ...msg,
+      content: (msg.content || []).map((b: any): ContentBlock => {
+        if (b?.toolUse) {
+          return { text: `[Called tool ${b.toolUse.name} with ${JSON.stringify(b.toolUse.input ?? {})}]` } as ContentBlock;
+        }
+        if (b?.toolResult) {
+          const text = (b.toolResult.content || []).map((c: any) => c?.text ?? JSON.stringify(c?.json ?? "")).join("\n");
+          return { text: `[Tool result: ${text}]` } as ContentBlock;
+        }
+        return b;
+      }),
+    }));
+    return this.ensureMessageAlternation(flattened);
+  }
+
+  /** MacroToolDefinition[] as Converse tool specs, unique by name. */
+  private convertTools(tools?: MacroToolDefinition[]): Tool[] {
+    const seen = new Set<string>();
+    const result: Tool[] = [];
+    for (const tool of tools || []) {
+      const name = tool?.type === "function" ? tool.function?.name : undefined;
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      result.push({
+        toolSpec: {
+          name,
+          description: tool.function.description || name,
+          inputSchema: { json: (tool.function.parameters || { type: "object", properties: {} }) as any },
+        },
+      } as Tool);
+    }
+    return result;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Request building
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Sampling is opt-in on Bedrock: models differ widely (reasoning models and
+   * recent Claude families reject temperature/top_p). A persona's defaults are
+   * sent only when the registry marks the model as accepting them; a caller's
+   * explicit value is sent unless the registry, or a known no-sampling Claude
+   * family, says the model rejects it.
+   */
+  private resolveSampling(
+    persona: IAIPersona,
+    overrides: { temperature?: number; topP?: number },
+    thinkingEnabled: boolean,
+  ): { temperature?: number; topP?: number } {
+    if (thinkingEnabled) return {};
+    const declared = this.findModelConfig()?.sampling;
+    const denyFamily = NO_SAMPLING_MODEL_PATTERNS.some((p) => this.modelId.includes(p));
+    const pick = (flag: boolean | undefined, override?: number, personaValue?: number): number | undefined => {
+      if (typeof override === "number") {
+        return flag === false || (flag === undefined && denyFamily) ? undefined : override;
+      }
+      return flag === true && typeof personaValue === "number" ? personaValue : undefined;
     };
-    return this.createStreamingEvent(StreamingEventType.TOKEN, tokenData, sessionId) as TokenStreamingEvent;
-  }
-
-  /**
-   * Create an error streaming event
-   */
-  private createErrorEvent(
-    code: string,
-    message: string,
-    details?: any,
-    sessionId?: string
-  ): ErrorStreamingEvent {
-    const errorData: AIErrorStreamingData = {
-      code,
-      message,
-      details,
+    const temperature = pick(declared?.temperature, overrides.temperature, persona.modelConfig?.temperature);
+    const topP = pick(declared?.topP, overrides.topP, persona.modelConfig?.topP);
+    return {
+      ...(temperature !== undefined ? { temperature } : {}),
+      ...(topP !== undefined ? { topP } : {}),
     };
-    return this.createStreamingEvent(StreamingEventType.ERROR, errorData, sessionId) as ErrorStreamingEvent;
   }
 
   /**
-   * Create a completion streaming event
+   * Extended thinking, for Anthropic models whose registry entry enables it.
+   * Thinking is off for structured output and forced tool choices, which
+   * Claude does not combine with thinking.
    */
-  private createCompletionEvent(
-    content: string,
-    metadata: {
-      totalTokens: number;
-      promptTokens: number;
-      completionTokens: number;
-      finishReason: string;
-      model: string;
-    },
-    sessionId?: string
-  ): CompletionStreamingEvent {
-    const completionData: AICompletionStreamingData = {
-      content,
-      metadata,
+  private resolveThinkingFields(
+    persona: IAIPersona,
+    maxTokens: number,
+    forcedTool: boolean,
+  ): Record<string, any> | undefined {
+    if (!this.isAnthropicModel() || forcedTool || persona.modelConfig?.enableThinking === false) return undefined;
+    const thinking = resolveThinkingSupport(this.findModelConfig());
+    if (thinking.mode === "adaptive") {
+      return {
+        thinking: { type: "adaptive", ...(thinking.display ? { display: thinking.display } : {}) },
+        ...(thinking.effort ? { output_config: { effort: thinking.effort } } : {}),
+      };
+    }
+    if (thinking.mode === "budget") {
+      const requested = persona.modelConfig?.thinkingBudget || 10000;
+      const budget = Math.max(1024, Math.min(requested, maxTokens - 1024));
+      return { thinking: { type: "enabled", budget_tokens: budget } };
+    }
+    return undefined;
+  }
+
+  private buildConverseInput(
+    messages: Message[],
+    persona: IAIPersona,
+    providerConfig?: ReactorProviderConfig,
+  ): ConverseCommandInput {
+    const augmented = toBedrockConverseParams(providerConfig);
+    const toolsList = (this.chatState?.tools ?? persona.tools) as MacroToolDefinition[] | undefined;
+
+    let tools: Tool[] = [];
+    if (structuredOutputDisablesTools(providerConfig)) {
+      tools = augmented.tool ? [augmented.tool as Tool] : [];
+    } else if (!augmented.disableTools) {
+      tools = [...this.convertTools(toolsList), ...(augmented.tool ? [augmented.tool as Tool] : [])];
+    }
+
+    const model = this.findModelConfig();
+    const maxTokens =
+      augmented.inferenceConfig.maxTokens ||
+      persona.modelConfig?.maxTokens ||
+      model?.maxOutputTokens ||
+      (this.isAnthropicModel() ? DEFAULT_ANTHROPIC_MAX_TOKENS : DEFAULT_MAX_TOKENS);
+
+    const forcedTool = !!augmented.toolChoice && !("auto" in (augmented.toolChoice as any));
+    const thinkingFields = this.resolveThinkingFields(persona, maxTokens, forcedTool);
+
+    let outbound = thinkingFields ? messages : this.stripReasoningBlocks(messages);
+    if (tools.length === 0) outbound = this.flattenToolBlocks(outbound);
+
+    const inferenceConfig: InferenceConfiguration = {
+      maxTokens,
+      ...this.resolveSampling(persona, augmented.inferenceConfig, !!thinkingFields),
+      ...(augmented.inferenceConfig.stopSequences ? { stopSequences: augmented.inferenceConfig.stopSequences } : {}),
     };
-    return this.createStreamingEvent(StreamingEventType.COMPLETE, completionData, sessionId) as CompletionStreamingEvent;
+
+    const systemText = this.createSystemPrompt(persona).content;
+    const additional = { ...(thinkingFields || {}), ...(augmented.additionalModelRequestFields || {}) };
+
+    return {
+      modelId: this.modelId,
+      messages: outbound,
+      ...(systemText && `${systemText}`.trim() ? { system: [{ text: `${systemText}` }] } : {}),
+      inferenceConfig,
+      ...(tools.length > 0
+        ? { toolConfig: { tools, ...(augmented.toolChoice ? { toolChoice: augmented.toolChoice as ToolChoice } : {}) } }
+        : {}),
+      ...(Object.keys(additional).length > 0 ? { additionalModelRequestFields: additional } : {}),
+    };
   }
 
-  /**
-   * Create streaming event with consistent structure
-   */
-  private createStreamingEvent(
-    type: StreamingEventType,
-    data: any,
-    sessionId?: string,
-    conversationId?: string,
-    messageId?: string
-  ): StreamingEvent {
+  // ---------------------------------------------------------------------------
+  // Responses
+  // ---------------------------------------------------------------------------
+
+  private readUsage(usage: any): TurnUsage {
+    const input = usage?.inputTokens || 0;
+    const cacheRead = usage?.cacheReadInputTokens || 0;
+    const cacheWrite = usage?.cacheWriteInputTokens || 0;
+    return {
+      promptTokens: input + cacheRead + cacheWrite,
+      completionTokens: usage?.outputTokens || 0,
+      cacheHitTokens: cacheRead,
+      cacheMissTokens: input + cacheWrite,
+    };
+  }
+
+  private toolUseToToolCall(toolUse: ToolUseBlock): ToolCall {
+    return {
+      id: toolUse.toolUseId || new ObjectId().toHexString(),
+      type: "function",
+      function: { name: toolUse.name || "", arguments: JSON.stringify(toolUse.input ?? {}) },
+    };
+  }
+
+  private async executeToolCall(toolUse: ToolUseBlock): Promise<{ text: string; isError: boolean }> {
+    try {
+      const result = await this.macroService.executeTool(
+        toolUse.name as string,
+        (toolUse.input ?? {}) as Record<string, unknown>,
+        this.chatState,
+      );
+      return { text: typeof result === "string" ? result : JSON.stringify(result), isError: false };
+    } catch (error: any) {
+      this.context.error(`Tool execution failed: ${toolUse.name}`, { error, input: toolUse.input }, "AWSBedrockService.executeToolCall");
+      return { text: `Error executing tool ${toolUse.name}: ${error?.message || String(error)}`, isError: true };
+    }
+  }
+
+  private async sendEvent(sessionId: string | undefined, event: StreamingEvent, messageId?: string): Promise<void> {
+    if (!sessionId || !this.streamingTransportManager) return;
+    if (messageId) (event as any).messageId = messageId;
+    await this.streamingTransportManager.sendEventToSession(sessionId, event as any);
+  }
+
+  private toolCallEvent(id: string, name: string, args: string, isComplete: boolean, result: any, sessionId: string): ToolCallStreamingEvent {
+    return StreamingEventFactory.createToolCallEvent(id, name, args, isComplete, result, { sessionId, conversationId: sessionId });
+  }
+
+  private createStreamingEvent(type: StreamingEventType, data: any, sessionId?: string): StreamingEvent {
     return {
       type,
       timestamp: new Date(),
-      sessionId,
-      messageId,
+      sessionId: sessionId ?? "",
+      conversationId: sessionId ?? "",
+      messageId: "",
       data,
-      conversationId,
+    } as StreamingEvent;
+  }
+
+  /**
+   * Agentic tool loop for non-streaming turns: call Converse, run the tools it
+   * asks for, feed the results back, until it answers without tools or the
+   * conversation's tool budget runs out.
+   */
+  private async runToolLoop(
+    messages: Message[],
+    persona: IAIPersona,
+    sessionId?: string,
+    messageId?: string,
+    providerConfig?: ReactorProviderConfig,
+  ): Promise<{
+    content: string;
+    finishReason: string;
+    toolCalls: ToolCall[];
+    toolResults: any[];
+    reasoning?: string;
+    iterations: number;
+    maxToolIterations: number;
+    usage: TurnUsage;
+  }> {
+    const usage: TurnUsage = { promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0 };
+    const allToolCalls: ToolCall[] = [];
+    const allToolResults: any[] = [];
+    const structuredToolName = toBedrockConverseParams(providerConfig).structuredToolName;
+    const maxToolIterations = resolveMaxToolIterations(
+      (this.chatState as any)?.maxToolIterations ?? (this.chatStateModel as any)?.maxToolIterations,
+    );
+    let reasoning = "";
+    let iterations = 0;
+
+    for (let iteration = 0; iteration < maxToolIterations; iteration++) {
+      iterations = iteration + 1;
+      const response: ConverseCommandOutput = await this.bedrockClient.send(
+        new ConverseCommand(this.buildConverseInput(messages, persona, providerConfig)),
+      );
+
+      const turn = this.readUsage(response.usage);
+      usage.promptTokens += turn.promptTokens;
+      usage.completionTokens += turn.completionTokens;
+      usage.cacheHitTokens += turn.cacheHitTokens;
+      usage.cacheMissTokens += turn.cacheMissTokens;
+
+      const content = response.output?.message?.content || [];
+      for (const b of content) {
+        const r = b.reasoningContent?.reasoningText?.text;
+        if (r) reasoning += r;
+      }
+      // Nova writes its reasoning inline as <thinking> tags; keep it out of the answer.
+      // The assistant turn below is replayed to the model unchanged.
+      const split = BedrockTextSplitter.split(
+        content.map((b) => b.text || "").join(""),
+        writesInlineThinkingTags(this.modelId),
+      );
+      const text = split.text;
+      reasoning += split.reasoning;
+      const toolUses = content.map((b) => b.toolUse).filter((t): t is ToolUseBlock => !!t?.name);
+      messages.push({ role: "assistant", content });
+      allToolCalls.push(...toolUses.map((t) => this.toolUseToToolCall(t)));
+
+      if (structuredToolName) {
+        const structured = toolUses.find((t) => t.name === structuredToolName);
+        if (structured) {
+          return {
+            content: JSON.stringify(structured.input ?? {}),
+            finishReason: "end_turn",
+            toolCalls: allToolCalls,
+            toolResults: allToolResults,
+            reasoning: reasoning || undefined,
+            iterations,
+            maxToolIterations,
+            usage,
+          };
+        }
+      }
+
+      if (response.stopReason !== "tool_use" || toolUses.length === 0) {
+        return {
+          content: text,
+          finishReason: response.stopReason || "end_turn",
+          toolCalls: allToolCalls,
+          toolResults: allToolResults,
+          reasoning: reasoning || undefined,
+          iterations,
+          maxToolIterations,
+          usage,
+        };
+      }
+
+      const results: ContentBlock[] = [];
+      for (const toolUse of toolUses) {
+        const id = toolUse.toolUseId as string;
+        const args = JSON.stringify(toolUse.input ?? {});
+        this.context.log(`Executing tool: ${toolUse.name}`, { toolId: id }, "AWSBedrockService.runToolLoop");
+        if (this.streamingMode === StreamingMode.SSE && sessionId) {
+          await this.sendEvent(sessionId, this.toolCallEvent(id, toolUse.name as string, args, false, undefined, sessionId), messageId);
+        }
+        const result = await this.executeToolCall(toolUse);
+        results.push({
+          toolResult: { toolUseId: id, content: [{ text: result.text || "(no output)" }], status: result.isError ? "error" : "success" },
+        } as ContentBlock);
+        allToolResults.push({ tool_call_id: id, name: toolUse.name, content: result.text, is_error: result.isError });
+        if (this.streamingMode === StreamingMode.SSE && sessionId) {
+          await this.sendEvent(sessionId, this.toolCallEvent(id, toolUse.name as string, args, true, result.text, sessionId), messageId);
+        }
+      }
+      messages.push({ role: "user", content: results });
+    }
+
+    this.context.warn(
+      `Tool loop exceeded ${maxToolIterations} iterations`,
+      { maxToolIterations, iterations, provider: "bedrock" },
+      "AWSBedrockService.runToolLoop",
+    );
+    return {
+      content: `I've reached the maximum number of tool iterations (${maxToolIterations}). Here's what I have so far based on the tools I've used.`,
+      finishReason: TOOL_LOOP_TRUNCATED_FINISH_REASON,
+      toolCalls: allToolCalls,
+      toolResults: allToolResults,
+      reasoning: reasoning || undefined,
+      iterations,
+      maxToolIterations,
+      usage,
     };
   }
 
   /**
-   * Handle streaming request for Bedrock
+   * SSE turn: streams text, reasoning and tool calls to the session. Tools are
+   * NOT executed here; the client runs them and continues with role "tool".
+   * An assistant turn that calls tools is persisted before the completion
+   * event, so tool results the client saves cannot land before it.
    */
   private async handleStreamingRequest(args: {
     sessionId: string;
-    message: string | any[];
+    message: any;
     persona: IAIPersona;
     history: ReactorConversationHistory;
     messageId?: string;
-  }): Promise<any> {
-    const { sessionId, message, persona, history, messageId } = args;
+    providerConfig?: ReactorProviderConfig;
+  }): Promise<{ content: string; finishReason: string; toolCalls: ToolCall[]; reasoning?: string; assistantPersisted?: boolean; usage: TurnUsage & { totalTokens: number } }> {
+    const { sessionId, message, persona, history, messageId, providerConfig } = args;
+    const structuredToolName = toBedrockConverseParams(providerConfig).structuredToolName;
 
-    // Convert history to Bedrock format
-    const messages = this.convertHistoryToBedrockFormat(history);
-
-    // Add the current user message
-    const currentBlocks = this.toBedrockContentBlocks(message);
-    messages.push({
-      role: "user",
-      content: currentBlocks.length > 0 ? currentBlocks : [{ type: "text", text: "" }],
-    });
-
-    const input: InvokeModelWithResponseStreamCommandInput = {
-      modelId: this.modelId,
-      body: JSON.stringify({
-        anthropic_version: "bedrock-2023-05-31",
-        max_tokens: persona.modelConfig?.maxTokens || 4096,
-        messages,
-        temperature: persona.modelConfig?.temperature || 0.7,
-        top_p: persona.modelConfig?.topP || 1.0,
-        system: this.createSystemPrompt(persona).content,
-      }),
-      contentType: "application/json",
-    };
-
-    const command = new InvokeModelWithResponseStreamCommand(input);
-    const response = await this.bedrockClient.send(command);
-
-    if (!response.body) {
-      throw new AIProviderError("No response body from Bedrock");
+    // getAIResponse already appended this turn to the history; add it only if
+    // the converted history does not end with a user turn.
+    const messages = this.convertHistoryToConverseFormat(history);
+    if (messages[messages.length - 1]?.role !== "user") {
+      const blocks = this.toConverseContentBlocks(message);
+      messages.push({ role: "user", content: blocks.length > 0 ? blocks : [{ text: "(empty message)" } as ContentBlock] });
     }
 
-    let accumulatedText = "";
-    let totalTokens = 0;
-    let promptTokens = 0;
-    let completionTokens = 0;
-    let finishReason = "stop";
+    const input: ConverseStreamCommandInput = this.buildConverseInput(messages, persona, providerConfig);
+    const response = await this.bedrockClient.send(new ConverseStreamCommand(input));
+    if (!response.stream) throw new AIProviderError("Amazon Bedrock returned no stream");
 
-    for await (const chunk of response.body) {
-      if (chunk.chunk?.bytes) {
-        const chunkData = JSON.parse(new TextDecoder().decode(chunk.chunk.bytes));
-        
-        if (chunkData.type === "content_block_delta") {
-          const delta = chunkData.delta?.text || "";
-          accumulatedText += delta;
-          
-          const event = this.createTokenEvent(
-            accumulatedText,
-            delta,
-            accumulatedText.length,
-            false,
-            sessionId
-          );
-          event.messageId = messageId;
-          
-          await this.streamingTransportManager.sendEventToSession(sessionId, event as TokenStreamingEvent);
-        } else if (chunkData.type === "message_stop") {
-          finishReason = "stop";
+    let text = "";
+    let reasoning = "";
+    let finishReason = "end_turn";
+    let usage: TurnUsage = { promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0 };
+    const toolCalls: ToolCall[] = [];
+    const thinkingBlocks: any[] = [];
+    const blocks = new Map<number, { kind: "text" | "tool" | "reasoning"; id?: string; name?: string; json: string; reasoning: string; signature?: string; redacted?: string }>();
+    const blockAt = (index: number) => {
+      let block = blocks.get(index);
+      if (!block) {
+        block = { kind: "text", json: "", reasoning: "" };
+        blocks.set(index, block);
+      }
+      return block;
+    };
+
+    // Answer text goes through the splitter: Nova's inline <thinking> text is
+    // streamed as reasoning, and leading blank lines are dropped.
+    const splitter = new BedrockTextSplitter(writesInlineThinkingTags(this.modelId));
+    const emitText = async (part: { text: string; reasoning: string }) => {
+      if (part.reasoning) {
+        reasoning += part.reasoning;
+        await this.sendEvent(
+          sessionId,
+          StreamingEventFactory.createReasoningEvent(part.reasoning, reasoning.length, { sessionId, conversationId: sessionId }) as ReasoningStreamingEvent,
+          messageId,
+        );
+      }
+      if (part.text) {
+        text += part.text;
+        await this.sendEvent(
+          sessionId,
+          StreamingEventFactory.createTokenEvent(part.text, text.length, { sessionId, conversationId: sessionId }) as TokenStreamingEvent,
+          messageId,
+        );
+      }
+    };
+
+    for await (const event of response.stream) {
+      if (event.contentBlockStart) {
+        const index = event.contentBlockStart.contentBlockIndex ?? 0;
+        const toolUse = event.contentBlockStart.start?.toolUse;
+        if (toolUse) {
+          blocks.set(index, { kind: "tool", id: toolUse.toolUseId, name: toolUse.name, json: "", reasoning: "" });
+          if (toolUse.name !== structuredToolName) {
+            await this.sendEvent(sessionId, this.toolCallEvent(toolUse.toolUseId as string, toolUse.name as string, "", false, undefined, sessionId), messageId);
+          }
         }
+      } else if (event.contentBlockDelta) {
+        const index = event.contentBlockDelta.contentBlockIndex ?? 0;
+        const delta = event.contentBlockDelta.delta;
+        const block = blockAt(index);
+        if (delta?.text) {
+          await emitText(splitter.push(delta.text));
+        } else if (delta?.toolUse) {
+          block.json += delta.toolUse.input || "";
+        } else if (delta?.reasoningContent) {
+          block.kind = "reasoning";
+          const r = delta.reasoningContent;
+          if (r.text) {
+            block.reasoning += r.text;
+            reasoning += r.text;
+            await this.sendEvent(
+              sessionId,
+              StreamingEventFactory.createReasoningEvent(r.text, reasoning.length, { sessionId, conversationId: sessionId }) as ReasoningStreamingEvent,
+              messageId,
+            );
+          }
+          if (r.signature) block.signature = (block.signature || "") + r.signature;
+          if (r.redactedContent) block.redacted = Buffer.from(r.redactedContent).toString("base64");
+        }
+      } else if (event.contentBlockStop) {
+        const index = event.contentBlockStop.contentBlockIndex ?? 0;
+        const block = blocks.get(index);
+        if (block?.kind === "reasoning") {
+          if (block.signature) thinkingBlocks.push({ type: "thinking", thinking: block.reasoning, signature: block.signature });
+          else if (block.redacted) thinkingBlocks.push({ type: "redacted_thinking", data: block.redacted });
+        } else if (block?.kind === "tool" && block.id && block.name) {
+          const argsJson = block.json.trim() ? block.json : "{}";
+          if (structuredToolName && block.name === structuredToolName) {
+            // The forced schema tool's input is the structured answer, not a call.
+            text += argsJson;
+          } else {
+            toolCalls.push({ id: block.id, type: "function", function: { name: block.name, arguments: argsJson } });
+            await this.sendEvent(sessionId, this.toolCallEvent(block.id, block.name, argsJson, true, undefined, sessionId), messageId);
+          }
+        }
+        blocks.delete(index);
+      } else if (event.messageStop) {
+        finishReason = event.messageStop.stopReason || finishReason;
+      } else if (event.metadata?.usage) {
+        usage = this.readUsage(event.metadata.usage);
+      } else {
+        const failure =
+          event.internalServerException ||
+          event.modelStreamErrorException ||
+          event.validationException ||
+          event.throttlingException ||
+          event.serviceUnavailableException;
+        if (failure) throw failure;
       }
     }
 
-    // Send completion event
-    const completionEvent = this.createCompletionEvent(
-      accumulatedText,
-      {
-        totalTokens,
-        promptTokens,
-        completionTokens,
-        finishReason,
-        model: this.modelId,
-      },
-      sessionId
-    );
-    completionEvent.messageId = messageId;
-    await this.streamingTransportManager.sendEventToSession(sessionId, completionEvent);
+    await emitText(splitter.flush());
+
+    let assistantPersisted = false;
+    if (toolCalls.length > 0 && this.chatState?.id) {
+      await ReactorConversationModel.findOneAndUpdate(
+        { _id: this.chatState.id },
+        {
+          $push: {
+            history: {
+              id: new ObjectId(),
+              role: "assistant",
+              content: text,
+              responseLanguage: this.responseLanguageState?.responseLanguage,
+              response: { responseLanguage: this.responseLanguageState?.responseLanguage },
+              thinking: reasoning || undefined,
+              thinking_blocks: thinkingBlocks.length > 0 ? thinkingBlocks : undefined,
+              timestamp: new Date(),
+              tool_calls: toolCalls,
+              tool_results: [],
+            },
+          },
+          $set: { updated: new Date() },
+        },
+        { new: true },
+      ).exec();
+      assistantPersisted = true;
+    }
+
+    const completion = StreamingEventFactory.createCompletionEvent(text, finishReason, reasoning || undefined, {
+      sessionId,
+      conversationId: sessionId,
+    }) as CompletionStreamingEvent;
+    (completion.data as any).responseLanguage = this.responseLanguageState?.responseLanguage;
+    await this.sendEvent(sessionId, completion, messageId);
 
     return {
-      content: accumulatedText,
+      content: text,
       finishReason,
+      toolCalls,
+      reasoning: reasoning || undefined,
+      assistantPersisted,
+      usage: { ...usage, totalTokens: usage.promptTokens + usage.completionTokens },
     };
+  }
+
+  private toCompletionUsage(usage: TurnUsage): AIChatCompletionUsage {
+    return {
+      promptTokens: usage.promptTokens,
+      completionTokens: usage.completionTokens,
+      totalTokens: usage.promptTokens + usage.completionTokens,
+      cacheHitTokens: usage.cacheHitTokens,
+      cacheMissTokens: usage.cacheMissTokens,
+    };
+  }
+
+  private buildCompletion(content: string, finishReason: string, toolCalls: any[], usage?: AIChatCompletionUsage, reasoning?: string): AIChatCompletion {
+    const completion: AIChatCompletion = {
+      id: new ObjectId(),
+      object: "chat.completion",
+      choices: [{ index: 0, message: { content, role: "assistant", tool_calls: toolCalls }, finish_reason: finishReason }],
+      created: new Date(),
+    };
+    if (usage) completion.usage = usage;
+    if (reasoning) (completion.choices[0].message as any).thinking = reasoning;
+    return completion;
+  }
+
+  /** Marks a completion whose tool loop ran out of budget (see AnthropicService). */
+  private buildToolLoopCompletion(result: Awaited<ReturnType<AWSBedrockService["runToolLoop"]>>): AIChatCompletion {
+    const completion = this.buildCompletion(
+      result.content,
+      result.finishReason,
+      result.toolCalls,
+      this.toCompletionUsage(result.usage),
+      result.reasoning,
+    );
+    if (result.finishReason !== TOOL_LOOP_TRUNCATED_FINISH_REASON) return completion;
+    const fields = toolLoopTruncationFields({
+      iterationsCompleted: result.iterations,
+      maxToolIterations: result.maxToolIterations,
+    });
+    Object.assign(completion, fields);
+    const message = completion.choices?.[0]?.message;
+    if (message) Object.assign(message, fields);
+    return completion;
   }
 
   private async getAIResponse(
-    message: string | any[],
+    message: any,
     role: "user" | "assistant" | "tool" | "system" = "user",
-    messageId?: string
+    messageId?: string,
+    providerConfig?: ReactorProviderConfig,
   ): Promise<AIChatCompletion> {
-    try {
-      const persona: IAIPersona = await this.personaProvider.getPersona(
-        this.chatState.personaId
-      );
+    const persona: IAIPersona = this.chatState.persona;
+    if (!persona) {
+      throw new AIProviderError(`No persona available in chat state for personaId ${this.chatState.personaId}`);
+    }
 
-      // Handle tool results differently
-      if (role === "tool") {
-        // For tool results, we need to create a new conversation context
-        const messages = this.convertHistoryToBedrockFormat(this.chatState.history);
-        
-        const input: InvokeModelCommandInput = {
-          modelId: this.modelId,
-          body: JSON.stringify({
-            anthropic_version: "bedrock-2023-05-31",
-            max_tokens: persona.modelConfig?.maxTokens || 4096,
-            messages,
-            temperature: persona.modelConfig?.temperature || 0.7,
-            top_p: persona.modelConfig?.topP || 1.0,
-            system: this.createSystemPrompt(persona).content,
-          }),
-          contentType: "application/json",
-        };
+    if (role === "tool") {
+      const messages = this.convertHistoryToConverseFormat(this.chatState.history);
+      const result = await this.runToolLoop(messages, persona, this.chatState.id, messageId, providerConfig);
+      return this.buildToolLoopCompletion(result);
+    }
 
-        const command = new InvokeModelCommand(input);
-        const result = await this.bedrockClient.send(command);
-
-        if (!result.body) {
-          throw new AIProviderError("No response body from Bedrock");
-        }
-
-        const responseBody = JSON.parse(new TextDecoder().decode(result.body));
-        const responseText = responseBody.content?.[0]?.text || "";
-        const bedrockUsage = responseBody.usage
-          ? {
-              promptTokens: responseBody.usage.input_tokens || 0,
-              completionTokens: responseBody.usage.output_tokens || 0,
-              totalTokens:
-                (responseBody.usage.input_tokens || 0) +
-                (responseBody.usage.output_tokens || 0),
-            }
-          : undefined;
-
-        const completion: AIChatCompletion = {
-          id: new ObjectId(),
-          object: "chat.completion",
-          choices: [
-            {
-              index: 0,
-              message: {
-                content: responseText,
-                role: "assistant",
-                tool_calls: [],
-              },
-              finish_reason: "stop",
-            },
-          ],
-          usage: bedrockUsage,
-          created: new Date(),
-        };
-
-        return completion;
-      }
-
-      // Handle user messages
-      if (role === "user") {
-        let result: any;
-        
-        if (this.streamingMode === StreamingMode.SSE) {
-          result = await this.handleStreamingRequest({
-            sessionId: this.chatState.id,
-            message,
-            persona: this.chatState.persona,
-            history: this.chatState.history,
-            messageId,
-          });
-        } else {
-          const messages = this.convertHistoryToBedrockFormat(this.chatState.history);
-          const currentBlocks = this.toBedrockContentBlocks(message);
-          messages.push({
-            role: "user",
-            content: currentBlocks.length > 0 ? currentBlocks : [{ type: "text", text: "" }],
-          });
-
-          const input: InvokeModelCommandInput = {
-            modelId: this.modelId,
-            body: JSON.stringify({
-              anthropic_version: "bedrock-2023-05-31",
-              max_tokens: persona.modelConfig?.maxTokens || 4096,
-              messages,
-              temperature: persona.modelConfig?.temperature || 0.7,
-              top_p: persona.modelConfig?.topP || 1.0,
-              system: this.createSystemPrompt(persona).content,
-            }),
-            contentType: "application/json",
-          };
-
-          const command = new InvokeModelCommand(input);
-          const response = await this.bedrockClient.send(command);
-
-          if (!response.body) {
-            throw new AIProviderError("No response body from Bedrock");
-          }
-
-          const responseBody = JSON.parse(new TextDecoder().decode(response.body));
-          const bedrockUsage = responseBody.usage
-            ? {
-                promptTokens: responseBody.usage.input_tokens || 0,
-                completionTokens: responseBody.usage.output_tokens || 0,
-                totalTokens:
-                  (responseBody.usage.input_tokens || 0) +
-                  (responseBody.usage.output_tokens || 0),
-              }
-            : undefined;
-          result = {
-            content: responseBody.content?.[0]?.text || "",
-            finishReason: "stop",
-            usage: bedrockUsage,
-          };
-        }
-
-        // Add user message to history
-        const userConversationHistoryItem: ReactorConversationHistoryItem = {
+    if (role === "user") {
+      // A retry of this turn (see chat) must not add the message a second time.
+      const last: any = this.chatState.history[this.chatState.history.length - 1];
+      if (!(last?.role === "user" && last.content === message)) {
+        this.chatState.history.push({
           id: new ObjectId(),
           role: "user",
-          content: message as any,
+          content: message,
           timestamp: new Date(),
           tool_results: [],
-        };
-        this.chatState.history.push(userConversationHistoryItem);
+        } as ReactorConversationHistoryItem);
+      }
 
-        // Format response similar to OpenAI for compatibility
-        const completion: AIChatCompletion = {
-          id: new ObjectId(),
-          object: "chat.completion",
-          choices: [
-            {
-              index: 0,
-              message: {
-                content: result.content,
-                role: "assistant",
-                tool_calls: [],
-              },
-              finish_reason: result.finishReason || "stop",
-            },
-          ],
-          usage: result.usage,
-          created: new Date(),
-        };
-
+      if (this.streamingMode === StreamingMode.SSE) {
+        const streamed = await this.handleStreamingRequest({
+          sessionId: this.chatState.id,
+          message,
+          persona,
+          history: this.chatState.history,
+          messageId,
+          providerConfig,
+        });
+        const completion = this.buildCompletion(
+          streamed.content,
+          streamed.finishReason,
+          streamed.toolCalls,
+          this.toCompletionUsage(streamed.usage),
+          streamed.reasoning,
+        );
+        if (streamed.assistantPersisted) (completion as any).__persisted = true;
         return completion;
       }
 
-      // Handle other roles - just add to history without getting response
-      const historyItem = {
-        id: new ObjectId(),
-        role,
-        content: message,
-        timestamp: new Date(),
-        tool_results: [],
-      } as ReactorConversationHistoryItem;
-
-      this.chatState.history.push(historyItem);
-
-      return {
-        id: new ObjectId(),
-        object: "chat.completion",
-        choices: [
-          {
-            index: 0,
-            message: {
-              content: "",
-              role: "assistant",
-              tool_calls: [],
-            },
-            finish_reason: "stop",
-          },
-        ],
-        created: new Date(),
-      };
-    } catch (error) {
-      this.context.error(
-        `Error in getAIResponse: ${error.message ?? error.toString()}`,
-        { error },
-        "AWSBedrockService.getAIResponse"
-      );
-      throw error;
+      const messages = this.convertHistoryToConverseFormat(this.chatState.history);
+      const result = await this.runToolLoop(messages, persona, this.chatState.id, messageId, providerConfig);
+      return this.buildToolLoopCompletion(result);
     }
+
+    this.chatState.history.push({
+      id: new ObjectId(),
+      role,
+      content: message,
+      timestamp: new Date(),
+      tool_results: [],
+    } as ReactorConversationHistoryItem);
+    return this.buildCompletion("", "stop", []);
   }
 
-  async chat(
-    params: AIChatParams & { persistState?: boolean }
-  ): Promise<AIChatCompletion> {
+  async chat(params: AIChatParams & { persistState?: boolean }): Promise<AIChatCompletion> {
     const {
       personaId,
       chatSessionId,
       message,
       role = "user",
-      tool_name,
-      tool_args,
-      tool_call_id,
       persistState = true,
       streamingMode = StreamingMode.NONE,
-    } = params;
+      providerConfig,
+    } = params as AIChatParams & { persistState?: boolean; providerConfig?: ReactorProviderConfig };
 
-    const maxRetries = 2;
     let lastError: any;
+    let maxRetries = 2;
     this.streamingMode = streamingMode;
 
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       try {
-        // Initialize if needed
-        if (
-          !this.bedrockClient ||
-          (chatSessionId && this.chatState?.id !== chatSessionId)
-        ) {
-          const persona = this.personaProvider.getPersona(personaId);
-          if (!persona) {
-            throw new AIProviderError(`Persona ${personaId} not found`);
-          }
+        if (!this.bedrockClient || (chatSessionId && this.chatState?.id !== chatSessionId)) {
+          const persona = await this.personaProvider.getPersona(personaId);
+          if (!persona) throw new AIProviderError(`Persona ${personaId} not found`);
           await this.initialize(chatSessionId, persona);
         }
 
         const messageId = new ObjectId();
-        const response = await this.getAIResponse(message, role, messageId.toString());
+        const response = await this.getAIResponse(message, role, messageId.toString(), providerConfig);
 
-        // Add AI response to history
-        if (response.choices && response.choices.length > 0) {
+        if (response.choices?.length && !(response as any).__persisted) {
           this.chatState.history.push({
             id: messageId,
             timestamp: new Date(),
@@ -651,81 +1196,92 @@ class AWSBedrockService extends AIProviderBase {
           } as ReactorConversationHistoryItem);
         }
 
-        if (persistState) {
+        if (persistState && !(response as any).__persisted) {
           await this.persistChatState();
         }
-
         return response;
       } catch (error: any) {
         lastError = error;
-
+        if (attempt === 1) maxRetries = this.getMaxRetries(error);
         if (attempt < maxRetries && this.isRetryableError(error)) {
+          const backoffDelay = this.getBackoffDelay(attempt);
+          const reason = this.getRetryReason(error);
           this.context.warn(
-            `Retry attempt ${attempt} for AWS Bedrock chat (${error.message})`,
-            { error, attempt, maxRetries },
-            "AWSBedrockService.chat"
+            `${reason} — retry ${attempt}/${maxRetries} in ${backoffDelay}ms (${error?.message})`,
+            { error, attempt, maxRetries, backoffDelay },
+            "AWSBedrockService.chat",
           );
-
-          const backoffDelay = Math.pow(2, attempt) * 1000;
+          if (this.streamingMode === StreamingMode.SSE && chatSessionId) {
+            const retryEvent = this.createStreamingEvent(
+              StreamingEventType.RETRY,
+              { attempt, maxAttempts: maxRetries, retryAfterMs: backoffDelay, reason },
+              chatSessionId,
+            ) as RetryStreamingEvent;
+            await this.sendEvent(chatSessionId, retryEvent).catch((err) =>
+              this.context.warn(`Failed to send retry SSE event: ${err?.message}`, { err }, "AWSBedrockService.chat"),
+            );
+          }
           await new Promise((resolve) => setTimeout(resolve, backoffDelay));
           continue;
         }
-
         break;
       }
     }
 
-    // Return graceful error response
-    return {
-      id: new ObjectId(),
-      object: "chat.completion",
-      choices: [
-        {
-          index: 0,
-          message: {
-            content: "I'm experiencing some technical difficulties right now. Please try again in a moment.",
-            role: "assistant",
-            tool_calls: [],
-          },
-          finish_reason: "stop",
-        },
-      ],
-      created: new Date(),
-    };
+    // Surfaced to the conversation service, which reports it to the client.
+    const errorMessage =
+      lastError instanceof AIProviderError
+        ? lastError.message
+        : describeBedrockError(lastError, this.connectionSettings, this.modelId);
+    this.context.error(`Error in chat: ${errorMessage}`, { error: lastError }, "AWSBedrockService.chat");
+    throw new AIProviderError(errorMessage);
   }
 
-  /**
-   * Determine if an error is retryable
-   */
+  // ---------------------------------------------------------------------------
+  // Retries
+  // ---------------------------------------------------------------------------
+
+  private static RETRYABLE_ERROR_NAMES = new Set([
+    "ThrottlingException",
+    "ServiceUnavailableException",
+    "InternalServerException",
+    "ModelTimeoutException",
+    "ModelNotReadyException",
+    "ModelStreamErrorException",
+  ]);
+
   private isRetryableError(error: any): boolean {
-    if (!error) return false;
-
-    const errorMessage = error.message?.toLowerCase() || "";
-    const errorCode = String(error.code || "").toLowerCase();
-
-    const retryablePatterns = [
-      "rate limit",
-      "timeout",
-      "network",
-      "connection",
-      "temporary",
-      "service unavailable",
-      "internal server error",
-      "bad gateway",
-      "gateway timeout",
-      "throttling",
-      "throttled",
-    ];
-
-    return retryablePatterns.some(
-      (pattern) => errorMessage.includes(pattern) || errorCode.includes(pattern)
+    if (!error || isAwsCredentialError(error)) return false;
+    if (AWSBedrockService.RETRYABLE_ERROR_NAMES.has(error.name)) return true;
+    const status = error.$metadata?.httpStatusCode ?? error.status;
+    if ([429, 500, 502, 503, 504].includes(status)) return true;
+    const text = `${error.message ?? ""} ${error.code ?? ""}`.toLowerCase();
+    return ["throttl", "rate limit", "timeout", "timed out", "econnreset", "socket hang up", "service unavailable"].some((p) =>
+      text.includes(p),
     );
   }
 
-  // chatAudio and speech2Text are inherited from AIProviderBase
-  // which delegates to the SpeechService
+  private getMaxRetries(error: any): number {
+    return error?.name === "ThrottlingException" || error?.$metadata?.httpStatusCode === 429 ? 5 : 2;
+  }
 
-  // Dependency injection setters
+  private getBackoffDelay(attempt: number): number {
+    const base = Math.min(Math.pow(2, attempt) * 1000, 60_000);
+    const jitter = base * 0.25 * (Math.random() * 2 - 1);
+    return Math.max(1000, Math.round(base + jitter));
+  }
+
+  private getRetryReason(error: any): string {
+    if (error?.name === "ThrottlingException" || error?.$metadata?.httpStatusCode === 429) return "Rate limited by provider";
+    if (error?.name === "ServiceUnavailableException" || error?.name === "ModelNotReadyException") return "Provider overloaded";
+    if (error?.name === "ModelTimeoutException" || /timeout|timed out/i.test(error?.message ?? "")) return "Request timed out";
+    if ((error?.$metadata?.httpStatusCode ?? 0) >= 500) return "Provider server error";
+    return "Transient error";
+  }
+
+  // chatAudio and speech2Text are inherited from AIProviderBase, which
+  // delegates to the SpeechService.
+
   setFileService(fileService: Reactory.Service.IReactoryFileService) {
     this.fileService = fileService;
   }
@@ -754,12 +1310,16 @@ class AWSBedrockService extends AIProviderBase {
     this.streamingTransportManager = streamingTransportManager;
   }
 
+  setProviderService(providerService: IReactorProviderService) {
+    this.providerService = providerService;
+  }
+
   toString(includeVersion?: boolean): string {
     return `AWSBedrockService${includeVersion ? "@1.0.0" : ""}`;
   }
 
-  description = "Service for managing AWS Bedrock API requests";
-  tags = ["ai", "aws", "bedrock", "anthropic", "claude"];
+  description = "Amazon Bedrock models through the Converse API";
+  tags = ["ai", "aws", "bedrock"];
   nameSpace = "reactor";
   name = "AWSBedrockService";
   version = "1.0.0";

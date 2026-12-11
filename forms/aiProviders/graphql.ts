@@ -30,6 +30,12 @@ const providersQuery: Reactory.Forms.IReactoryFormQuery = {
           scopes
           audience
         }
+        aws {
+          region
+          profile
+          roleArn
+          roleSessionName
+        }
         rateLimits {
           requestsPerMinute
           tokensPerMinute

@@ -3,6 +3,8 @@ import Reactory from "@reactorynet/reactory-core";
 import { service } from "@reactory/server-core/application/decorators/service";
 import AnthropicService from "./providers/AnthropicService";
 import OllamaAIService from "./providers/OllamaAIService";
+// Type only: the service (and the AWS SDK it loads) comes in through dependency injection.
+import type AWSBedrockService from "./providers/AWSBedrockService";
 import {
   IOpenAIService,
   IReactorProviderService,
@@ -533,6 +535,7 @@ export interface IPendingClientToolCall {
     { id: "reactor.GoogleAIService@1.0.0", alias: "googleAIService" },
     { id: "reactor.AnthropicService@1.0.0", alias: "anthropicService" },
     { id: "reactor.OllamaAIService@1.0.0", alias: "ollamaService" },
+    { id: "reactor.AWSBedrockService@1.0.0", alias: "bedrockService" },
     { id: "reactor.ReactorProviderService@1.0.0", alias: "providerService" },
     {
       id: "reactor.ReactorMessageProcessingService@1.0.0",
@@ -576,6 +579,10 @@ export default class ReactorConversationService
   /** Ollama service for local Ollama model interactions */
   // @ts-ignore - injected via service dependencies
   private ollamaService: OllamaAIService;
+
+  /** Amazon Bedrock service (Converse API) for providerType "bedrock" providers */
+  // @ts-ignore - injected via service dependencies
+  private bedrockService: AWSBedrockService;
 
   /** Provider service for managing multiple AI providers and adapters */
   // @ts-ignore - injected via service dependencies
@@ -5717,7 +5724,8 @@ export default class ReactorConversationService
     const routedPersona = await this.resolveRoutedPersona(provider, persona);
 
     // Route by provider type where the type has a dedicated service, so a
-    // gateway registered as providerType "anthropic" reaches AnthropicService.
+    // gateway registered as providerType "anthropic" reaches AnthropicService
+    // and every providerType "bedrock" provider reaches AWSBedrockService.
     const serviceType =
       (await this.providerService.resolveServiceType?.(provider)) ?? provider?.toLowerCase();
 
@@ -5738,6 +5746,17 @@ export default class ReactorConversationService
           await this.googleAIService.initialize(chatSessionId, routedPersona, chatArgs.responseLanguageState);
           this.googleAIService.excludeInFlightTurn(chatArgs.currentTurnMessageId);
           return await this.googleAIService.chat({
+            ...chatArgs,
+            persistState: false, // Don't persist here since we handle it in ReactorConversationService
+          });
+        case "bedrock":
+          // Amazon Bedrock (any providerType "bedrock" provider, e.g. one per region)
+          if (!this.bedrockService) {
+            throw new Error("The Amazon Bedrock service is not available on this server.");
+          }
+          await this.bedrockService.initialize(chatSessionId, routedPersona, chatArgs.responseLanguageState);
+          this.bedrockService.excludeInFlightTurn(chatArgs.currentTurnMessageId);
+          return await this.bedrockService.chat({
             ...chatArgs,
             persistState: false, // Don't persist here since we handle it in ReactorConversationService
           });

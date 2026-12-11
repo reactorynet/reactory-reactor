@@ -1283,62 +1283,129 @@ providers:
           - text
           - image
 
-  - id: amazon
+  # Amazon Bedrock through the Converse API (AWSBedrockService). Requests are
+  # signed with the server's AWS credentials: the default chain (environment,
+  # shared config or SSO profile, web identity, container or instance role),
+  # optionally a named profile and a role to assume. Nothing is stored.
+  # Model ids are Bedrock model or inference-profile ids; which ones work
+  # depends on the account's model access in the region. Add a provider per
+  # region (any id, providerType: bedrock) in $HOME/.reactor/providers.yaml.
+  - id: amazon-bedrock
     name: Amazon Bedrock
-    endpointUrl: "${AMAZON_Q_API_URL:-https://q.amazonaws.com}"
-    apiVersion: v1
-    defaultModel: amazon-titan
+    providerType: bedrock
+    authMethod: AWS_SIGV4
+    aws:
+      region: "${AWS_BEDROCK_REGION:-us-east-1}"
+      profile: "${AWS_BEDROCK_PROFILE:-}"
+      roleArn: "${AWS_BEDROCK_ROLE_ARN:-}"
+    defaultModel: us.anthropic.claude-sonnet-5-5
     capabilities:
       - text-generation
       - code-generation
       - reasoning
+      - image-understanding
       - aws-service-integration
-    credentialRequirements:
-      - awsAccessKeyId
-      - awsSecretAccessKey
-      - awsRegion
-    credentialEnvVars:
-      awsAccessKeyId: AWS_ACCESS_KEY_ID
-      awsSecretAccessKey: AWS_SECRET_ACCESS_KEY
-      awsRegion: AWS_REGION
     models:
-      - id: amazon-titan
-        name: Amazon Titan
-        version: "1.0"
+      - id: us.anthropic.claude-sonnet-5-5
+        name: Claude Sonnet 5.5 (Bedrock, US)
         capabilities:
           - text-generation
           - code-generation
           - reasoning
-        contextLength: 8192
-        rpm: null
-        itpm: null
-        otpm: null
-        inputCostPerTokenUsdCents: 0.00003
-        outputCostPerTokenUsdCents: 0.00004
-        supportsStreaming: true
-        supportedTools:
-          - aws-service-integration
-        supportedMediaTypes:
-          - text
-      - id: claude-3-haiku-aws
-        name: Claude 3 Haiku (via AWS)
-        version: "1.0"
-        capabilities:
-          - text-generation
-          - code-generation
-          - reasoning
+          - image-understanding
+          - structured-output
         contextLength: 200000
-        rpm: null
-        itpm: null
-        otpm: null
-        inputCostPerTokenUsdCents: null
-        outputCostPerTokenUsdCents: null
+        maxOutputTokens: 64000
+        sampling:
+          temperature: false
+          topP: false
+          topK: false
+        thinking:
+          mode: none
         supportsStreaming: true
         supportedTools:
           - function-calling
         supportedMediaTypes:
           - text
           - image
+          - pdf
+      - id: us.anthropic.claude-opus-5-5
+        name: Claude Opus 5.5 (Bedrock, US)
+        capabilities:
+          - text-generation
+          - code-generation
+          - reasoning
+          - image-understanding
+          - structured-output
+        contextLength: 200000
+        maxOutputTokens: 64000
+        sampling:
+          temperature: false
+          topP: false
+          topK: false
+        thinking:
+          mode: none
+        supportsStreaming: true
+        supportedTools:
+          - function-calling
+        supportedMediaTypes:
+          - text
+          - image
+          - pdf
+      - id: us.amazon.nova-pro-v1:0
+        name: Amazon Nova Pro (Bedrock, US)
+        capabilities:
+          - text-generation
+          - code-generation
+          - reasoning
+          - image-understanding
+        contextLength: 300000
+        maxOutputTokens: 10000
+        supportsStreaming: true
+        supportedTools:
+          - function-calling
+        supportedMediaTypes:
+          - text
+          - image
+          - pdf
+      - id: us.amazon.nova-lite-v1:0
+        name: Amazon Nova Lite (Bedrock, US)
+        capabilities:
+          - text-generation
+          - code-generation
+          - image-understanding
+        contextLength: 300000
+        maxOutputTokens: 10000
+        supportsStreaming: true
+        supportedTools:
+          - function-calling
+        supportedMediaTypes:
+          - text
+          - image
+      - id: us.amazon.nova-micro-v1:0
+        name: Amazon Nova Micro (Bedrock, US)
+        capabilities:
+          - text-generation
+          - code-generation
+        contextLength: 128000
+        maxOutputTokens: 10000
+        supportsStreaming: true
+        supportedTools:
+          - function-calling
+        supportedMediaTypes:
+          - text
+      - id: openai.gpt-oss-120b-1:0
+        name: gpt-oss-120b (Bedrock)
+        capabilities:
+          - text-generation
+          - code-generation
+          - reasoning
+        contextLength: 128000
+        supportsStreaming: true
+        supportedTools:
+          - function-calling
+        supportedMediaTypes:
+          - text
 
   - id: cohere
     name: Cohere

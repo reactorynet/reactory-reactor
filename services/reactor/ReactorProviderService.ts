@@ -12,6 +12,7 @@ import {
   deriveCredentialFields,
   isSecretCredentialField,
   normalizeAuthMethod,
+  normalizeAwsConfig,
   normalizeOAuthConfig,
   resolveProviderAuthSettings,
   type ProviderAuthMethod,
@@ -99,7 +100,8 @@ export interface ResolvedCredentials {
    * instead of the `apiKey` snapshot. No credential source sets it yet.
    */
   apiKeyProvider?: ApiKeyProvider;
-  source: "session" | "user" | "app" | "persona" | "environment" | "oauth" | "none";
+  /** `aws`: an AWS_SIGV4 provider; the server's AWS credential chain signs requests, so nothing is returned. */
+  source: "session" | "user" | "app" | "persona" | "environment" | "oauth" | "aws" | "none";
   [key: string]: any;
 }
 
@@ -181,6 +183,7 @@ function entityToProviderConfig(entity: ReactoryAiProvider): ProviderConfig {
     rateLimits: entity.rateLimits,
     authMethod: normalizeAuthMethod(entity.authMethod),
     ...(entity.oauthConfig ? { oauth: normalizeOAuthConfig(entity.oauthConfig) } : {}),
+    ...(entity.awsConfig ? { aws: normalizeAwsConfig(entity.awsConfig) } : {}),
     status: {
       available: entity.status?.available ?? false,
       lastChecked: entity.status?.lastChecked ? new Date(entity.status.lastChecked) : new Date(),
@@ -436,43 +439,6 @@ class ReactorProviderService implements IReactorProviderService {
       }),
     };
 
-    // Amazon Bedrock adapter — uses results[] format
-    const amazonAdapter = {
-      adaptResponse: (response: any): any => {
-        if (response.error) {
-          return {
-            __typename: "ReactorErrorResponse",
-            code: response.error.code || "PROVIDER_ERROR",
-            message: response.error.message || "Unknown Amazon error",
-            timestamp: new Date(),
-            recoverable: false,
-          };
-        }
-
-        if (response.results && response.results.length > 0) {
-          const result = response.results[0];
-          return {
-            __typename: "ReactorChatMessage",
-            id: response.responseId || Math.random().toString(36).substring(2, 15),
-            role: "assistant",
-            content: result.text || result.completion,
-            timestamp: new Date(),
-            tool_calls: result.toolUses || null,
-          };
-        }
-
-        return null;
-      },
-      adaptStreamingResponse: (stream: any): any => ({
-        __typename: "ReactorInitiateSSE",
-        sessionId: stream.id || Math.random().toString(36).substring(2, 15),
-        endpoint: "/api/reactor/stream/amazon",
-        token: stream.token,
-        status: "ready",
-        expiry: new Date(Date.now() + 3600 * 1000),
-      }),
-    };
-
     // Anthropic adapter — handles content blocks
     const anthropicAdapter = {
       adaptResponse: (response: any): any => {
@@ -614,7 +580,8 @@ class ReactorProviderService implements IReactorProviderService {
     this.adapters.set("vllm", openaiCompatibleAdapter("vLLM", "/api/reactor/stream/vllm"));
     this.adapters.set("deepseek", openaiCompatibleAdapter("DeepSeek", "/api/reactor/stream/deepseek"));
     this.adapters.set("google", googleAdapter);
-    this.adapters.set("amazon", amazonAdapter);
+    // AWSBedrockService answers in the same choices[] shape as OpenAIService.
+    this.adapters.set("bedrock", openaiCompatibleAdapter("Amazon Bedrock", "/api/reactor/stream/bedrock"));
     this.adapters.set("anthropic", anthropicAdapter);
     this.adapters.set("cohere", cohereAdapter);
   }
@@ -675,6 +642,7 @@ class ReactorProviderService implements IReactorProviderService {
         entity.status = providerConfig.status;
         entity.authMethod = normalizeAuthMethod(providerConfig.authMethod);
         entity.oauthConfig = providerConfig.oauth ?? null;
+        entity.awsConfig = providerConfig.aws ?? null;
         await repo.save(entity);
       } catch (err) {
         this.context?.warn?.(`[ReactorProviderService] registerProvider DB sync failed: ${(err as Error)?.message}`);
@@ -721,10 +689,11 @@ class ReactorProviderService implements IReactorProviderService {
       throw new Error("Provider id and name are required");
     }
     const id = input.id.trim();
-    const auth = resolveProviderAuthSettings({ authMethod: input.authMethod, oauth: input.oauth });
+    const auth = resolveProviderAuthSettings({ authMethod: input.authMethod, oauth: input.oauth, aws: input.aws });
     const authMethod: ProviderAuthMethod = auth.authMethod ?? "API_KEY";
     // A sign-in provider has no server credentials to probe; each user signs in.
-    const initiallyAvailable = authMethod === "OAUTH_DEVICE";
+    // An AWS provider uses the server's credential chain; the connection test proves it.
+    const initiallyAvailable = authMethod === "OAUTH_DEVICE" || authMethod === "AWS_SIGV4";
     if (ReactorPostgresDataSource.isInitialized) {
       const repo = ReactorPostgresDataSource.getRepository(ReactoryAiProvider);
       const existing = await repo.findOne({ where: { id } });
@@ -747,6 +716,7 @@ class ReactorProviderService implements IReactorProviderService {
       entity.rateLimits = input.rateLimits;
       entity.authMethod = authMethod;
       entity.oauthConfig = auth.oauth ?? null;
+      entity.awsConfig = auth.aws ?? null;
       entity.status = input.status || {
         available: initiallyAvailable,
         lastChecked: new Date(),
@@ -780,6 +750,7 @@ class ReactorProviderService implements IReactorProviderService {
       isEnabled: input.isEnabled !== false,
       authMethod,
       ...(auth.oauth ? { oauth: auth.oauth } : {}),
+      ...(auth.aws ? { aws: auth.aws } : {}),
       models: [],
       status: {
         available: initiallyAvailable,
@@ -804,11 +775,12 @@ class ReactorProviderService implements IReactorProviderService {
         throw new Error(`Provider '${id}' not found`);
       }
       const auth = resolveProviderAuthSettings(
-        { authMethod: input.authMethod, oauth: input.oauth },
-        { authMethod: entity.authMethod, oauth: entity.oauthConfig }
+        { authMethod: input.authMethod, oauth: input.oauth, aws: input.aws },
+        { authMethod: entity.authMethod, oauth: entity.oauthConfig, aws: entity.awsConfig }
       );
       if (auth.authMethod !== undefined) entity.authMethod = auth.authMethod;
       if (auth.oauth !== undefined) entity.oauthConfig = auth.oauth;
+      if (auth.aws !== undefined) entity.awsConfig = auth.aws;
       if (input.name !== undefined) entity.name = input.name;
       if (input.description !== undefined) entity.description = input.description;
       if (input.providerType !== undefined) entity.providerType = input.providerType;
@@ -831,11 +803,12 @@ class ReactorProviderService implements IReactorProviderService {
     const provider = this.providers.get(id);
     if (!provider) throw new Error(`Provider '${id}' not found`);
     const auth = resolveProviderAuthSettings(
-      { authMethod: input.authMethod, oauth: input.oauth },
-      { authMethod: provider.authMethod, oauth: provider.oauth }
+      { authMethod: input.authMethod, oauth: input.oauth, aws: input.aws },
+      { authMethod: provider.authMethod, oauth: provider.oauth, aws: provider.aws }
     );
     if (auth.authMethod !== undefined) provider.authMethod = auth.authMethod;
     if (auth.oauth !== undefined) provider.oauth = auth.oauth ?? undefined;
+    if (auth.aws !== undefined) provider.aws = auth.aws ?? undefined;
     if (input.name !== undefined) provider.name = input.name;
     if (input.description !== undefined) provider.description = input.description;
     if (input.providerType !== undefined) provider.providerType = input.providerType;
@@ -1103,6 +1076,20 @@ class ReactorProviderService implements IReactorProviderService {
       }
 
       const authMethod = normalizeAuthMethod(provider.authMethod);
+      if (authMethod === 'AWS_SIGV4') {
+        // Loaded on demand so the AWS SDK is only required where Bedrock is used.
+        const { resolveBedrockConnectionSettings, testBedrockConnection } = await import('./providers/bedrockClient');
+        const result = await testBedrockConnection(
+          resolveBedrockConnectionSettings(provider),
+          testModelId || provider.defaultModel || undefined,
+        );
+        await this.updateProviderStatus(providerId, {
+          available: result.success,
+          responseTime: result.latencyMs,
+          lastChecked: new Date(),
+        });
+        return result;
+      }
       const creds = await this.resolveProviderCredentials(providerId);
       if (creds.source === 'none' && authMethod === 'OAUTH_DEVICE') {
         return {
@@ -1214,10 +1201,12 @@ class ReactorProviderService implements IReactorProviderService {
   /**
    * Provider types with a dedicated service of their own. A registry provider of
    * one of these types is served by that service whatever its id, so a gateway
-   * such as `claude-gateway` (providerType `anthropic`) reaches AnthropicService.
-   * Every other provider keeps routing by id, as it always has.
+   * such as `claude-gateway` (providerType `anthropic`) reaches AnthropicService,
+   * and any Amazon Bedrock provider (providerType `bedrock`, e.g. one per region)
+   * reaches AWSBedrockService. Every other provider keeps routing by id, as it
+   * always has.
    */
-  private static TYPE_ROUTED_SERVICES = new Set<string>(["anthropic"]);
+  private static TYPE_ROUTED_SERVICES = new Set<string>(["anthropic", "bedrock"]);
 
   /**
    * The routing key for a provider: its type when that type has its own service,
@@ -1242,8 +1231,9 @@ class ReactorProviderService implements IReactorProviderService {
   }
 
   /**
-   * Which service handles a provider's chats: "anthropic", "google", "ollama", or
-   * anything else for the OpenAI-compatible service. See TYPE_ROUTED_SERVICES.
+   * Which service handles a provider's chats: "anthropic", "bedrock", "google",
+   * "ollama", or anything else for the OpenAI-compatible service. See
+   * TYPE_ROUTED_SERVICES.
    */
   async resolveServiceType(providerId: string): Promise<string> {
     await this.ensureLoaded();
@@ -1572,6 +1562,23 @@ class ReactorProviderService implements IReactorProviderService {
       };
     }
 
+    if (authMethod === "AWS_SIGV4") {
+      // Nothing for a user to enter or store: the server's AWS credentials apply.
+      return {
+        provider: providerId,
+        authMethod,
+        configured: true,
+        isDefault: userAuth?.props?.isDefault === true,
+        isAppDefault: false,
+        source: "aws",
+        storedSecretFields: [],
+        fieldValues: null,
+        signedIn: false,
+        signedInAs: null,
+        sessionExpiresAt: null,
+      };
+    }
+
     let endpoint: string | undefined;
     let organization: string | undefined;
     let maskedKeyHint: string | undefined;
@@ -1700,6 +1707,25 @@ class ReactorProviderService implements IReactorProviderService {
       return this.buildAuthStatus(providerId, provider, this.findUserAuth(providerId), undefined);
     }
 
+    if (authMethod === "AWS_SIGV4") {
+      if (setAsAppDefault) {
+        throw new Error(`${providerName} uses the server's AWS credentials, so there is nothing to set as the app default.`);
+      }
+      if (Object.values(credentials).some((value) => !isBlank(value))) {
+        throw new Error(
+          `${providerName} uses the server's AWS credentials; it does not take keys. Ask an administrator to set its AWS region, profile or role.`
+        );
+      }
+      // Only the account-default flag is stored.
+      if (setAsAccountDefault === true) await this.clearOtherAccountDefaults(user, authKey);
+      await user.setAuthentication({
+        provider: authKey,
+        props: { authMethod: "AWS_SIGV4", isDefault: setAsAccountDefault === true },
+        lastLogin: new Date(),
+      });
+      return this.buildAuthStatus(providerId, provider, this.findUserAuth(providerId), undefined);
+    }
+
     // Keep stored secrets the request leaves blank.
     const existingEntry = this.findUserAuth(providerId);
     const existingRaw = plainProps(existingEntry?.props);
@@ -1725,8 +1751,9 @@ class ReactorProviderService implements IReactorProviderService {
     }
 
     // An entry left by an OAuth sign-in (the provider was switched to API keys)
-    // must not be merged into: it would keep the tokens.
-    if (existing.authMethod === "OAUTH_DEVICE") {
+    // must not be merged into: it would keep the tokens. An AWS_SIGV4 entry holds
+    // only flags and is replaced the same way.
+    if (existing.authMethod === "OAUTH_DEVICE" || existing.authMethod === "AWS_SIGV4") {
       await user.removeAuthentication(authKey);
     }
 
@@ -1919,7 +1946,8 @@ class ReactorProviderService implements IReactorProviderService {
    *
    * OAUTH_DEVICE providers use the current user's sign-in only (source
    * `oauth`): session overrides, app defaults, persona config and the
-   * environment never apply to them.
+   * environment never apply to them. AWS_SIGV4 providers resolve to source
+   * `aws` with no values: the server's AWS credentials are used.
    */
   async resolveProviderCredentials(
     providerId: string,
@@ -1929,6 +1957,11 @@ class ReactorProviderService implements IReactorProviderService {
     const provider = await this.getProvider(providerId);
     if (provider && normalizeAuthMethod(provider.authMethod) === "OAUTH_DEVICE") {
       return this.resolveOAuthCredentials(provider, sessionOverride);
+    }
+    if (provider && normalizeAuthMethod(provider.authMethod) === "AWS_SIGV4") {
+      // The server's AWS credential chain signs the requests (AWSBedrockService);
+      // stored keys, chat-only overrides and persona keys never apply.
+      return { source: "aws" };
     }
 
     // 0. Per-request session override (client-supplied, never persisted)
