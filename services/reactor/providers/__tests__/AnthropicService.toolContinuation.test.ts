@@ -144,13 +144,16 @@ describe("AnthropicService: SSE tool continuation", () => {
     // The tool turn is replayed with the thinking block that produced it.
     expect(request.messages.at(-2).content[0]).toEqual({ type: "thinking", thinking: "Oslo first.", signature: "sig-1" });
 
-    // The new call is handed back as pending, and was persisted (with its
-    // thinking block) before the completion event.
+    // The new call is handed back as pending, with its thinking block, for
+    // ReactorConversationService to save. The service saves nothing itself: a
+    // write to the embedded history is stripped by the message store.
     expect(completion.choices[0].message.tool_calls.map((c: any) => c.id)).toEqual(["c2"]);
-    expect((completion as any).__persisted).toBe(true);
-    const pushed = (persist.mock.calls[0][1] as any).$push.history;
-    expect(pushed.tool_calls.map((c: any) => c.id)).toEqual(["c2"]);
-    expect(pushed.thinking_blocks).toEqual([{ type: "thinking", thinking: "Now Rome.", signature: "sig-2" }]);
+    expect(persist).not.toHaveBeenCalled();
+    expect((completion as any).__persisted).toBeUndefined();
+    expect((completion.choices[0].message as any).thinking_blocks).toEqual([
+      { type: "thinking", thinking: "Now Rome.", signature: "sig-2" },
+    ]);
+    expect((completion as any).reasoning).toBe("Now Rome.");
 
     const types = sentEvents(svc).map((event: any) => event.type);
     expect(types).toContain(StreamingEventType.TOOL_CALL);
@@ -179,7 +182,7 @@ describe("AnthropicService: SSE tool continuation", () => {
     expect(completion.choices[0].message.content).toBe("It is 3C in Oslo.");
     expect(completion.choices[0].message.tool_calls).toEqual([]);
     expect(sentEvents(svc).some((event: any) => event.type === StreamingEventType.TOKEN)).toBe(true);
-    // Nothing to persist early: processAIResponse stores a text-only turn.
+    // processAIResponse stores the turn.
     expect(persist).not.toHaveBeenCalled();
     expect((completion as any).__persisted).toBeUndefined();
   });

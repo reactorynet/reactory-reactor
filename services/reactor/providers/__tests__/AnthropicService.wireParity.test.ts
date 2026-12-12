@@ -623,9 +623,12 @@ describe("fragmented tool_use streaming", () => {
     expect(response.choices[0].finish_reason).toBe("tool_use");
 
     const toolEvents = sentEvents.filter((event) => event.type === StreamingEventType.TOOL_CALL);
-    // start + complete
-    expect(toolEvents).toHaveLength(2);
-    expect(toolEvents[1].data).toMatchObject({ id: "toolu_wire_1", isComplete: true });
+    // One event per call, as OpenAIService sends it: full arguments, not yet run.
+    // (A start event with empty arguments showed as a blank call, and an
+    // `isComplete: true` event means the server already ran the tool.)
+    expect(toolEvents).toHaveLength(1);
+    expect(toolEvents[0].data).toMatchObject({ id: "toolu_wire_1", isComplete: false });
+    expect(JSON.parse(toolEvents[0].data.arguments)).toEqual({ city: "Cape Town", units: "metric" });
   });
 
   it("normalises a no-argument tool (no deltas at all) to a parseable {}", async () => {
@@ -698,14 +701,15 @@ describe("thinking-block capture and replay", () => {
     expect(response.choices[0].finish_reason).toBe("tool_use");
     expect(sentEvents.some((event) => event.type === StreamingEventType.REASONING)).toBe(true);
 
-    // …and the block itself was persisted for the next turn.
-    expect(persist).toHaveBeenCalledTimes(1);
-    const pushed = (persist.mock.calls[0][1] as any).$push.history;
-    expect(pushed.thinking_blocks).toEqual([
+    // …and the block itself is handed back with the turn, for
+    // ReactorConversationService to save in the message store for the next turn.
+    expect(persist).not.toHaveBeenCalled();
+    const message: any = response.choices[0].message;
+    expect(message.thinking_blocks).toEqual([
       { type: "thinking", thinking: "Check the units first.", signature: "sig-wire-abc" },
     ]);
-    expect(pushed.tool_calls).toHaveLength(1);
-    expect(JSON.parse(pushed.tool_calls[0].function.arguments)).toEqual({ city: "Cape Town" });
+    expect(message.tool_calls).toHaveLength(1);
+    expect(JSON.parse(message.tool_calls[0].function.arguments)).toEqual({ city: "Cape Town" });
   });
 
   it("replays the signed thinking block and a redacted_thinking block verbatim on the following request", async () => {

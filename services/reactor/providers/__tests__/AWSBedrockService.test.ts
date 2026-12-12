@@ -464,7 +464,7 @@ describe("AWSBedrockService: streaming turn", () => {
     for (const event of list) yield event;
   }
 
-  it("streams text, reasoning and tool calls, persists a tool-calling turn first, and reads usage", async () => {
+  it("streams text, reasoning and tool calls, hands the whole turn back to be saved, and reads usage", async () => {
     const svc = createService();
     svc.streamingMode = StreamingMode.SSE;
     const update = jest
@@ -497,18 +497,50 @@ describe("AWSBedrockService: streaming turn", () => {
     expect(sent.every((e: any) => e.messageId === "msg-1")).toBe(true);
 
     expect(svc.macroService.executeTool).not.toHaveBeenCalled(); // the client runs tools on SSE turns
-    expect(update).toHaveBeenCalledTimes(1);
-    const pushed = (update.mock.calls[0][1] as any).$push.history;
-    expect(pushed.tool_calls).toEqual([
+    // The service saves nothing itself: a write to the embedded history is
+    // stripped by the message store, which lost every tool-calling turn.
+    // ReactorConversationService saves the returned turn instead.
+    expect(update).not.toHaveBeenCalled();
+    expect((completion as any).__persisted).toBeUndefined();
+    expect(completion.choices[0].message.tool_calls).toEqual([
       { id: "t9", type: "function", function: { name: "get_weather", arguments: '{"city":"Oslo"}' } },
     ]);
-    expect(pushed.thinking_blocks).toEqual([{ type: "thinking", thinking: "thinking", signature: "sig" }]);
+    expect((completion.choices[0].message as any).thinking_blocks).toEqual([
+      { type: "thinking", thinking: "thinking", signature: "sig" },
+    ]);
+    expect((completion as any).reasoning).toBe("thinking");
 
-    expect((completion as any).__persisted).toBe(true);
+    // One tool_call event per call, sent once its arguments are complete, not
+    // yet run (isComplete false), and before the completion event. No
+    // argument-less start event (it showed as a blank call).
+    const toolEvents = sent.filter((e: any) => e.type === "tool_call");
+    expect(toolEvents.map((e: any) => e.data)).toEqual([
+      { id: "t9", name: "get_weather", arguments: '{"city":"Oslo"}', isComplete: false, result: undefined },
+    ]);
+    expect(types.indexOf("tool_call")).toBeLessThan(types.indexOf("complete"));
     expect(completion.choices[0].message.content).toBe("Let me check.");
     expect(completion.choices[0].finish_reason).toBe("tool_use");
     expect(completion.usage).toMatchObject({ promptTokens: 40, completionTokens: 12, totalTokens: 52, contextTokens: 52 });
     update.mockRestore();
+  });
+
+  it("leaves tool calls to the conversation service in AUTO mode: no tool_call or completion event", async () => {
+    const svc = createService();
+    svc.streamingMode = StreamingMode.SSE;
+    svc.chatState.toolApprovalMode = "auto"; // ToolApprovalMode.AUTO
+    sendWith(svc, {
+      stream: events([
+        { contentBlockStart: { contentBlockIndex: 0, start: { toolUse: { toolUseId: "a1", name: "get_weather" } } } },
+        { contentBlockDelta: { contentBlockIndex: 0, delta: { toolUse: { input: '{"city":"Oslo"}' } } } },
+        { contentBlockStop: { contentBlockIndex: 0 } },
+        { messageStop: { stopReason: "tool_use" } },
+      ]),
+    });
+    const completion = await svc.getAIResponse("weather?", "user");
+    const types = svc.streamingTransportManager.sendEventToSession.mock.calls.map((c: any[]) => c[1].type);
+    expect(types).not.toContain("tool_call");
+    expect(types).not.toContain("complete");
+    expect(completion.choices[0].message.tool_calls.map((c: any) => c.id)).toEqual(["a1"]);
   });
 
   it("streams a tool continuation instead of running tools on the server", async () => {
@@ -541,8 +573,26 @@ describe("AWSBedrockService: streaming turn", () => {
       content: [{ toolResult: { toolUseId: "c1", content: [{ text: "3C" }], status: "success" } }],
     });
     expect(completion.choices[0].message.tool_calls.map((c: any) => c.id)).toEqual(["c2"]);
-    expect((completion as any).__persisted).toBe(true);
+    expect(update).not.toHaveBeenCalled();
+    expect((completion as any).__persisted).toBeUndefined();
     update.mockRestore();
+  });
+
+  it("pairs a tool result saved before the turn that asked for it", async () => {
+    const svc = createService();
+    svc.streamingMode = StreamingMode.SSE;
+    // The client stored the result before the conversation service stored the asking turn.
+    svc.chatState.history = [
+      { role: "user", content: "weather in Oslo?" },
+      { role: "tool", content: "", tool_call_id: "c1", tool_results: [{ tool_call_id: "c1", content: "3C" }] },
+      { role: "assistant", content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "get_weather", arguments: '{"city":"Oslo"}' } }] },
+    ];
+    const send = sendWith(svc, { stream: events([{ contentBlockDelta: { contentBlockIndex: 0, delta: { text: "3C." } } }]) });
+    await svc.getAIResponse("", "tool");
+    const messages = send.mock.calls[0][0].input.messages;
+    expect(messages.map((m: any) => m.role)).toEqual(["user", "assistant", "user"]);
+    expect(messages[1].content[0].toolUse.toolUseId).toBe("c1");
+    expect(messages[2].content[0].toolResult.toolUseId).toBe("c1");
   });
 
   it("nudges a continuation whose tool results were dropped instead of sending an empty message", async () => {
