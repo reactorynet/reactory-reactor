@@ -509,10 +509,38 @@ describe("AWSBedrockService: streaming turn", () => {
       { type: "thinking", thinking: "thinking", signature: "sig" },
     ]);
     expect((completion as any).reasoning).toBe("thinking");
+
+    // One tool_call event per call, sent once its arguments are complete, not
+    // yet run (isComplete false), and before the completion event. No
+    // argument-less start event (it showed as a blank call).
+    const toolEvents = sent.filter((e: any) => e.type === "tool_call");
+    expect(toolEvents.map((e: any) => e.data)).toEqual([
+      { id: "t9", name: "get_weather", arguments: '{"city":"Oslo"}', isComplete: false, result: undefined },
+    ]);
+    expect(types.indexOf("tool_call")).toBeLessThan(types.indexOf("complete"));
     expect(completion.choices[0].message.content).toBe("Let me check.");
     expect(completion.choices[0].finish_reason).toBe("tool_use");
     expect(completion.usage).toMatchObject({ promptTokens: 40, completionTokens: 12, totalTokens: 52, contextTokens: 52 });
     update.mockRestore();
+  });
+
+  it("leaves tool calls to the conversation service in AUTO mode: no tool_call or completion event", async () => {
+    const svc = createService();
+    svc.streamingMode = StreamingMode.SSE;
+    svc.chatState.toolApprovalMode = "auto"; // ToolApprovalMode.AUTO
+    sendWith(svc, {
+      stream: events([
+        { contentBlockStart: { contentBlockIndex: 0, start: { toolUse: { toolUseId: "a1", name: "get_weather" } } } },
+        { contentBlockDelta: { contentBlockIndex: 0, delta: { toolUse: { input: '{"city":"Oslo"}' } } } },
+        { contentBlockStop: { contentBlockIndex: 0 } },
+        { messageStop: { stopReason: "tool_use" } },
+      ]),
+    });
+    const completion = await svc.getAIResponse("weather?", "user");
+    const types = svc.streamingTransportManager.sendEventToSession.mock.calls.map((c: any[]) => c[1].type);
+    expect(types).not.toContain("tool_call");
+    expect(types).not.toContain("complete");
+    expect(completion.choices[0].message.tool_calls.map((c: any) => c.id)).toEqual(["a1"]);
   });
 
   it("streams a tool continuation instead of running tools on the server", async () => {

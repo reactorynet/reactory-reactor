@@ -39,6 +39,7 @@ import { ObjectId } from "mongodb";
 import ReactorMacroService from "./ReactorMacroService";
 import {
   MacroToolDefinition,
+  ToolApprovalMode,
 } from "@reactory/server-modules/reactory-reactor/ai/openai/types/chat";
 import {
   ReactorConversationHistory,
@@ -1264,17 +1265,8 @@ class AnthropicService extends AIProviderBase {
               name: chunk.content_block.name,
               inputJson: "",
             });
-            // Emit tool call start event
-            const toolEvent = this.createToolCallEvent(
-              chunk.content_block.id,
-              chunk.content_block.name,
-              "",
-              false,
-              undefined,
-              sessionId
-            );
-            toolEvent.messageId = messageId;
-            await this.streamingTransportManager.sendEventToSession(sessionId, toolEvent);
+            // No event yet: the client treats a tool_call event as a call to
+            // run, so it is sent once, with its arguments, after the stream.
           } else if (chunk.content_block?.type === "thinking") {
             currentBlocks.set(index, {
               type: "thinking",
@@ -1387,17 +1379,6 @@ class AnthropicService extends AIProviderBase {
                 arguments: normalizedArgs,
               },
             });
-            // Emit tool call complete event
-            const toolEvent = this.createToolCallEvent(
-              block.id,
-              block.name,
-              normalizedArgs,
-              true,
-              undefined,
-              sessionId
-            );
-            toolEvent.messageId = messageId;
-            await this.streamingTransportManager.sendEventToSession(sessionId, toolEvent);
           }
           currentBlocks.delete(index);
           break;
@@ -1455,15 +1436,32 @@ class AnthropicService extends AIProviderBase {
     // embedded `history` array, which the message store strips: the turn was
     // lost and every tool result became an orphan.
 
-    // Send completion event
-    const completionEvent = this.createCompletionEvent(
-      accumulatedText,
-      { totalTokens, promptTokens, completionTokens, finishReason, model: this.modelId, thinking: accumulatedReasoning || undefined },
-      sessionId
-    );
-    completionEvent.messageId = messageId;
-    (completionEvent.data as any).responseLanguage = this.responseLanguageState?.responseLanguage;
-    await this.streamingTransportManager.sendEventToSession(sessionId, completionEvent);
+    // Tool calls go to the client as OpenAIService sends them: one tool_call
+    // event per call, with its full arguments, `isComplete: false` (not run
+    // yet: the client prompts or runs it by approval mode). A start event with
+    // empty arguments showed as a blank call, and a second `isComplete: true`
+    // event marked it "completed" (true means the server already ran it). In
+    // AUTO mode the conversation service runs the tools, so no tool_call events
+    // are sent and the completion event waits for those runs.
+    const autoMode = this.chatState?.toolApprovalMode === ToolApprovalMode.AUTO;
+    if (!autoMode) {
+      for (const call of collectedToolCalls) {
+        const toolEvent = this.createToolCallEvent(call.id, call.function.name, call.function.arguments, false, undefined, sessionId);
+        toolEvent.messageId = messageId;
+        await this.streamingTransportManager.sendEventToSession(sessionId, toolEvent);
+      }
+    }
+
+    if (!(autoMode && collectedToolCalls.length > 0)) {
+      const completionEvent = this.createCompletionEvent(
+        accumulatedText,
+        { totalTokens, promptTokens, completionTokens, finishReason, model: this.modelId, thinking: accumulatedReasoning || undefined },
+        sessionId
+      );
+      completionEvent.messageId = messageId;
+      (completionEvent.data as any).responseLanguage = this.responseLanguageState?.responseLanguage;
+      await this.streamingTransportManager.sendEventToSession(sessionId, completionEvent);
+    }
 
     return {
       content: accumulatedText,

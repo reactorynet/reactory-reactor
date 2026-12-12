@@ -623,9 +623,12 @@ describe("fragmented tool_use streaming", () => {
     expect(response.choices[0].finish_reason).toBe("tool_use");
 
     const toolEvents = sentEvents.filter((event) => event.type === StreamingEventType.TOOL_CALL);
-    // start + complete
-    expect(toolEvents).toHaveLength(2);
-    expect(toolEvents[1].data).toMatchObject({ id: "toolu_wire_1", isComplete: true });
+    // One event per call, as OpenAIService sends it: full arguments, not yet run.
+    // (A start event with empty arguments showed as a blank call, and an
+    // `isComplete: true` event means the server already ran the tool.)
+    expect(toolEvents).toHaveLength(1);
+    expect(toolEvents[0].data).toMatchObject({ id: "toolu_wire_1", isComplete: false });
+    expect(JSON.parse(toolEvents[0].data.arguments)).toEqual({ city: "Cape Town", units: "metric" });
   });
 
   it("normalises a no-argument tool (no deltas at all) to a parseable {}", async () => {
