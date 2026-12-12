@@ -584,6 +584,18 @@ export interface AIChatCompletionUsage {
    * small premium, and only turns that build the cache are affected.
    */
   cacheMissTokens?: number | null;
+  /**
+   * The size of the conversation as the model last saw it: the prompt plus the
+   * completion of the LAST model request in this turn.
+   *
+   * Equal to `totalTokens` for a single request. A provider that runs its own
+   * tool loop makes several requests per turn and sums their usage, which is
+   * right for cost and the usage ledger but is not a context size (a long loop
+   * re-sends the growing history each round). Such a provider sets this field,
+   * and the conversation's `tokenCount` is taken from it rather than from
+   * `totalTokens`.
+   */
+  contextTokens?: number | null;
 }
 
 /**
