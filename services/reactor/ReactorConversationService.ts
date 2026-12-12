@@ -1420,11 +1420,35 @@ export default class ReactorConversationService
   }
 
   /**
+   * The conversation's context size after a turn, from the provider's usage, or
+   * `undefined` when the usage cannot tell (the caller then estimates it).
+   *
+   * Context size is what the model saw on its LAST request: its prompt plus its
+   * completion. For a single request that is `totalTokens`. A provider that runs
+   * its own tool loop makes many requests and sums their usage — right for cost,
+   * budgets and telemetry, which keep reading `totalTokens`, but not a context
+   * size: a 101-call loop summed to 3.9M tokens against a 1M budget, the
+   * conversation was recorded at 3.9M, and every later tool result was refused
+   * as over budget. Such a provider reports the last request as `contextTokens`.
+   * A loop completion that does not (it lists `executed_tool_calls`, so it made
+   * more than one request) yields `undefined` rather than its summed total.
+   */
+  static contextTokensFromUsage(response: any): number | undefined {
+    const usage = response?.usage;
+    if (!usage) return undefined;
+    const contextTokens = usage.contextTokens ?? usage.context_tokens;
+    if (typeof contextTokens === "number" && contextTokens > 0) return contextTokens;
+    const executed = response?.choices?.[0]?.message?.executed_tool_calls;
+    if (Array.isArray(executed) && executed.length > 0) return undefined;
+    return usage.totalTokens || usage.total_tokens;
+  }
+
+  /**
    * Calculate and update the token count for a conversation.
    *
    * When providerReportedTokens is supplied (and > 0), uses that value directly
-   * via $set — the provider's totalTokens already represents the full conversation
-   * context size as seen by the model. Falls back to the MongoDB aggregation
+   * via $set — it is the conversation's context size as the model last saw it
+   * (see `contextTokensFromUsage`). Falls back to the MongoDB aggregation
    * pipeline with chars/4 heuristic when provider usage is unavailable.
    */
   private async updateConversationTokenCount(
@@ -8233,9 +8257,13 @@ export default class ReactorConversationService
         );
       }
 
-      // Update token count after adding AI response — prefer provider-reported usage
-      const providerTotalTokens = response?.usage?.totalTokens || (response?.usage as any)?.total_tokens;
-      await this.updateConversationTokenCount(conversation._id.toString(), providerTotalTokens);
+      // Update token count after adding AI response — prefer provider-reported usage.
+      // The conversation's size, not what the turn cost: a provider-side tool loop
+      // sums its requests (see `contextTokensFromUsage`).
+      await this.updateConversationTokenCount(
+        conversation._id.toString(),
+        ReactorConversationService.contextTokensFromUsage(response),
+      );
 
       // Record AI usage telemetry event
       try {
@@ -8589,6 +8617,78 @@ export default class ReactorConversationService
     };
   }
 
+  /**
+   * The error a tool call gets when the conversation is over its context budget.
+   *
+   * That is NOT a macro failure, and refusing does not reduce the conversation, so it
+   * is a clean refusal attributed to the conversation. Given `resultTokens`, the macro
+   * already ran and only its result is withheld; without, the macro was not run.
+   *
+   * There is intentionally NO truncation/compaction here. The conversation was already under
+   * budget when this turn was dispatched (`sendMessage` reduces before dispatch), so an
+   * over-budget state mid-turn means it grew *during* the turn. Truncating from inside tool
+   * execution is unsafe: `truncateConversationHistory` keeps a contiguous recent suffix and
+   * then drops leading non-user messages, so in a tool-heavy turn it can archive the
+   * assistant message that owns the *in-flight* tool call and orphan this very result. The
+   * anchor loop in that method pops from the front with no lower bound, so the in-flight
+   * exchange is not protected. Recovery belongs in the pre-dispatch path, where the boundary
+   * is known; here we fail cleanly and attribute the condition correctly.
+   */
+  private async conversationBudgetRefusal(input: {
+    macro: string;
+    chatSessionId: string;
+    conversationTokens: number;
+    conversationBudget?: number | null;
+    resultTokens?: number;
+  }): Promise<Error> {
+    const { macro, chatSessionId, conversationTokens, conversationBudget, resultTokens } = input;
+    const ran = resultTokens !== undefined;
+
+    this.sessionLog("warn", ran
+      ? "Tool result does not fit the conversation's context budget"
+      : "Conversation is over its context budget; tool call refused before it ran", {
+      macro,
+      chatSessionId,
+      cachedConversationTokens: conversationTokens,
+      conversationMaxTokens: conversationBudget,
+      resultTokens,
+    }, chatSessionId);
+
+    // Recompute rather than trusting the loaded document's cached tokenCount. A failure here
+    // must not surface as a macro error — the condition is still the conversation's budget.
+    let freshTokens = conversationTokens;
+    let freshMaxTokens: number | null = conversationBudget ?? null;
+    try {
+      const fresh = await this.updateTokenCountAndCheckLimits(chatSessionId);
+      freshTokens = fresh.currentTokens;
+      freshMaxTokens = fresh.maxTokens ?? conversationBudget ?? null;
+    } catch (freshErr: any) {
+      this.sessionLog("error", "Failed to recompute conversation token count while over budget", {
+        macro,
+        chatSessionId,
+        error: freshErr?.message,
+      }, chatSessionId);
+    }
+
+    const budgetMessage = ran
+      ? `Conversation ${chatSessionId} is over its context budget. ` +
+        `Conversation tokens: ${freshTokens}, result tokens: ${resultTokens}, conversation budget: ${freshMaxTokens}. ` +
+        `Macro ${macro} ran, but its result does not fit and was not added; do not run it again to see the result. ` +
+        `This is a conversation context-limit condition, not a macro failure.`
+      : `Conversation ${chatSessionId} is over its context budget. ` +
+        `Conversation tokens: ${freshTokens}, conversation budget: ${freshMaxTokens}. ` +
+        `Macro ${macro} was not run. ` +
+        `This is a conversation context-limit condition, not a macro failure.`;
+    this.sessionLog("error", budgetMessage, {
+      macro,
+      chatSessionId,
+      currentTokens: freshTokens,
+      resultTokens,
+      conversationMaxTokens: freshMaxTokens,
+    }, chatSessionId);
+    return new Error(budgetMessage);
+  }
+
   async executeMacro(args: {
     macro: string;
     personaId: string;
@@ -8682,14 +8782,36 @@ export default class ReactorConversationService
         }
       }
 
-      // Execute the macro
-      if (callId) {
-        await this.updateToolCallStatus(chatSessionId, callId, 'running');
-      }
-
       const macroFunction = this.macroService.getMacro(macroDef.name);
       if (!macroFunction) {
         throw new Error(`Macro ${macro} not found in macro registry`);
+      }
+
+      // Is the *conversation* already over its context budget? Asked BEFORE the
+      // macro runs. It used to be asked only after, so a refused call had already
+      // executed: a shell command ran, had its side effects, and its output was
+      // thrown away. A conversation with no room left refuses without running.
+      const conversationBudget = conversation.maxTokens;
+      const conversationTokens = (conversation as any).tokenCount ?? 0;
+      const conversationDecision = ReactorConversationService.evaluateToolResultBudget({
+        macro,
+        chatSessionId,
+        resultTokens: 0,
+        conversationTokens,
+        conversationMaxTokens: conversationBudget,
+      });
+      if (!conversationDecision.allowResult && conversationDecision.reason === "conversation-over-budget") {
+        throw await this.conversationBudgetRefusal({
+          macro,
+          chatSessionId,
+          conversationTokens,
+          conversationBudget,
+        });
+      }
+
+      // Execute the macro
+      if (callId) {
+        await this.updateToolCallStatus(chatSessionId, callId, 'running');
       }
 
       // Snapshot `vars` BEFORE the macro runs. Macros receive `conversation` as their
@@ -8717,12 +8839,13 @@ export default class ReactorConversationService
       // Question 2 is not a macro failure, and refusing the result did nothing to reduce
       // the conversation — it just disabled every tool while the conversation stayed over
       // budget. That misattribution is the defect these guards used to cause.
+      //
+      // A conversation already over its budget was refused above, before the macro ran.
+      // What can still happen here is a result that does not fit the room that was left.
       const resultString = JSON.stringify(result);
       const resultTokens = await this.chunkingService.estimateTokenCount(
         resultString
       );
-      const conversationBudget = conversation.maxTokens;
-      const conversationTokens = (conversation as any).tokenCount ?? 0;
 
       const resultDecision = ReactorConversationService.evaluateToolResultBudget({
         macro,
@@ -8747,54 +8870,18 @@ export default class ReactorConversationService
       }
 
       if (!resultDecision.allowResult && resultDecision.reason === "conversation-over-budget") {
-        // The conversation is over its budget. That is NOT a macro failure, and refusing this
-        // result does not reduce the conversation — so this is deliberately a clean refusal.
-        //
-        // There is intentionally NO truncation/compaction here. The conversation was already under
-        // budget when this turn was dispatched (`sendMessage` reduces before dispatch), so an
-        // over-budget state mid-turn means it grew *during* the turn. Truncating from inside tool
-        // execution is unsafe: `truncateConversationHistory` keeps a contiguous recent suffix and
-        // then drops leading non-user messages, so in a tool-heavy turn it can archive the
-        // assistant message that owns the *in-flight* tool call and orphan this very result. The
-        // anchor loop in that method pops from the front with no lower bound, so the in-flight
-        // exchange is not protected. Recovery belongs in the pre-dispatch path, where the boundary
-        // is known; here we fail cleanly and attribute the condition correctly.
-        this.sessionLog("warn", "Conversation is over its context budget during tool execution", {
+        // The conversation had room when the call started, but not for this result. The
+        // macro HAS run, so the refusal says so: a model told only "over budget" may run a
+        // side-effecting command again. The result is still withheld, because the AUTO tool
+        // loop sends the next request without the pre-dispatch reduction `sendMessage` does,
+        // and a history past its budget may be rejected by the provider.
+        throw await this.conversationBudgetRefusal({
           macro,
           chatSessionId,
-          cachedConversationTokens: conversationTokens,
-          conversationMaxTokens: conversationBudget,
+          conversationTokens,
+          conversationBudget,
           resultTokens,
-        }, chatSessionId);
-
-        // Recompute rather than trusting the loaded document's cached tokenCount. A failure here
-        // must not surface as a macro error — the condition is still the conversation's budget.
-        let freshTokens = conversationTokens;
-        let freshMaxTokens: number | null = conversationBudget ?? null;
-        try {
-          const fresh = await this.updateTokenCountAndCheckLimits(chatSessionId);
-          freshTokens = fresh.currentTokens;
-          freshMaxTokens = fresh.maxTokens ?? conversationBudget ?? null;
-        } catch (freshErr: any) {
-          this.sessionLog("error", "Failed to recompute conversation token count while over budget", {
-            macro,
-            chatSessionId,
-            error: freshErr?.message,
-          }, chatSessionId);
-        }
-
-        const budgetMessage =
-          `Conversation ${chatSessionId} is over its context budget. ` +
-          `Conversation tokens: ${freshTokens}, result tokens: ${resultTokens}, conversation budget: ${freshMaxTokens}. ` +
-          `This is a conversation context-limit condition, not a macro failure.`;
-        this.sessionLog("error", budgetMessage, {
-          macro,
-          chatSessionId,
-          currentTokens: freshTokens,
-          resultTokens,
-          conversationMaxTokens: freshMaxTokens,
-        }, chatSessionId);
-        throw new Error(budgetMessage);
+        });
       }
 
       // Build a content string that includes the actual result data so the AI

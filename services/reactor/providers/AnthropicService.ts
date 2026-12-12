@@ -1189,19 +1189,23 @@ class AnthropicService extends AIProviderBase {
     history: ReactorConversationHistory;
     messageId?: string;
     providerConfig?: ReactorProviderConfig;
+    /** A continuation after client-run tools: the results are in the history, there is no new message. */
+    continuation?: boolean;
   }): Promise<{ content: string; finishReason: string; toolCalls: any[]; reasoning?: string; assistantPersisted?: boolean; usage?: AIChatCompletionUsage }> {
-    const { sessionId, message, persona, history, messageId, providerConfig } = args;
+    const { sessionId, message, persona, history, messageId, providerConfig, continuation } = args;
     const structuredToolName = toAnthropicParams(providerConfig).structuredToolName;
 
     // getAIResponse appends the incoming user message to chatState.history before
     // calling us, so `history` already carries this turn — unconditionally pushing
     // it again sent the user's message to the API twice (duplicated context, and
     // billed twice). Only append it when the caller passed a history that does not
-    // already end in a user turn.
+    // already end in a user turn. A continuation ends with the tool results (a
+    // user turn of tool_result blocks); should they have been dropped as orphans,
+    // a short nudge keeps the request valid rather than an empty user message.
     const messages = this.convertHistoryToAnthropicFormat(history);
     const lastMessage = messages[messages.length - 1];
     if (!lastMessage || lastMessage.role !== "user") {
-      messages.push({ role: "user", content: this.translateContentBlocks(message) });
+      messages.push({ role: "user", content: continuation ? "Continue." : this.translateContentBlocks(message) });
     }
 
     let accumulatedText = "";
@@ -1431,6 +1435,19 @@ class AnthropicService extends AIProviderBase {
     promptTokens = nonCachedInputTokens + cacheReadTokens + cacheCreationTokens;
     totalTokens = promptTokens + completionTokens;
 
+    // A turn cut off at the output limit would otherwise read as a finished (or
+    // empty) answer. Streamed as text so the client shows it, and kept in the
+    // content so the next turn knows the answer was cut short.
+    if (finishReason === "max_tokens" && collectedToolCalls.length === 0) {
+      const note = this.withOutputLimitNote(accumulatedText, finishReason).slice(accumulatedText.length);
+      if (note) {
+        accumulatedText += note;
+        const event = this.createTokenEvent(note, note, accumulatedText.length, false, sessionId);
+        event.messageId = messageId;
+        await this.streamingTransportManager.sendEventToSession(sessionId, event);
+      }
+    }
+
     // When tool_calls are present, the client will receive the completion SSE event
     // and immediately start executing tools via executeMacro, which persists tool_result
     // entries to the conversation history. If we don't persist the assistant message
@@ -1487,6 +1504,8 @@ class AnthropicService extends AIProviderBase {
         totalTokens,
         cacheHitTokens: cacheReadTokens,
         cacheMissTokens: nonCachedInputTokens + cacheCreationTokens,
+        // One request: its total is the context size.
+        contextTokens: totalTokens,
       },
     };
   }
@@ -1517,12 +1536,20 @@ class AnthropicService extends AIProviderBase {
     iterations: number;
     /** Effective budget this loop ran under (never a hidden constant). */
     maxToolIterations: number;
-    usage: { promptTokens: number; completionTokens: number; cacheHitTokens?: number | null; cacheMissTokens?: number | null };
+    /**
+     * Summed over every model request the loop made (cost and the usage
+     * ledger), plus `contextTokens`: the prompt + completion of the LAST
+     * request, which is the conversation's size as the model last saw it.
+     */
+    usage: { promptTokens: number; completionTokens: number; cacheHitTokens?: number | null; cacheMissTokens?: number | null; contextTokens: number };
   }> {
     let totalPromptTokens = 0;
     let totalCompletionTokens = 0;
     let totalCacheHitTokens = 0;
     let totalCacheMissTokens = 0;
+    let lastRequestTokens = 0;
+    // Only the calls the loop EXECUTED. A schema tool, or a tool_use the model
+    // left behind when it stopped for another reason, never ran.
     const allToolCalls: any[] = [];
     const allToolResults: any[] = [];
     // When structured output is requested we force a synthetic schema tool. Its
@@ -1558,6 +1585,7 @@ class AnthropicService extends AIProviderBase {
         totalCompletionTokens += rawUsage.output_tokens || 0;
         totalCacheHitTokens += cacheRead;
         totalCacheMissTokens += nonCachedInput + cacheCreation;
+        lastRequestTokens = nonCachedInput + cacheRead + cacheCreation + (rawUsage.output_tokens || 0);
       }
 
       const responseText = this.extractResponseText(response);
@@ -1565,11 +1593,6 @@ class AnthropicService extends AIProviderBase {
 
       // Add assistant response to messages for context
       messages.push({ role: "assistant", content: response.content });
-
-      // Store tool calls in history format
-      if (toolUseBlocks.length > 0) {
-        allToolCalls.push(...this.toolUseBlocksToToolCalls(toolUseBlocks));
-      }
 
       // Structured-output terminal bypass: surface the forced schema tool's input
       // as the JSON result instead of dispatching it to the macro executor.
@@ -1590,6 +1613,7 @@ class AnthropicService extends AIProviderBase {
               completionTokens: totalCompletionTokens,
               cacheHitTokens: totalCacheHitTokens,
               cacheMissTokens: totalCacheMissTokens,
+              contextTokens: lastRequestTokens,
             },
           };
         }
@@ -1597,9 +1621,10 @@ class AnthropicService extends AIProviderBase {
 
       // If no tool calls or stop reason is not tool_use, we're done
       if (response.stop_reason !== "tool_use" || toolUseBlocks.length === 0) {
+        const finishReason = response.stop_reason || "end_turn";
         return {
-          content: responseText,
-          finishReason: response.stop_reason || "end_turn",
+          content: this.withOutputLimitNote(responseText, finishReason),
+          finishReason,
           toolCalls: allToolCalls,
           toolResults: allToolResults,
           iterations,
@@ -1609,11 +1634,13 @@ class AnthropicService extends AIProviderBase {
             completionTokens: totalCompletionTokens,
             cacheHitTokens: totalCacheHitTokens,
             cacheMissTokens: totalCacheMissTokens,
+            contextTokens: lastRequestTokens,
           },
         };
       }
 
       // Execute all tool calls and collect results
+      allToolCalls.push(...this.toolUseBlocksToToolCalls(toolUseBlocks));
       const toolResults: Anthropic.Messages.ToolResultBlockParam[] = [];
       for (const toolBlock of toolUseBlocks) {
         this.context.log(
@@ -1685,6 +1712,7 @@ class AnthropicService extends AIProviderBase {
         completionTokens: totalCompletionTokens,
         cacheHitTokens: totalCacheHitTokens,
         cacheMissTokens: totalCacheMissTokens,
+        contextTokens: lastRequestTokens,
       },
     };
   }
@@ -1706,18 +1734,34 @@ class AnthropicService extends AIProviderBase {
         );
       }
 
-      // Handle tool results - feed them back into the tool loop
+      // Tool results are in the history; the model takes the next step.
       if (role === "tool") {
+        // On an SSE turn the client ran the tools (with the user's approval) and
+        // continues here. Stream the next step back so the client stays in
+        // control of any further tools, as OpenAIService does. A server-side
+        // loop here ran tools unseen, without approval, and its calls were then
+        // dispatched again by the client.
+        if (this.streamingMode === StreamingMode.SSE) {
+          const streamed = await this.handleStreamingRequest({
+            sessionId: this.chatState.id,
+            message,
+            persona,
+            history: this.chatState.history,
+            messageId,
+            providerConfig,
+            continuation: true,
+          });
+          const completion = this.buildCompletion(streamed.content, streamed.finishReason, streamed.toolCalls, streamed.usage);
+          if (streamed.assistantPersisted) {
+            (completion as any).__persisted = true;
+          }
+          return completion;
+        }
+        // Non-streaming callers (workflows, summaries) have no client to run
+        // tools, so the loop runs them here.
         const messages = this.convertHistoryToAnthropicFormat(this.chatState.history);
         const result = await this.runToolLoop(messages, persona, this.chatState.id, messageId, providerConfig);
-        const toolLoopUsage: AIChatCompletionUsage | undefined = result.usage ? {
-          promptTokens: result.usage.promptTokens,
-          completionTokens: result.usage.completionTokens,
-          totalTokens: result.usage.promptTokens + result.usage.completionTokens,
-          cacheHitTokens: result.usage.cacheHitTokens,
-          cacheMissTokens: result.usage.cacheMissTokens,
-        } : undefined;
-        return this.buildToolLoopCompletion(result, toolLoopUsage);
+        return this.buildToolLoopCompletion(result, this.toLoopCompletionUsage(result.usage));
       }
 
       // Handle user messages
@@ -1755,6 +1799,7 @@ class AnthropicService extends AIProviderBase {
             totalTokens: streamResult.usage.totalTokens,
             cacheHitTokens: streamResult.usage.cacheHitTokens,
             cacheMissTokens: streamResult.usage.cacheMissTokens,
+            contextTokens: streamResult.usage.contextTokens,
           } : undefined;
           const completion = this.buildCompletion(streamResult.content, streamResult.finishReason, streamResult.toolCalls, streamUsage);
           // If the assistant message was already persisted before the SSE completion event
@@ -1768,14 +1813,7 @@ class AnthropicService extends AIProviderBase {
 
         // Non-streaming path with tool loop
         const result = await this.runToolLoop(messages, persona, this.chatState.id, messageId, providerConfig);
-        const loopUsage: AIChatCompletionUsage | undefined = result.usage ? {
-          promptTokens: result.usage.promptTokens,
-          completionTokens: result.usage.completionTokens,
-          totalTokens: result.usage.promptTokens + result.usage.completionTokens,
-          cacheHitTokens: result.usage.cacheHitTokens,
-          cacheMissTokens: result.usage.cacheMissTokens,
-        } : undefined;
-        return this.buildToolLoopCompletion(result, loopUsage);
+        return this.buildToolLoopCompletion(result, this.toLoopCompletionUsage(result.usage));
       }
 
       // Handle other roles - just add to history without getting response
@@ -1827,8 +1865,45 @@ class AnthropicService extends AIProviderBase {
   }
 
   /**
+   * Appends a short note when the model stopped at its output limit, so a
+   * truncated (or empty) answer is not mistaken for a finished one. The limit
+   * is the caller's max_tokens, else the persona's maxTokens, else 16000
+   * (see buildRequestParams).
+   */
+  private withOutputLimitNote(text: string, stopReason?: string | null): string {
+    if (stopReason !== "max_tokens") return text;
+    const note = "[The model reached its output limit before finishing. Ask it to continue, or raise the persona's maxTokens.]";
+    return text.trim() ? `${text}\n\n${note}` : note;
+  }
+
+  /**
+   * The completion usage of a server-side tool loop: tokens summed over every
+   * request (what the turn cost), and `contextTokens` from the last request
+   * (how large the conversation is). See `AIChatCompletionUsage.contextTokens`.
+   */
+  private toLoopCompletionUsage(
+    usage?: Awaited<ReturnType<AnthropicService["runToolLoop"]>>["usage"],
+  ): AIChatCompletionUsage | undefined {
+    if (!usage) return undefined;
+    return {
+      promptTokens: usage.promptTokens,
+      completionTokens: usage.completionTokens,
+      totalTokens: usage.promptTokens + usage.completionTokens,
+      cacheHitTokens: usage.cacheHitTokens,
+      cacheMissTokens: usage.cacheMissTokens,
+      contextTokens: usage.contextTokens,
+    };
+  }
+
+  /**
    * Build the completion for a finished tool loop, marking the turn as
    * TRUNCATED when the loop ran out of budget.
+   *
+   * Every tool call the loop made has ALREADY been executed, so none is
+   * reported as `tool_calls`: callers treat those as pending and would run
+   * them a second time (a client replayed a whole loop's shell commands that
+   * way). The executed calls are kept as a record under `executed_tool_calls`
+   * on the message, which nothing dispatches.
    *
    * Without the marker a capped turn is indistinguishable from a finished one —
    * both carry content and no pending tool calls — so the conversation service
@@ -1849,9 +1924,13 @@ class AnthropicService extends AIProviderBase {
     const completion = this.buildCompletion(
       result.content,
       result.finishReason,
-      result.toolCalls,
+      [],
       usage,
     );
+    const loopMessage: any = completion.choices?.[0]?.message;
+    if (loopMessage && result.toolCalls.length > 0) {
+      loopMessage.executed_tool_calls = result.toolCalls.map((call) => ({ ...call, status: "completed" }));
+    }
 
     if (result.finishReason !== TOOL_LOOP_TRUNCATED_FINISH_REASON) return completion;
 
