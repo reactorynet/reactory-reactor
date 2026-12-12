@@ -698,14 +698,15 @@ describe("thinking-block capture and replay", () => {
     expect(response.choices[0].finish_reason).toBe("tool_use");
     expect(sentEvents.some((event) => event.type === StreamingEventType.REASONING)).toBe(true);
 
-    // …and the block itself was persisted for the next turn.
-    expect(persist).toHaveBeenCalledTimes(1);
-    const pushed = (persist.mock.calls[0][1] as any).$push.history;
-    expect(pushed.thinking_blocks).toEqual([
+    // …and the block itself is handed back with the turn, for
+    // ReactorConversationService to save in the message store for the next turn.
+    expect(persist).not.toHaveBeenCalled();
+    const message: any = response.choices[0].message;
+    expect(message.thinking_blocks).toEqual([
       { type: "thinking", thinking: "Check the units first.", signature: "sig-wire-abc" },
     ]);
-    expect(pushed.tool_calls).toHaveLength(1);
-    expect(JSON.parse(pushed.tool_calls[0].function.arguments)).toEqual({ city: "Cape Town" });
+    expect(message.tool_calls).toHaveLength(1);
+    expect(JSON.parse(message.tool_calls[0].function.arguments)).toEqual({ city: "Cape Town" });
   });
 
   it("replays the signed thinking block and a redacted_thinking block verbatim on the following request", async () => {

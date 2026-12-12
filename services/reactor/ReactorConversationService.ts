@@ -8222,6 +8222,10 @@ export default class ReactorConversationService
           role: responseMessage?.role,
           content: responseMessage?.content,
           thinking,
+          // Verbatim signed reasoning blocks (Anthropic, Bedrock Claude). A
+          // provider must replay them on the next tool turn, so they are saved
+          // with the turn; the message store keeps them in `thinking_blocks`.
+          thinking_blocks: responseMessage?.thinking_blocks ?? response?.thinking_blocks ?? undefined,
           images,
           timestamp: new Date(),
           tool_calls: toolCallsWithStatus,

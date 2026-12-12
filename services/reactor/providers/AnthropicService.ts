@@ -40,7 +40,7 @@ import ReactorMacroService from "./ReactorMacroService";
 import {
   MacroToolDefinition,
 } from "@reactory/server-modules/reactory-reactor/ai/openai/types/chat";
-import ReactorConversationModel, {
+import {
   ReactorConversationHistory,
   ReactorConversationHistoryItem,
 } from "@reactory/server-modules/reactory-reactor/models/ReactorChatState";
@@ -1191,7 +1191,7 @@ class AnthropicService extends AIProviderBase {
     providerConfig?: ReactorProviderConfig;
     /** A continuation after client-run tools: the results are in the history, there is no new message. */
     continuation?: boolean;
-  }): Promise<{ content: string; finishReason: string; toolCalls: any[]; reasoning?: string; assistantPersisted?: boolean; usage?: AIChatCompletionUsage }> {
+  }): Promise<{ content: string; finishReason: string; toolCalls: any[]; reasoning?: string; thinkingBlocks: any[]; usage?: AIChatCompletionUsage }> {
     const { sessionId, message, persona, history, messageId, providerConfig, continuation } = args;
     const structuredToolName = toAnthropicParams(providerConfig).structuredToolName;
 
@@ -1448,39 +1448,12 @@ class AnthropicService extends AIProviderBase {
       }
     }
 
-    // When tool_calls are present, the client will receive the completion SSE event
-    // and immediately start executing tools via executeMacro, which persists tool_result
-    // entries to the conversation history. If we don't persist the assistant message
-    // BEFORE the completion event, there's a race condition: executeMacro may persist
-    // tool_results before processAIResponse persists the assistant message, resulting
-    // in orphaned tool_result blocks in the DB.
-    let assistantPersisted = false;
-    if (collectedToolCalls.length > 0 && this.chatState?.id) {
-      await ReactorConversationModel.findOneAndUpdate(
-        { _id: this.chatState.id },
-        {
-          $push: {
-            history: {
-              id: new ObjectId(),
-              role: "assistant",
-              content: accumulatedText,
-              responseLanguage: this.responseLanguageState?.responseLanguage,
-              response: { responseLanguage: this.responseLanguageState?.responseLanguage },
-              thinking: accumulatedReasoning || undefined,
-              // Verbatim reasoning blocks — required to build a valid tool-result
-              // turn on the follow-up request (see convertHistoryToAnthropicFormat).
-              thinking_blocks: collectedThinkingBlocks.length > 0 ? collectedThinkingBlocks : undefined,
-              timestamp: new Date(),
-              tool_calls: collectedToolCalls,
-              tool_results: [],
-            },
-          },
-          $set: { updated: new Date() },
-        },
-        { new: true }
-      ).exec();
-      assistantPersisted = true;
-    }
+    // The turn is NOT saved here. ReactorConversationService saves the returned
+    // completion (tool calls, reasoning and the verbatim thinking blocks needed to
+    // replay a tool turn, see convertHistoryToAnthropicFormat) into the message
+    // store, as it does for OpenAIService. Writing it here went to the retired
+    // embedded `history` array, which the message store strips: the turn was
+    // lost and every tool result became an orphan.
 
     // Send completion event
     const completionEvent = this.createCompletionEvent(
@@ -1497,7 +1470,7 @@ class AnthropicService extends AIProviderBase {
       finishReason,
       toolCalls: collectedToolCalls,
       reasoning: accumulatedReasoning || undefined,
-      assistantPersisted,
+      thinkingBlocks: collectedThinkingBlocks,
       usage: {
         promptTokens,
         completionTokens,
@@ -1751,11 +1724,11 @@ class AnthropicService extends AIProviderBase {
             providerConfig,
             continuation: true,
           });
-          const completion = this.buildCompletion(streamed.content, streamed.finishReason, streamed.toolCalls, streamed.usage);
-          if (streamed.assistantPersisted) {
-            (completion as any).__persisted = true;
-          }
-          return completion;
+          return this.withReasoning(
+            this.buildCompletion(streamed.content, streamed.finishReason, streamed.toolCalls, streamed.usage),
+            streamed.reasoning,
+            streamed.thinkingBlocks,
+          );
         }
         // Non-streaming callers (workflows, summaries) have no client to run
         // tools, so the loop runs them here.
@@ -1801,14 +1774,11 @@ class AnthropicService extends AIProviderBase {
             cacheMissTokens: streamResult.usage.cacheMissTokens,
             contextTokens: streamResult.usage.contextTokens,
           } : undefined;
-          const completion = this.buildCompletion(streamResult.content, streamResult.finishReason, streamResult.toolCalls, streamUsage);
-          // If the assistant message was already persisted before the SSE completion event
-          // (to prevent race conditions with executeMacro), flag the completion so
-          // processAIResponse in ReactorConversationService can skip the duplicate persist.
-          if (streamResult.assistantPersisted) {
-            (completion as any).__persisted = true;
-          }
-          return completion;
+          return this.withReasoning(
+            this.buildCompletion(streamResult.content, streamResult.finishReason, streamResult.toolCalls, streamUsage),
+            streamResult.reasoning,
+            streamResult.thinkingBlocks,
+          );
         }
 
         // Non-streaming path with tool loop
@@ -1841,6 +1811,19 @@ class AnthropicService extends AIProviderBase {
   /**
    * Build a standardized AIChatCompletion response
    */
+  /**
+   * Hands a streamed turn's reasoning to ReactorConversationService, which saves
+   * `reasoning` as the turn's thinking and the message's `thinking_blocks`
+   * verbatim (signed blocks must be replayed on the next tool turn).
+   */
+  private withReasoning(completion: AIChatCompletion, reasoning?: string, thinkingBlocks?: any[]): AIChatCompletion {
+    if (reasoning) (completion as any).reasoning = reasoning;
+    if (thinkingBlocks && thinkingBlocks.length > 0) {
+      (completion.choices[0].message as any).thinking_blocks = thinkingBlocks;
+    }
+    return completion;
+  }
+
   private buildCompletion(content: string, finishReason: string, toolCalls: any[], usage?: AIChatCompletionUsage): AIChatCompletion {
     const completion: AIChatCompletion = {
       id: new ObjectId(),

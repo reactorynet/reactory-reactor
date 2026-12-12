@@ -49,7 +49,7 @@ import {
 import { ObjectId } from "mongodb";
 import ReactorMacroService from "./ReactorMacroService";
 import { MacroToolDefinition } from "@reactory/server-modules/reactory-reactor/ai/openai/types/chat";
-import ReactorConversationModel, {
+import {
   ReactorConversationHistory,
   ReactorConversationHistoryItem,
 } from "@reactory/server-modules/reactory-reactor/models/ReactorChatState";
@@ -415,7 +415,49 @@ class AWSBedrockService extends AIProviderBase {
    *   and leading assistant turns are dropped: Converse requires the
    *   conversation to start with a user turn and to alternate.
    */
+  /**
+   * Moves a tool result that was stored BEFORE the assistant turn that asked for
+   * it to just after that turn. The client stores results as it runs tools,
+   * while the conversation service stores the asking turn when the stream ends;
+   * if a result ever lands first, pairing by id keeps it instead of dropping it
+   * as an orphan.
+   */
+  private orderToolResultsAfterCalls(history: ReactorConversationHistoryItem[]): ReactorConversationHistoryItem[] {
+    const owner = new Map<string, number>();
+    history.forEach((item: any, index) => {
+      if (item?.role !== "assistant") return;
+      for (const call of item.tool_calls || []) {
+        const id = call?.id || call?.tool_call_id;
+        if (id) owner.set(id, index);
+      }
+    });
+    const resultIds = (item: any): string[] =>
+      [...(item?.tool_results || []).map((r: any) => r?.tool_call_id || r?.id), item?.tool_call_id].filter(Boolean);
+
+    const deferred = new Map<number, ReactorConversationHistoryItem[]>();
+    const kept: Array<{ item: ReactorConversationHistoryItem; index: number }> = [];
+    history.forEach((item: any, index) => {
+      if (item?.role === "tool") {
+        const owners = resultIds(item).map((id) => owner.get(id)).filter((i): i is number => i !== undefined);
+        const target = owners.length > 0 ? Math.max(...owners) : undefined;
+        if (target !== undefined && target > index) {
+          deferred.set(target, [...(deferred.get(target) || []), item]);
+          return;
+        }
+      }
+      kept.push({ item, index });
+    });
+    if (deferred.size === 0) return history;
+    const ordered: ReactorConversationHistoryItem[] = [];
+    for (const { item, index } of kept) {
+      ordered.push(item);
+      ordered.push(...(deferred.get(index) || []));
+    }
+    return ordered;
+  }
+
   private convertHistoryToConverseFormat(history: ReactorConversationHistoryItem[]): Message[] {
+    history = this.orderToolResultsAfterCalls(history);
     const messages: Message[] = [];
     const seenToolResultIds = new Set<string>();
     const lastUserMsgIdx = history.map((m) => m?.role).lastIndexOf("user");
@@ -902,7 +944,7 @@ class AWSBedrockService extends AIProviderBase {
     providerConfig?: ReactorProviderConfig;
     /** A continuation after client-run tools: the results are in the history, there is no new message. */
     continuation?: boolean;
-  }): Promise<{ content: string; finishReason: string; toolCalls: ToolCall[]; reasoning?: string; assistantPersisted?: boolean; usage: TurnUsage & { totalTokens: number } }> {
+  }): Promise<{ content: string; finishReason: string; toolCalls: ToolCall[]; reasoning?: string; thinkingBlocks: any[]; usage: TurnUsage & { totalTokens: number } }> {
     const { sessionId, message, persona, history, messageId, providerConfig, continuation } = args;
     const structuredToolName = toBedrockConverseParams(providerConfig).structuredToolName;
 
@@ -1032,32 +1074,11 @@ class AWSBedrockService extends AIProviderBase {
       if (note) await emitText({ text: note, reasoning: "" });
     }
 
-    let assistantPersisted = false;
-    if (toolCalls.length > 0 && this.chatState?.id) {
-      await ReactorConversationModel.findOneAndUpdate(
-        { _id: this.chatState.id },
-        {
-          $push: {
-            history: {
-              id: new ObjectId(),
-              role: "assistant",
-              content: text,
-              responseLanguage: this.responseLanguageState?.responseLanguage,
-              response: { responseLanguage: this.responseLanguageState?.responseLanguage },
-              thinking: reasoning || undefined,
-              thinking_blocks: thinkingBlocks.length > 0 ? thinkingBlocks : undefined,
-              timestamp: new Date(),
-              tool_calls: toolCalls,
-              tool_results: [],
-            },
-          },
-          $set: { updated: new Date() },
-        },
-        { new: true },
-      ).exec();
-      assistantPersisted = true;
-    }
-
+    // The turn is NOT saved here. ReactorConversationService saves the returned
+    // completion (tool calls, reasoning, thinking blocks) into the message store,
+    // as it does for OpenAIService. Writing it here went to the retired embedded
+    // `history` array, which the message store strips: the turn was lost, every
+    // tool result became an orphan, and the model never saw what its tools found.
     const completion = StreamingEventFactory.createCompletionEvent(text, finishReason, reasoning || undefined, {
       sessionId,
       conversationId: sessionId,
@@ -1070,7 +1091,7 @@ class AWSBedrockService extends AIProviderBase {
       finishReason,
       toolCalls,
       reasoning: reasoning || undefined,
-      assistantPersisted,
+      thinkingBlocks,
       usage: { ...usage, totalTokens: usage.promptTokens + usage.completionTokens },
     };
   }
@@ -1097,7 +1118,14 @@ class AWSBedrockService extends AIProviderBase {
     };
   }
 
-  private buildCompletion(content: string, finishReason: string, toolCalls: any[], usage?: AIChatCompletionUsage, reasoning?: string): AIChatCompletion {
+  private buildCompletion(
+    content: string,
+    finishReason: string,
+    toolCalls: any[],
+    usage?: AIChatCompletionUsage,
+    reasoning?: string,
+    thinkingBlocks?: any[],
+  ): AIChatCompletion {
     const completion: AIChatCompletion = {
       id: new ObjectId(),
       object: "chat.completion",
@@ -1105,7 +1133,15 @@ class AWSBedrockService extends AIProviderBase {
       created: new Date(),
     };
     if (usage) completion.usage = usage;
-    if (reasoning) (completion.choices[0].message as any).thinking = reasoning;
+    if (reasoning) {
+      (completion.choices[0].message as any).thinking = reasoning;
+      // ReactorConversationService saves `reasoning` as the turn's thinking.
+      (completion as any).reasoning = reasoning;
+    }
+    if (thinkingBlocks && thinkingBlocks.length > 0) {
+      // Saved with the turn so signed reasoning can be replayed on tool turns.
+      (completion.choices[0].message as any).thinking_blocks = thinkingBlocks;
+    }
     return completion;
   }
 
@@ -1169,15 +1205,14 @@ class AWSBedrockService extends AIProviderBase {
           providerConfig,
           continuation: true,
         });
-        const completion = this.buildCompletion(
+        return this.buildCompletion(
           streamed.content,
           streamed.finishReason,
           streamed.toolCalls,
           this.toCompletionUsage(streamed.usage),
           streamed.reasoning,
+          streamed.thinkingBlocks,
         );
-        if (streamed.assistantPersisted) (completion as any).__persisted = true;
-        return completion;
       }
       // Non-streaming callers (workflows, summaries) have no client to run
       // tools, so the loop runs them here.
@@ -1208,15 +1243,14 @@ class AWSBedrockService extends AIProviderBase {
           messageId,
           providerConfig,
         });
-        const completion = this.buildCompletion(
+        return this.buildCompletion(
           streamed.content,
           streamed.finishReason,
           streamed.toolCalls,
           this.toCompletionUsage(streamed.usage),
           streamed.reasoning,
+          streamed.thinkingBlocks,
         );
-        if (streamed.assistantPersisted) (completion as any).__persisted = true;
-        return completion;
       }
 
       const messages = this.convertHistoryToConverseFormat(this.chatState.history);
