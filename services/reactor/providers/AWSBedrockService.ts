@@ -142,7 +142,9 @@ export function readAttachment(filePath: string, maxBytes: number): Buffer | nul
       if (read === 0) break;
       offset += read;
     }
-    return offset > 0 ? buffer.subarray(0, offset) : null;
+    if (offset === 0) return null;
+    // The file shrank while it was read: keep only what was read.
+    return offset === stat.size ? buffer : Buffer.from(buffer.subarray(0, offset));
   } catch (error: any) {
     if (error?.code === "ENOENT") return null;
     throw error;
@@ -827,7 +829,7 @@ class AWSBedrockService extends AIProviderBase {
 
       if (response.stopReason !== "tool_use" || toolUses.length === 0) {
         return {
-          content: text,
+          content: this.withOutputLimitNote(text, response.stopReason),
           finishReason: response.stopReason || "end_turn",
           toolCalls: allToolCalls,
           toolResults: allToolResults,
@@ -888,16 +890,23 @@ class AWSBedrockService extends AIProviderBase {
     history: ReactorConversationHistory;
     messageId?: string;
     providerConfig?: ReactorProviderConfig;
+    /** A continuation after client-run tools: the results are in the history, there is no new message. */
+    continuation?: boolean;
   }): Promise<{ content: string; finishReason: string; toolCalls: ToolCall[]; reasoning?: string; assistantPersisted?: boolean; usage: TurnUsage & { totalTokens: number } }> {
-    const { sessionId, message, persona, history, messageId, providerConfig } = args;
+    const { sessionId, message, persona, history, messageId, providerConfig, continuation } = args;
     const structuredToolName = toBedrockConverseParams(providerConfig).structuredToolName;
 
     // getAIResponse already appended this turn to the history; add it only if
-    // the converted history does not end with a user turn.
+    // the converted history does not end with a user turn. A continuation ends
+    // with the tool results; should they have been dropped as orphans, a short
+    // nudge keeps the request valid (Converse needs a closing user turn).
     const messages = this.convertHistoryToConverseFormat(history);
     if (messages[messages.length - 1]?.role !== "user") {
-      const blocks = this.toConverseContentBlocks(message);
-      messages.push({ role: "user", content: blocks.length > 0 ? blocks : [{ text: "(empty message)" } as ContentBlock] });
+      const blocks = continuation ? [] : this.toConverseContentBlocks(message);
+      messages.push({
+        role: "user",
+        content: blocks.length > 0 ? blocks : [{ text: continuation ? "Continue." : "(empty message)" } as ContentBlock],
+      });
     }
 
     const input: ConverseStreamCommandInput = this.buildConverseInput(messages, persona, providerConfig);
@@ -1008,6 +1017,10 @@ class AWSBedrockService extends AIProviderBase {
     }
 
     await emitText(splitter.flush());
+    if (finishReason === "max_tokens" && toolCalls.length === 0) {
+      const note = this.withOutputLimitNote(text, finishReason).slice(text.length);
+      if (note) await emitText({ text: note, reasoning: "" });
+    }
 
     let assistantPersisted = false;
     if (toolCalls.length > 0 && this.chatState?.id) {
@@ -1052,6 +1065,17 @@ class AWSBedrockService extends AIProviderBase {
     };
   }
 
+  /**
+   * Appends a short note when the model stopped at its output limit, so a
+   * truncated (or empty) answer is not mistaken for a finished one. The limit
+   * is the persona's maxTokens, else the registry's maxOutputTokens for the model.
+   */
+  private withOutputLimitNote(text: string, stopReason?: string): string {
+    if (stopReason !== "max_tokens") return text;
+    const note = "[The model reached its output limit before finishing. Ask it to continue, or raise maxOutputTokens for this model.]";
+    return text.trim() ? `${text}\n\n${note}` : note;
+  }
+
   private toCompletionUsage(usage: TurnUsage): AIChatCompletionUsage {
     return {
       promptTokens: usage.promptTokens,
@@ -1074,15 +1098,28 @@ class AWSBedrockService extends AIProviderBase {
     return completion;
   }
 
-  /** Marks a completion whose tool loop ran out of budget (see AnthropicService). */
+  /**
+   * The completion of a server-side tool loop.
+   *
+   * Every tool call the loop made has ALREADY been executed, so none is
+   * reported as `tool_calls`: callers treat those as pending and would run
+   * them a second time (a client replayed a whole loop's shell commands that
+   * way). The executed calls are kept as a record under `executed_tool_calls`
+   * on the message, which nothing dispatches. Also marks a loop that ran out of
+   * its tool budget (see AnthropicService).
+   */
   private buildToolLoopCompletion(result: Awaited<ReturnType<AWSBedrockService["runToolLoop"]>>): AIChatCompletion {
     const completion = this.buildCompletion(
       result.content,
       result.finishReason,
-      result.toolCalls,
+      [],
       this.toCompletionUsage(result.usage),
       result.reasoning,
     );
+    const loopMessage: any = completion.choices?.[0]?.message;
+    if (loopMessage && result.toolCalls.length > 0) {
+      loopMessage.executed_tool_calls = result.toolCalls.map((call) => ({ ...call, status: "completed" }));
+    }
     if (result.finishReason !== TOOL_LOOP_TRUNCATED_FINISH_REASON) return completion;
     const fields = toolLoopTruncationFields({
       iterationsCompleted: result.iterations,
@@ -1106,6 +1143,33 @@ class AWSBedrockService extends AIProviderBase {
     }
 
     if (role === "tool") {
+      // On an SSE turn the client ran the tools (with the user's approval) and
+      // continues here. Stream the next step back so the client stays in
+      // control of any further tools, as OpenAIService does. A server-side
+      // loop here ran tools unseen, without approval, and its calls were then
+      // dispatched again by the client.
+      if (this.streamingMode === StreamingMode.SSE) {
+        const streamed = await this.handleStreamingRequest({
+          sessionId: this.chatState.id,
+          message,
+          persona,
+          history: this.chatState.history,
+          messageId,
+          providerConfig,
+          continuation: true,
+        });
+        const completion = this.buildCompletion(
+          streamed.content,
+          streamed.finishReason,
+          streamed.toolCalls,
+          this.toCompletionUsage(streamed.usage),
+          streamed.reasoning,
+        );
+        if (streamed.assistantPersisted) (completion as any).__persisted = true;
+        return completion;
+      }
+      // Non-streaming callers (workflows, summaries) have no client to run
+      // tools, so the loop runs them here.
       const messages = this.convertHistoryToConverseFormat(this.chatState.history);
       const result = await this.runToolLoop(messages, persona, this.chatState.id, messageId, providerConfig);
       return this.buildToolLoopCompletion(result);

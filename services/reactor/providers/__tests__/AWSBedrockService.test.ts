@@ -336,8 +336,11 @@ describe("AWSBedrockService: non-streaming turn", () => {
     });
     expect(completion.choices[0].message.content).toBe("It is 21 degrees in Oslo.");
     expect(completion.choices[0].finish_reason).toBe("end_turn");
-    expect(completion.choices[0].message.tool_calls).toEqual([
-      { id: "t1", type: "function", function: { name: "get_weather", arguments: '{"city":"Oslo"}' } },
+    // The loop already ran the tool: it must not come back as a pending call,
+    // or the caller would run it again. It is kept as a record instead.
+    expect(completion.choices[0].message.tool_calls).toEqual([]);
+    expect((completion.choices[0].message as any).executed_tool_calls).toEqual([
+      { id: "t1", type: "function", function: { name: "get_weather", arguments: '{"city":"Oslo"}' }, status: "completed" },
     ]);
     expect(completion.usage).toEqual({
       promptTokens: 300,
@@ -346,6 +349,35 @@ describe("AWSBedrockService: non-streaming turn", () => {
       cacheHitTokens: 50,
       cacheMissTokens: 250,
     });
+  });
+
+  it("says so when the model stops at its output limit", async () => {
+    const svc = createService();
+    sendWith(svc, { output: { message: { role: "assistant", content: [] } }, stopReason: "max_tokens" });
+    const completion = await svc.getAIResponse("summarise", "user");
+    expect(completion.choices[0].finish_reason).toBe("max_tokens");
+    expect(completion.choices[0].message.content).toMatch(/reached its output limit/);
+  });
+
+  it("runs a non-streaming tool continuation on the server and reports no pending calls", async () => {
+    const svc = createService();
+    svc.chatState.history = [
+      { role: "user", content: "weather?" },
+      { role: "assistant", content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "get_weather", arguments: '{"city":"Oslo"}' } }] },
+      { role: "tool", content: "", tool_results: [{ tool_call_id: "c1", content: "3C" }] },
+    ];
+    sendWith(
+      svc,
+      {
+        output: { message: { role: "assistant", content: [{ toolUse: { toolUseId: "c2", name: "get_weather", input: { city: "Rome" } } }] } },
+        stopReason: "tool_use",
+      },
+      textResponse("Oslo 3C, Rome 21C."),
+    );
+    const completion = await svc.getAIResponse("", "tool");
+    expect(svc.macroService.executeTool).toHaveBeenCalledTimes(1);
+    expect(completion.choices[0].message.tool_calls).toEqual([]);
+    expect((completion.choices[0].message as any).executed_tool_calls.map((c: any) => c.id)).toEqual(["c2"]);
   });
 
   it("reports a failed tool to the model as an error result", async () => {
@@ -454,6 +486,49 @@ describe("AWSBedrockService: streaming turn", () => {
     expect(completion.choices[0].finish_reason).toBe("tool_use");
     expect(completion.usage).toMatchObject({ promptTokens: 40, completionTokens: 12, totalTokens: 52 });
     update.mockRestore();
+  });
+
+  it("streams a tool continuation instead of running tools on the server", async () => {
+    const svc = createService();
+    svc.streamingMode = StreamingMode.SSE;
+    svc.chatState.history = [
+      { role: "user", content: "weather in Oslo and Rome?" },
+      { role: "assistant", content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "get_weather", arguments: '{"city":"Oslo"}' } }] },
+      { role: "tool", content: "", tool_results: [{ tool_call_id: "c1", content: "3C" }] },
+    ];
+    const update = jest
+      .spyOn(ReactorConversationModel, "findOneAndUpdate")
+      .mockReturnValue({ exec: async () => ({}) } as any);
+    const send = sendWith(svc, {
+      stream: events([
+        { contentBlockStart: { contentBlockIndex: 0, start: { toolUse: { toolUseId: "c2", name: "get_weather" } } } },
+        { contentBlockDelta: { contentBlockIndex: 0, delta: { toolUse: { input: '{"city":"Rome"}' } } } },
+        { contentBlockStop: { contentBlockIndex: 0 } },
+        { messageStop: { stopReason: "tool_use" } },
+      ]),
+    });
+
+    const completion = await svc.getAIResponse("", "tool", "m2");
+
+    // The client runs the next tool (with the user's approval), not the server.
+    expect(svc.macroService.executeTool).not.toHaveBeenCalled();
+    const request = send.mock.calls[0][0].input;
+    expect(request.messages.at(-1)).toEqual({
+      role: "user",
+      content: [{ toolResult: { toolUseId: "c1", content: [{ text: "3C" }], status: "success" } }],
+    });
+    expect(completion.choices[0].message.tool_calls.map((c: any) => c.id)).toEqual(["c2"]);
+    expect((completion as any).__persisted).toBe(true);
+    update.mockRestore();
+  });
+
+  it("nudges a continuation whose tool results were dropped instead of sending an empty message", async () => {
+    const svc = createService();
+    svc.streamingMode = StreamingMode.SSE;
+    svc.chatState.history = [{ role: "user", content: "hi" }, { role: "assistant", content: "Hello." }];
+    const send = sendWith(svc, { stream: events([{ contentBlockDelta: { contentBlockIndex: 0, delta: { text: "Done." } } }]) });
+    await svc.getAIResponse("", "tool");
+    expect(send.mock.calls[0][0].input.messages.at(-1)).toEqual({ role: "user", content: [{ text: "Continue." }] });
   });
 
   it("streams Nova's inline <thinking> text as reasoning, not as the answer", async () => {
