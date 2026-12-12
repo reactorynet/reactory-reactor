@@ -911,8 +911,9 @@ describe("message_delta accounting", () => {
     // The client finalises the message from this event; an undefined
     // finishReason leaves the streamed message unclosable.
     expect(completionEvent.data).toMatchObject({
-      content: "truncated answ",
       finishReason: "max_tokens",
     });
+    // The cut-off text is kept, followed by a note that it was cut short.
+    expect(completionEvent.data.content).toMatch(/^truncated answ\n\n\[The model reached its output limit/);
   });
 });
