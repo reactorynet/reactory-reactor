@@ -342,12 +342,14 @@ describe("AWSBedrockService: non-streaming turn", () => {
     expect((completion.choices[0].message as any).executed_tool_calls).toEqual([
       { id: "t1", type: "function", function: { name: "get_weather", arguments: '{"city":"Oslo"}' }, status: "completed" },
     ]);
+    // Cost figures are summed over both requests; the conversation's size is the last request.
     expect(completion.usage).toEqual({
       promptTokens: 300,
       completionTokens: 30,
       totalTokens: 330,
       cacheHitTokens: 50,
       cacheMissTokens: 250,
+      contextTokens: 160,
     });
   });
 
@@ -380,6 +382,25 @@ describe("AWSBedrockService: non-streaming turn", () => {
     expect((completion.choices[0].message as any).executed_tool_calls.map((c: any) => c.id)).toEqual(["c2"]);
   });
 
+  it("does not list a tool call cut off at the output limit as executed", async () => {
+    const svc = createService();
+    sendWith(
+      svc,
+      {
+        output: { message: { role: "assistant", content: [{ toolUse: { toolUseId: "t1", name: "get_weather", input: { city: "Oslo" } } }] } },
+        stopReason: "tool_use",
+      },
+      {
+        output: { message: { role: "assistant", content: [{ toolUse: { toolUseId: "t2", name: "get_weather", input: {} } }] } },
+        stopReason: "max_tokens",
+      },
+    );
+    const completion = await svc.getAIResponse("weather?", "user");
+    expect(svc.macroService.executeTool).toHaveBeenCalledTimes(1);
+    expect((completion.choices[0].message as any).executed_tool_calls.map((c: any) => c.id)).toEqual(["t1"]);
+    expect(completion.choices[0].message.tool_calls).toEqual([]);
+  });
+
   it("reports a failed tool to the model as an error result", async () => {
     const svc = createService();
     svc.macroService.executeTool = jest.fn(async () => {
@@ -410,6 +431,8 @@ describe("AWSBedrockService: non-streaming turn", () => {
     });
     expect(JSON.parse(completion.choices[0].message.content)).toEqual({ answer: "42" });
     expect(svc.macroService.executeTool).not.toHaveBeenCalled();
+    // The schema tool is the answer, not a call that ran.
+    expect((completion.choices[0].message as any).executed_tool_calls).toBeUndefined();
   });
 
   it("stops at the conversation's tool budget and marks the turn truncated", async () => {
@@ -484,7 +507,7 @@ describe("AWSBedrockService: streaming turn", () => {
     expect((completion as any).__persisted).toBe(true);
     expect(completion.choices[0].message.content).toBe("Let me check.");
     expect(completion.choices[0].finish_reason).toBe("tool_use");
-    expect(completion.usage).toMatchObject({ promptTokens: 40, completionTokens: 12, totalTokens: 52 });
+    expect(completion.usage).toMatchObject({ promptTokens: 40, completionTokens: 12, totalTokens: 52, contextTokens: 52 });
     update.mockRestore();
   });
 

@@ -156,10 +156,13 @@ export function readAttachment(filePath: string, maxBytes: number): Buffer | nul
 type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
 
 interface TurnUsage {
+  /** Summed over every request of the turn: right for cost and the usage ledger. */
   promptTokens: number;
   completionTokens: number;
   cacheHitTokens: number;
   cacheMissTokens: number;
+  /** Prompt + completion of the LAST request: the conversation's size, not a sum. */
+  contextTokens: number;
 }
 
 /**
@@ -700,11 +703,14 @@ class AWSBedrockService extends AIProviderBase {
     const input = usage?.inputTokens || 0;
     const cacheRead = usage?.cacheReadInputTokens || 0;
     const cacheWrite = usage?.cacheWriteInputTokens || 0;
+    const promptTokens = input + cacheRead + cacheWrite;
+    const completionTokens = usage?.outputTokens || 0;
     return {
-      promptTokens: input + cacheRead + cacheWrite,
-      completionTokens: usage?.outputTokens || 0,
+      promptTokens,
+      completionTokens,
       cacheHitTokens: cacheRead,
       cacheMissTokens: input + cacheWrite,
+      contextTokens: promptTokens + completionTokens,
     };
   }
 
@@ -772,7 +778,9 @@ class AWSBedrockService extends AIProviderBase {
     maxToolIterations: number;
     usage: TurnUsage;
   }> {
-    const usage: TurnUsage = { promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0 };
+    const usage: TurnUsage = { promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0, contextTokens: 0 };
+    // Only calls that actually ran: not the structured-output schema tool, and
+    // not a call in a final response that stopped for another reason.
     const allToolCalls: ToolCall[] = [];
     const allToolResults: any[] = [];
     const structuredToolName = toBedrockConverseParams(providerConfig).structuredToolName;
@@ -793,6 +801,8 @@ class AWSBedrockService extends AIProviderBase {
       usage.completionTokens += turn.completionTokens;
       usage.cacheHitTokens += turn.cacheHitTokens;
       usage.cacheMissTokens += turn.cacheMissTokens;
+      // Each round re-sends the whole history, so the last request is the conversation's size.
+      usage.contextTokens = turn.contextTokens;
 
       const content = response.output?.message?.content || [];
       for (const b of content) {
@@ -809,7 +819,6 @@ class AWSBedrockService extends AIProviderBase {
       reasoning += split.reasoning;
       const toolUses = content.map((b) => b.toolUse).filter((t): t is ToolUseBlock => !!t?.name);
       messages.push({ role: "assistant", content });
-      allToolCalls.push(...toolUses.map((t) => this.toolUseToToolCall(t)));
 
       if (structuredToolName) {
         const structured = toolUses.find((t) => t.name === structuredToolName);
@@ -840,6 +849,7 @@ class AWSBedrockService extends AIProviderBase {
         };
       }
 
+      allToolCalls.push(...toolUses.map((t) => this.toolUseToToolCall(t)));
       const results: ContentBlock[] = [];
       for (const toolUse of toolUses) {
         const id = toolUse.toolUseId as string;
@@ -916,7 +926,7 @@ class AWSBedrockService extends AIProviderBase {
     let text = "";
     let reasoning = "";
     let finishReason = "end_turn";
-    let usage: TurnUsage = { promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0 };
+    let usage: TurnUsage = { promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0, contextTokens: 0 };
     const toolCalls: ToolCall[] = [];
     const thinkingBlocks: any[] = [];
     const blocks = new Map<number, { kind: "text" | "tool" | "reasoning"; id?: string; name?: string; json: string; reasoning: string; signature?: string; redacted?: string }>();
@@ -1083,6 +1093,7 @@ class AWSBedrockService extends AIProviderBase {
       totalTokens: usage.promptTokens + usage.completionTokens,
       cacheHitTokens: usage.cacheHitTokens,
       cacheMissTokens: usage.cacheMissTokens,
+      ...(usage.contextTokens > 0 ? { contextTokens: usage.contextTokens } : {}),
     };
   }
 
