@@ -5,6 +5,7 @@ import {
   deriveCredentialFields,
   normalizeAuthMethod,
   type ProviderAuthMethod,
+  type ProviderAwsConfig,
   type ProviderCredentialField,
   type ProviderOAuthConfig,
 } from "@reactory/server-modules/reactory-reactor/ai/providers/provider-auth";
@@ -13,6 +14,7 @@ import {
 interface ProviderAuthFieldsSource {
   authMethod?: string | null;
   oauth?: ProviderOAuthConfig | null;
+  aws?: ProviderAwsConfig | null;
   endpointUrl?: string | null;
   credentialRequirements?: string[] | null;
   credentialEnvVars?: Record<string, string> | null;
@@ -34,7 +36,23 @@ class ReactorProvidersResolver {
     return provider?.oauth ?? null;
   }
 
-  /** Credential inputs for the configure dialog; [] for OAUTH_DEVICE and NONE. */
+  /**
+   * The AWS settings, only for an AWS_SIGV4 provider and only for ADMIN users:
+   * the profile and role name the server's AWS identities, which other users
+   * have no need to see.
+   */
+  @property("ReactorProviderConfig", "aws")
+  ReactorProviderConfigAws(
+    provider: ProviderAuthFieldsSource,
+    _args: unknown,
+    context: Reactory.Server.IReactoryContext
+  ): ProviderAwsConfig | null {
+    if (normalizeAuthMethod(provider?.authMethod) !== "AWS_SIGV4") return null;
+    if (!context?.hasRole?.("ADMIN")) return null;
+    return provider?.aws ?? null;
+  }
+
+  /** Credential inputs for the configure dialog; [] for OAUTH_DEVICE, NONE and AWS_SIGV4. */
   @property("ReactorProviderConfig", "credentialFields")
   ReactorProviderConfigCredentialFields(provider: ProviderAuthFieldsSource): ProviderCredentialField[] {
     return deriveCredentialFields(provider ?? {});

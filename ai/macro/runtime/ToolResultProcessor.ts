@@ -6,7 +6,7 @@ import Reactory from '@reactorynet/reactory-core';
 import { ChatState } from '@reactory/server-modules/reactory-reactor/ai/openai/types/chat';
 
 export interface ToolResultProcessorOptions {
-  /** Maximum output size in characters/bytes before offloading to file. Default: 20000 */
+  /** Maximum output size in characters/bytes before offloading to file. Default: 40000 (about 10k tokens) */
   maxOutputSize?: number;
   /** Directory path to save output file to. Defaults to state workspace or os.tmpdir() */
   outputDir?: string;
@@ -497,7 +497,9 @@ export class ToolResultProcessor {
   }
 
   /**
-   * Universal default max output character limit for tool responses.
+   * Universal default max output character limit for tool responses: 40,000
+   * characters, about 10k tokens. A larger result is written to a file and the
+   * model gets a truncated view with the file's path.
    * Can be configured globally via REACTORY_TOOL_MAX_OUTPUT_SIZE environment variable.
    */
   public static getDefaultMaxOutputSize(): number {
@@ -505,7 +507,7 @@ export class ToolResultProcessor {
       const parsed = parseInt(process.env.REACTORY_TOOL_MAX_OUTPUT_SIZE, 10);
       if (!isNaN(parsed) && parsed > 0) return parsed;
     }
-    return 20000;
+    return 40000;
   }
 
   /**

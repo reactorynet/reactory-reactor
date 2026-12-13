@@ -1,7 +1,10 @@
+import { nextResponseLanguage, LanguagePreference, persistResponseLanguage } from './language/responseLanguage';
 import Reactory from "@reactorynet/reactory-core";
 import { service } from "@reactory/server-core/application/decorators/service";
 import AnthropicService from "./providers/AnthropicService";
 import OllamaAIService from "./providers/OllamaAIService";
+// Type only: the service (and the AWS SDK it loads) comes in through dependency injection.
+import type AWSBedrockService from "./providers/AWSBedrockService";
 import {
   IOpenAIService,
   IReactorProviderService,
@@ -18,6 +21,7 @@ import ReactorConversationModel, {
   TReactorConversationDocument,
 } from "@reactory/server-modules/reactory-reactor/models/ReactorChatState";
 import AIPersonaProvider from "./AIPersonaProvider";
+import { toRequestPersona, withResolvedCredentials } from "./requestPersona";
 import { ReactorProviderConfig } from "../../types/model.types";
 import { parseStructuredContent } from "./providers/providerConfigTranslators";
 import ReactorMessageProcessingService from "./ReactorMessageProcessingService";
@@ -531,6 +535,7 @@ export interface IPendingClientToolCall {
     { id: "reactor.GoogleAIService@1.0.0", alias: "googleAIService" },
     { id: "reactor.AnthropicService@1.0.0", alias: "anthropicService" },
     { id: "reactor.OllamaAIService@1.0.0", alias: "ollamaService" },
+    { id: "reactor.AWSBedrockService@1.0.0", alias: "bedrockService" },
     { id: "reactor.ReactorProviderService@1.0.0", alias: "providerService" },
     {
       id: "reactor.ReactorMessageProcessingService@1.0.0",
@@ -574,6 +579,10 @@ export default class ReactorConversationService
   /** Ollama service for local Ollama model interactions */
   // @ts-ignore - injected via service dependencies
   private ollamaService: OllamaAIService;
+
+  /** Amazon Bedrock service (Converse API) for providerType "bedrock" providers */
+  // @ts-ignore - injected via service dependencies
+  private bedrockService: AWSBedrockService;
 
   /** Provider service for managing multiple AI providers and adapters */
   // @ts-ignore - injected via service dependencies
@@ -1411,11 +1420,35 @@ export default class ReactorConversationService
   }
 
   /**
+   * The conversation's context size after a turn, from the provider's usage, or
+   * `undefined` when the usage cannot tell (the caller then estimates it).
+   *
+   * Context size is what the model saw on its LAST request: its prompt plus its
+   * completion. For a single request that is `totalTokens`. A provider that runs
+   * its own tool loop makes many requests and sums their usage — right for cost,
+   * budgets and telemetry, which keep reading `totalTokens`, but not a context
+   * size: a 101-call loop summed to 3.9M tokens against a 1M budget, the
+   * conversation was recorded at 3.9M, and every later tool result was refused
+   * as over budget. Such a provider reports the last request as `contextTokens`.
+   * A loop completion that does not (it lists `executed_tool_calls`, so it made
+   * more than one request) yields `undefined` rather than its summed total.
+   */
+  static contextTokensFromUsage(response: any): number | undefined {
+    const usage = response?.usage;
+    if (!usage) return undefined;
+    const contextTokens = usage.contextTokens ?? usage.context_tokens;
+    if (typeof contextTokens === "number" && contextTokens > 0) return contextTokens;
+    const executed = response?.choices?.[0]?.message?.executed_tool_calls;
+    if (Array.isArray(executed) && executed.length > 0) return undefined;
+    return usage.totalTokens || usage.total_tokens;
+  }
+
+  /**
    * Calculate and update the token count for a conversation.
    *
    * When providerReportedTokens is supplied (and > 0), uses that value directly
-   * via $set — the provider's totalTokens already represents the full conversation
-   * context size as seen by the model. Falls back to the MongoDB aggregation
+   * via $set — it is the conversation's context size as the model last saw it
+   * (see `contextTokensFromUsage`). Falls back to the MongoDB aggregation
    * pipeline with chars/4 heuristic when provider usage is unavailable.
    */
   private async updateConversationTokenCount(
@@ -2040,8 +2073,8 @@ export default class ReactorConversationService
     const tempConversationId = new ObjectId();
 
     // Build a minimal persona for the summary call
-    const summaryPersona = {
-      ...await this.personaProvider.getPersona(conversation.personaId),
+    let summaryPersona: IAIPersona = {
+      ...toRequestPersona(await this.personaProvider.getPersona(conversation.personaId)),
       tools: [],
       macros: [],
       resources: [],
@@ -2081,15 +2114,7 @@ export default class ReactorConversationService
         provider,
         summaryPersona.config,
       );
-      if (resolvedCreds.source !== 'none' && resolvedCreds.source !== 'persona') {
-        summaryPersona.config = {
-          ...summaryPersona.config,
-          apiKey: resolvedCreds.apiKey || summaryPersona.config?.apiKey,
-          apiOrg: resolvedCreds.organization || summaryPersona.config?.apiOrg,
-          apiBaseURL: resolvedCreds.endpoint || summaryPersona.config?.apiBaseURL,
-          apiKeyProvider: resolvedCreds.apiKeyProvider,
-        };
-      }
+      summaryPersona = withResolvedCredentials(summaryPersona, resolvedCreds);
 
       const response = await this.executeProviderChat(
         provider,
@@ -5691,6 +5716,7 @@ export default class ReactorConversationService
        * preventing the current turn from being sent to the model twice.
        */
       currentTurnMessageId?: string;
+      responseLanguageState?: import('./language/responseLanguage').ResponseLanguageState;
     }
   ): Promise<any> {
     // Capability gate: fail fast (and clearly) when structured output is requested
@@ -5721,12 +5747,18 @@ export default class ReactorConversationService
     // truth here closes that class of bug for every caller.
     const routedPersona = await this.resolveRoutedPersona(provider, persona);
 
+    // Route by provider type where the type has a dedicated service, so a
+    // gateway registered as providerType "anthropic" reaches AnthropicService
+    // and every providerType "bedrock" provider reaches AWSBedrockService.
+    const serviceType =
+      (await this.providerService.resolveServiceType?.(provider)) ?? provider?.toLowerCase();
+
     const llmStartTime = Date.now();
     try {
-      switch (provider?.toLowerCase()) {
+      switch (serviceType) {
         case "ollama":
           // Ollama uses the native Ollama Node SDK via OllamaAIService
-          await this.ollamaService.initialize(chatSessionId, routedPersona);
+          await this.ollamaService.initialize(chatSessionId, routedPersona, chatArgs.responseLanguageState);
           this.ollamaService.excludeInFlightTurn(chatArgs.currentTurnMessageId);
           return await this.ollamaService.chat({
             ...chatArgs,
@@ -5735,15 +5767,26 @@ export default class ReactorConversationService
 
         case "google":
           // Google AI service implementation
-          await this.googleAIService.initialize(chatSessionId, routedPersona);
+          await this.googleAIService.initialize(chatSessionId, routedPersona, chatArgs.responseLanguageState);
           this.googleAIService.excludeInFlightTurn(chatArgs.currentTurnMessageId);
           return await this.googleAIService.chat({
             ...chatArgs,
             persistState: false, // Don't persist here since we handle it in ReactorConversationService
           });
+        case "bedrock":
+          // Amazon Bedrock (any providerType "bedrock" provider, e.g. one per region)
+          if (!this.bedrockService) {
+            throw new Error("The Amazon Bedrock service is not available on this server.");
+          }
+          await this.bedrockService.initialize(chatSessionId, routedPersona, chatArgs.responseLanguageState);
+          this.bedrockService.excludeInFlightTurn(chatArgs.currentTurnMessageId);
+          return await this.bedrockService.chat({
+            ...chatArgs,
+            persistState: false, // Don't persist here since we handle it in ReactorConversationService
+          });
         case "anthropic":
           // Anthropic service implementation
-          await this.anthropicService.initialize(chatSessionId, routedPersona);
+          await this.anthropicService.initialize(chatSessionId, routedPersona, chatArgs.responseLanguageState);
           this.anthropicService.excludeInFlightTurn(chatArgs.currentTurnMessageId);
           return await this.anthropicService.chat({
             ...chatArgs,
@@ -5751,7 +5794,7 @@ export default class ReactorConversationService
           });
         default:
           // x-ai, openai, copilot, and azure-openai use the same OpenAI-compatible service
-          await this.openaiService.initialize(chatSessionId, routedPersona);
+          await this.openaiService.initialize(chatSessionId, routedPersona, chatArgs.responseLanguageState);
           this.openaiService.excludeInFlightTurn(chatArgs.currentTurnMessageId);
           return await this.openaiService.chat({
             ...chatArgs,
@@ -6236,6 +6279,8 @@ export default class ReactorConversationService
   }
 
   async sendMessage(args: {
+    language?: string;
+    languagePreference?: LanguagePreference;
     personaId?: string;
     chatSessionId?: string;
     message: string | any;
@@ -6281,6 +6326,8 @@ export default class ReactorConversationService
   }
 
   private async sendMessageUnlocked(args: {
+    language?: string;
+    languagePreference?: LanguagePreference;
     personaId?: string;
     chatSessionId?: string;
     message: string | any;
@@ -6324,6 +6371,12 @@ export default class ReactorConversationService
       providerConfig,
     } = args;
     const { user } = this.context;
+    // Validate request preference before any transcript side effects.
+    nextResponseLanguage(undefined, {
+      language: args.language, languagePreference: args.languagePreference,
+      role: args.role, continueAfterTools: args.continueAfterTools,
+    }, (user as any)?.il8n?.locale || 'en');
+
 
     // Budget gate, before any provider work is done or tokens are spent. Placed
     // after persona/session resolution so the refusal can be logged against the
@@ -6434,16 +6487,11 @@ export default class ReactorConversationService
           storedProviderId
         );
         // Apply overrides: if caller specified a different model/provider, use it
-        const hasOverride = effectiveModelId !== persona.modelId || provider !== persona.providerId;
-        const effectivePersona = hasOverride
-          ? { ...persona, modelId: effectiveModelId, providerId: provider }
-          : persona;
-
-        // if we added a persona model / provider override we need to 
-        // remove the persona.config since it may contain provider/model specific settings that are no longer valid.
-        if (hasOverride) {
-          delete effectivePersona.config;
-        }
+        // A copy owned by this request: `persona` can be the registry's shared
+        // object, and the credentials resolved below belong to this user only.
+        // With a model / provider override the persona's config is dropped, since
+        // it holds settings for the persona's own model and provider.
+        let effectivePersona = toRequestPersona(persona, { modelId: effectiveModelId, providerId: provider });
 
         // Save message to conversation history
         let conversation;
@@ -6932,6 +6980,30 @@ export default class ReactorConversationService
           await this.updateConversationTokenCount(conversation._id.toString());
         }
 
+        // Persist separately from history so compaction, persona changes and
+        // server-owned tool continuations retain language without prompt drift.
+        let previousLanguageState = (conversation as any).responseLanguageState;
+        let inheritedLanguage: string | undefined;
+        if (!previousLanguageState?.uiLanguage && parentSessionId) {
+          const parent = await ReactorConversationModel.findOne({
+            _id: parentSessionId, user: this.context.user._id, ...this.conversationReadScope(),
+          }).exec();
+          if (parent) {
+            previousLanguageState = (parent as any).responseLanguageState;
+            inheritedLanguage = previousLanguageState?.responseLanguage;
+          }
+        }
+        const responseLanguageState = nextResponseLanguage(
+          previousLanguageState?.uiLanguage ? previousLanguageState : undefined,
+          { language: args.language, languagePreference: args.languagePreference, role, continueAfterTools, message },
+          (this.context.user as any)?.il8n?.locale || 'en',
+        );
+        if (inheritedLanguage && args.language == null && args.languagePreference == null) {
+          responseLanguageState.responseLanguage = inheritedLanguage;
+        }
+        await persistResponseLanguage(ReactorConversationModel, conversation._id, this.context.user._id, responseLanguageState);
+        (conversation as any).responseLanguageState = responseLanguageState;
+
         // Get provider adapter
         const adapter = await this.providerService.getAdapter(provider);
 
@@ -6964,18 +7036,7 @@ export default class ReactorConversationService
           effectivePersona.config,
           providerAuthOverride
         );
-        if (resolvedCreds.source !== "none" && resolvedCreds.source !== "persona") {
-          effectivePersona.config = {
-            ...effectivePersona.config,
-            apiKey: resolvedCreds.apiKey || effectivePersona.config?.apiKey,
-            apiOrg: resolvedCreds.organization || effectivePersona.config?.apiOrg,
-            apiBaseURL: resolvedCreds.endpoint || effectivePersona.config?.apiBaseURL,
-            // Present only for a source that issues short-lived keys: lets
-            // OpenAIService fetch a current key per request instead of pinning
-            // this snapshot.
-            apiKeyProvider: resolvedCreds.apiKeyProvider,
-          };
-        }
+        effectivePersona = withResolvedCredentials(effectivePersona, resolvedCreds);
 
         let response = await this.executeProviderChat(
           provider,
@@ -7000,8 +7061,11 @@ export default class ReactorConversationService
             streamingMode,
             providerConfig,
             currentTurnMessageId: persistedTurnId,
+            responseLanguageState,
           }
         );
+
+        if (response) response.responseLanguage = responseLanguageState.responseLanguage;
 
         // Process AI response and update conversation history
         response = await this.processAIResponse(
@@ -8153,10 +8217,15 @@ export default class ReactorConversationService
         // Per-item so the mirror can receive the same object as the fallback.
         const assistantHistoryItem = {
           id: new ObjectId(),
+          responseLanguage: response?.responseLanguage || conversation.responseLanguageState?.responseLanguage,
           response, // add the original response for debugging
           role: responseMessage?.role,
           content: responseMessage?.content,
           thinking,
+          // Verbatim signed reasoning blocks (Anthropic, Bedrock Claude). A
+          // provider must replay them on the next tool turn, so they are saved
+          // with the turn; the message store keeps them in `thinking_blocks`.
+          thinking_blocks: responseMessage?.thinking_blocks ?? response?.thinking_blocks ?? undefined,
           images,
           timestamp: new Date(),
           tool_calls: toolCallsWithStatus,
@@ -8192,9 +8261,13 @@ export default class ReactorConversationService
         );
       }
 
-      // Update token count after adding AI response — prefer provider-reported usage
-      const providerTotalTokens = response?.usage?.totalTokens || (response?.usage as any)?.total_tokens;
-      await this.updateConversationTokenCount(conversation._id.toString(), providerTotalTokens);
+      // Update token count after adding AI response — prefer provider-reported usage.
+      // The conversation's size, not what the turn cost: a provider-side tool loop
+      // sums its requests (see `contextTokensFromUsage`).
+      await this.updateConversationTokenCount(
+        conversation._id.toString(),
+        ReactorConversationService.contextTokensFromUsage(response),
+      );
 
       // Record AI usage telemetry event
       try {
@@ -8335,6 +8408,7 @@ export default class ReactorConversationService
         id: response.id || new ObjectId().toString(),
         role: msg.role,
         content: msg.content,
+        responseLanguage: response.responseLanguage || conversation.responseLanguageState?.responseLanguage,
         thinking: response.reasoning || response.__reasoning || undefined,
         images: resolveImageUrls(response.images || response.__images) || undefined,
         timestamp: new Date(),
@@ -8547,6 +8621,78 @@ export default class ReactorConversationService
     };
   }
 
+  /**
+   * The error a tool call gets when the conversation is over its context budget.
+   *
+   * That is NOT a macro failure, and refusing does not reduce the conversation, so it
+   * is a clean refusal attributed to the conversation. Given `resultTokens`, the macro
+   * already ran and only its result is withheld; without, the macro was not run.
+   *
+   * There is intentionally NO truncation/compaction here. The conversation was already under
+   * budget when this turn was dispatched (`sendMessage` reduces before dispatch), so an
+   * over-budget state mid-turn means it grew *during* the turn. Truncating from inside tool
+   * execution is unsafe: `truncateConversationHistory` keeps a contiguous recent suffix and
+   * then drops leading non-user messages, so in a tool-heavy turn it can archive the
+   * assistant message that owns the *in-flight* tool call and orphan this very result. The
+   * anchor loop in that method pops from the front with no lower bound, so the in-flight
+   * exchange is not protected. Recovery belongs in the pre-dispatch path, where the boundary
+   * is known; here we fail cleanly and attribute the condition correctly.
+   */
+  private async conversationBudgetRefusal(input: {
+    macro: string;
+    chatSessionId: string;
+    conversationTokens: number;
+    conversationBudget?: number | null;
+    resultTokens?: number;
+  }): Promise<Error> {
+    const { macro, chatSessionId, conversationTokens, conversationBudget, resultTokens } = input;
+    const ran = resultTokens !== undefined;
+
+    this.sessionLog("warn", ran
+      ? "Tool result does not fit the conversation's context budget"
+      : "Conversation is over its context budget; tool call refused before it ran", {
+      macro,
+      chatSessionId,
+      cachedConversationTokens: conversationTokens,
+      conversationMaxTokens: conversationBudget,
+      resultTokens,
+    }, chatSessionId);
+
+    // Recompute rather than trusting the loaded document's cached tokenCount. A failure here
+    // must not surface as a macro error — the condition is still the conversation's budget.
+    let freshTokens = conversationTokens;
+    let freshMaxTokens: number | null = conversationBudget ?? null;
+    try {
+      const fresh = await this.updateTokenCountAndCheckLimits(chatSessionId);
+      freshTokens = fresh.currentTokens;
+      freshMaxTokens = fresh.maxTokens ?? conversationBudget ?? null;
+    } catch (freshErr: any) {
+      this.sessionLog("error", "Failed to recompute conversation token count while over budget", {
+        macro,
+        chatSessionId,
+        error: freshErr?.message,
+      }, chatSessionId);
+    }
+
+    const budgetMessage = ran
+      ? `Conversation ${chatSessionId} is over its context budget. ` +
+        `Conversation tokens: ${freshTokens}, result tokens: ${resultTokens}, conversation budget: ${freshMaxTokens}. ` +
+        `Macro ${macro} ran, but its result does not fit and was not added; do not run it again to see the result. ` +
+        `This is a conversation context-limit condition, not a macro failure.`
+      : `Conversation ${chatSessionId} is over its context budget. ` +
+        `Conversation tokens: ${freshTokens}, conversation budget: ${freshMaxTokens}. ` +
+        `Macro ${macro} was not run. ` +
+        `This is a conversation context-limit condition, not a macro failure.`;
+    this.sessionLog("error", budgetMessage, {
+      macro,
+      chatSessionId,
+      currentTokens: freshTokens,
+      resultTokens,
+      conversationMaxTokens: freshMaxTokens,
+    }, chatSessionId);
+    return new Error(budgetMessage);
+  }
+
   async executeMacro(args: {
     macro: string;
     personaId: string;
@@ -8640,14 +8786,36 @@ export default class ReactorConversationService
         }
       }
 
-      // Execute the macro
-      if (callId) {
-        await this.updateToolCallStatus(chatSessionId, callId, 'running');
-      }
-
       const macroFunction = this.macroService.getMacro(macroDef.name);
       if (!macroFunction) {
         throw new Error(`Macro ${macro} not found in macro registry`);
+      }
+
+      // Is the *conversation* already over its context budget? Asked BEFORE the
+      // macro runs. It used to be asked only after, so a refused call had already
+      // executed: a shell command ran, had its side effects, and its output was
+      // thrown away. A conversation with no room left refuses without running.
+      const conversationBudget = conversation.maxTokens;
+      const conversationTokens = (conversation as any).tokenCount ?? 0;
+      const conversationDecision = ReactorConversationService.evaluateToolResultBudget({
+        macro,
+        chatSessionId,
+        resultTokens: 0,
+        conversationTokens,
+        conversationMaxTokens: conversationBudget,
+      });
+      if (!conversationDecision.allowResult && conversationDecision.reason === "conversation-over-budget") {
+        throw await this.conversationBudgetRefusal({
+          macro,
+          chatSessionId,
+          conversationTokens,
+          conversationBudget,
+        });
+      }
+
+      // Execute the macro
+      if (callId) {
+        await this.updateToolCallStatus(chatSessionId, callId, 'running');
       }
 
       // Snapshot `vars` BEFORE the macro runs. Macros receive `conversation` as their
@@ -8675,12 +8843,13 @@ export default class ReactorConversationService
       // Question 2 is not a macro failure, and refusing the result did nothing to reduce
       // the conversation — it just disabled every tool while the conversation stayed over
       // budget. That misattribution is the defect these guards used to cause.
+      //
+      // A conversation already over its budget was refused above, before the macro ran.
+      // What can still happen here is a result that does not fit the room that was left.
       const resultString = JSON.stringify(result);
       const resultTokens = await this.chunkingService.estimateTokenCount(
         resultString
       );
-      const conversationBudget = conversation.maxTokens;
-      const conversationTokens = (conversation as any).tokenCount ?? 0;
 
       const resultDecision = ReactorConversationService.evaluateToolResultBudget({
         macro,
@@ -8705,54 +8874,18 @@ export default class ReactorConversationService
       }
 
       if (!resultDecision.allowResult && resultDecision.reason === "conversation-over-budget") {
-        // The conversation is over its budget. That is NOT a macro failure, and refusing this
-        // result does not reduce the conversation — so this is deliberately a clean refusal.
-        //
-        // There is intentionally NO truncation/compaction here. The conversation was already under
-        // budget when this turn was dispatched (`sendMessage` reduces before dispatch), so an
-        // over-budget state mid-turn means it grew *during* the turn. Truncating from inside tool
-        // execution is unsafe: `truncateConversationHistory` keeps a contiguous recent suffix and
-        // then drops leading non-user messages, so in a tool-heavy turn it can archive the
-        // assistant message that owns the *in-flight* tool call and orphan this very result. The
-        // anchor loop in that method pops from the front with no lower bound, so the in-flight
-        // exchange is not protected. Recovery belongs in the pre-dispatch path, where the boundary
-        // is known; here we fail cleanly and attribute the condition correctly.
-        this.sessionLog("warn", "Conversation is over its context budget during tool execution", {
+        // The conversation had room when the call started, but not for this result. The
+        // macro HAS run, so the refusal says so: a model told only "over budget" may run a
+        // side-effecting command again. The result is still withheld, because the AUTO tool
+        // loop sends the next request without the pre-dispatch reduction `sendMessage` does,
+        // and a history past its budget may be rejected by the provider.
+        throw await this.conversationBudgetRefusal({
           macro,
           chatSessionId,
-          cachedConversationTokens: conversationTokens,
-          conversationMaxTokens: conversationBudget,
+          conversationTokens,
+          conversationBudget,
           resultTokens,
-        }, chatSessionId);
-
-        // Recompute rather than trusting the loaded document's cached tokenCount. A failure here
-        // must not surface as a macro error — the condition is still the conversation's budget.
-        let freshTokens = conversationTokens;
-        let freshMaxTokens: number | null = conversationBudget ?? null;
-        try {
-          const fresh = await this.updateTokenCountAndCheckLimits(chatSessionId);
-          freshTokens = fresh.currentTokens;
-          freshMaxTokens = fresh.maxTokens ?? conversationBudget ?? null;
-        } catch (freshErr: any) {
-          this.sessionLog("error", "Failed to recompute conversation token count while over budget", {
-            macro,
-            chatSessionId,
-            error: freshErr?.message,
-          }, chatSessionId);
-        }
-
-        const budgetMessage =
-          `Conversation ${chatSessionId} is over its context budget. ` +
-          `Conversation tokens: ${freshTokens}, result tokens: ${resultTokens}, conversation budget: ${freshMaxTokens}. ` +
-          `This is a conversation context-limit condition, not a macro failure.`;
-        this.sessionLog("error", budgetMessage, {
-          macro,
-          chatSessionId,
-          currentTokens: freshTokens,
-          resultTokens,
-          conversationMaxTokens: freshMaxTokens,
-        }, chatSessionId);
-        throw new Error(budgetMessage);
+        });
       }
 
       // Build a content string that includes the actual result data so the AI
@@ -11728,6 +11861,8 @@ export default class ReactorConversationService
   }
 
   async startChatSession(args: {
+    language?: string;
+    languagePreference?: LanguagePreference;
     personaId: string;
     macros: Partial<MacroComponentDefinition<unknown>>[];
     tools: Partial<MacroToolDefinition>[];
@@ -11772,6 +11907,13 @@ export default class ReactorConversationService
         );
         throw new Error("Failed to create new conversation");
       }
+
+      const responseLanguageState = nextResponseLanguage(
+        (conversation as any).responseLanguageState?.uiLanguage ? (conversation as any).responseLanguageState : undefined, {
+        language: args.language, languagePreference: args.languagePreference, role: 'user',
+      }, (this.context.user as any)?.il8n?.locale || 'en');
+      await persistResponseLanguage(ReactorConversationModel, conversation._id, this.context.user._id, responseLanguageState);
+      (conversation as any).responseLanguageState = responseLanguageState;
 
       // Apply model/provider overrides if specified
       let modelOrProviderChanged = false;

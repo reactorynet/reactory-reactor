@@ -341,7 +341,15 @@ class ReactorProjectServiceImpl implements ReactorProjectService {
     throw new Error("Method not implemented.");
   }
 
-  async getProjects(filter?: Partial<PagedFilter>): Promise<PageReactorProjectResult> {
+  /**
+   * Lists projects. `scope` is an extra Mongo filter ANDed with the query; the
+   * GraphQL resolvers pass `projectScopeFilter(context)` (services/reactor/access.ts)
+   * so a caller only sees their tenant's projects. Internal callers omit it.
+   */
+  async getProjects(
+    filter?: Partial<PagedFilter>,
+    scope?: Record<string, any> | null
+  ): Promise<PageReactorProjectResult> {
     let query: any = filter?.comparitor || {};
     const search = filter?.search || "";
     const page = filter?.paging?.page || 1;
@@ -383,6 +391,10 @@ class ReactorProjectServiceImpl implements ReactorProjectService {
         ...query,
         status: filter.status,
       };
+    }
+
+    if (scope) {
+      query = { $and: [query, scope] };
     }
 
     const total = await ReactorProjectModel.countDocuments(query);
@@ -442,7 +454,14 @@ class ReactorProjectServiceImpl implements ReactorProjectService {
     };
   }
 
-  async getProject(idOrPath: string): Promise<Partial<IReactorProject>> {
+  /**
+   * Resolves a project by ObjectId string, FQN, name or repo path. `scope`
+   * limits the match as in `getProjects`; a project outside it resolves to null.
+   */
+  async getProject(
+    idOrPath: string,
+    scope?: Record<string, any> | null
+  ): Promise<Partial<IReactorProject>> {
     let query: any = {};
     if (ObjectId.isValid(idOrPath)) {
       query = { _id: new ObjectId(idOrPath) };
@@ -450,6 +469,9 @@ class ReactorProjectServiceImpl implements ReactorProjectService {
       query = {
         $or: [{ fqn: idOrPath }, { name: idOrPath }, { repoPath: idOrPath }],
       };
+    }
+    if (scope) {
+      query = { $and: [query, scope] };
     }
     return ReactorProjectModel.findOne(query, {
       _id: 1,
@@ -1294,6 +1316,8 @@ class ReactorProjectServiceImpl implements ReactorProjectService {
     settingKey?: string;
     options?: any;
     syncSchedule?: string;
+    /** Tenant that owns the source; stamped on a new record only. */
+    client?: unknown;
   }): Promise<Partial<IReactorProject>> {
     const { nameSpace, name, scheme, sourceKey } = input;
     if (!nameSpace || !name) throw new Error("registerExternalSource requires nameSpace and name");
@@ -1353,6 +1377,7 @@ class ReactorProjectServiceImpl implements ReactorProjectService {
     }
 
     spec.graphRootId = nodeId(projectLogicalKey(spec));
+    if (input.client) (spec as any).client = input.client;
     const created = await this.createProject(spec);
     this.context.info(`registerExternalSource: registered ${scheme} source ${spec.fqn}`);
     return created;
@@ -1368,13 +1393,19 @@ class ReactorProjectServiceImpl implements ReactorProjectService {
     return schemes;
   }
 
-  /** Lists registered external sources with their sync state. */
-  async listExternalSources(): Promise<Array<Partial<IReactorProject>>> {
+  /**
+   * Lists registered external sources with their sync state. `scope` limits
+   * the list as in `getProjects`.
+   */
+  async listExternalSources(
+    scope?: Record<string, any> | null
+  ): Promise<Array<Partial<IReactorProject>>> {
     try {
-      return ((await ReactorProjectModel.find({
+      const sources: Record<string, any> = {
         source: { $exists: true, $ne: null },
         "source.scheme": { $exists: true, $ne: null },
-      })
+      };
+      return ((await ReactorProjectModel.find(scope ? { $and: [sources, scope] } : sources)
         .select({
           _id: 1, name: 1, nameSpace: 1, version: 1, fqn: 1, source: 1,
           lastSync: 1, indexingJobId: 1, projectStatus: 1, graphRootId: 1,

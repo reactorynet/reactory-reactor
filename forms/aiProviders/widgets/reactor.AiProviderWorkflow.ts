@@ -191,6 +191,15 @@ const AiProviderWorkflow = (props: IAiProviderWorkflowProps): IAiProviderWorkflo
       };
       if (source.oauth.audience) input.oauth.audience = `${source.oauth.audience}`.trim();
     }
+    // AWS settings only for AWS_SIGV4, rebuilt the same way; blank optional
+    // fields are left out so the server's normaliser sees only what was set.
+    if (source.authMethod === 'AWS_SIGV4' && source.aws && typeof source.aws === 'object') {
+      input.aws = { region: `${source.aws.region || ''}`.trim() };
+      for (const key of ['profile', 'roleArn', 'roleSessionName']) {
+        const value = `${source.aws[key] || ''}`.trim();
+        if (value) input.aws[key] = value;
+      }
+    }
 
     // Provider id is immutable once created.
     if (isEdit) delete input.id;

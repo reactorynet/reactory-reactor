@@ -387,6 +387,7 @@ class OllamaAIService extends AIProviderBase {
         undefined,
         ids
       );
+      (completionEvent.data as any).responseLanguage = this.responseLanguageState?.responseLanguage;
       await this.streamingTransportManager.sendEventToSession(sessionId, completionEvent);
     }
 

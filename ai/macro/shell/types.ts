@@ -45,7 +45,8 @@ export interface ShellCommandProps {
   shell?: "/bin/bash" | "/bin/zsh";
   /**
    * Maximum character threshold before stdout is piped to a tmp file
-   * @default 20000
+   * (about 10k tokens at the default)
+   * @default 40000
    * @example 50000
    */
   maxOutputSize?: number;

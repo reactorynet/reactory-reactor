@@ -124,6 +124,33 @@ const discoveryCache = new Map<string, { metadata: AuthorizationServerMetadata; 
 const pendingSignIns = new Map<string, PendingDeviceSignIn>();
 const accessTokenCache = new Map<string, CachedAccessToken>();
 const refreshInFlight = new Map<string, Promise<string>>();
+/**
+ * Bumped whenever a user's sign-in to a provider is cleared (sign-out, a
+ * revoked refresh token). A refresh or device poll that started under an older
+ * generation must not store or cache what it gets back: dropping its entry from
+ * `refreshInFlight` does not stop it.
+ */
+const signInGenerations = new Map<string, number>();
+
+const generationOf = (key: string): number => signInGenerations.get(key) ?? 0;
+
+/**
+ * Runs `fn` after every earlier holder for the same key has finished. Sign-out
+ * and the store step of a refresh or device poll take it, so a store can never
+ * land between a sign-out's removal and its cache clear (or the reverse).
+ */
+const signInLocks = new Map<string, Promise<unknown>>();
+async function withSignInLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const previous = signInLocks.get(key) ?? Promise.resolve();
+  const run = previous.then(fn);
+  const tail = run.catch(() => undefined);
+  signInLocks.set(key, tail);
+  try {
+    return await run;
+  } finally {
+    if (signInLocks.get(key) === tail) signInLocks.delete(key);
+  }
+}
 
 /** Cache key for one user's sign-in to one provider. */
 export function signInKey(userId: string, providerId: string): string {
@@ -141,6 +168,7 @@ export function resetProviderDeviceAuthState(): void {
   pendingSignIns.clear();
   accessTokenCache.clear();
   refreshInFlight.clear();
+  signInGenerations.clear();
 }
 
 /** True while a device sign-in is pending for this user and provider. */
@@ -148,9 +176,13 @@ export function hasPendingSignIn(userId: string, providerId: string): boolean {
   return pendingSignIns.has(signInKey(userId, providerId));
 }
 
-/** Drops the pending sign-in, cached access token and in-flight refresh. */
+/**
+ * Drops the pending sign-in, cached access token and in-flight refresh, and
+ * invalidates any refresh or poll still running for this user and provider.
+ */
 export function clearProviderSignInState(userId: string, providerId: string): void {
   const key = signInKey(userId, providerId);
+  signInGenerations.set(key, generationOf(key) + 1);
   pendingSignIns.delete(key);
   accessTokenCache.delete(key);
   refreshInFlight.delete(key);
@@ -551,29 +583,37 @@ export async function pollDeviceSignIn(args: {
     }
   }
 
-  pendingSignIns.delete(key);
-  if (!tokens.refreshToken) {
-    return {
-      state: "ERROR",
-      message:
-        `${provider.name} did not issue a refresh token, so the sign-in cannot be kept. ` +
-        "Ask an administrator to add the offline_access scope to the provider.",
-    };
-  }
+  const refreshToken = tokens.refreshToken;
+  return withSignInLock(key, async (): Promise<ProviderSignInPollOutcome> => {
+    // A sign-out (or a newer start) while the token request was out replaced or
+    // dropped this pending entry: the sign-in it would store was cancelled.
+    if (pendingSignIns.get(key) !== pending) {
+      return { state: "ERROR", message: `The sign-in to ${provider.name} was cancelled. Start the sign-in again.` };
+    }
+    pendingSignIns.delete(key);
+    if (!refreshToken) {
+      return {
+        state: "ERROR",
+        message:
+          `${provider.name} did not issue a refresh token, so the sign-in cannot be kept. ` +
+          "Ask an administrator to add the offline_access scope to the provider.",
+      };
+    }
 
-  // The account-default flag is stored in clear; read it even if the old entry cannot be decrypted.
-  const wasDefault = propsObject(findAuthentication(user, provider.id))?.isDefault === true;
-  await storeSignIn(user, provider.id, {
-    refreshToken: tokens.refreshToken,
-    accessToken: tokens.accessToken,
-    accessTokenExpiresAt: tokens.accessTokenExpiresAt,
-    refreshExpiresAt: tokens.refreshExpiresAt,
-    signedInAs: signedInAsFrom(tokens.idToken, tokens.accessToken),
-    isDefault: wasDefault,
+    // The account-default flag is stored in clear; read it even if the old entry cannot be decrypted.
+    const wasDefault = propsObject(findAuthentication(user, provider.id))?.isDefault === true;
+    await storeSignIn(user, provider.id, {
+      refreshToken,
+      accessToken: tokens.accessToken,
+      accessTokenExpiresAt: tokens.accessTokenExpiresAt,
+      refreshExpiresAt: tokens.refreshExpiresAt,
+      signedInAs: signedInAsFrom(tokens.idToken, tokens.accessToken),
+      isDefault: wasDefault,
+    });
+    accessTokenCache.delete(key);
+    cacheAccessToken(key, tokens.accessToken, tokens.accessTokenExpiresAt);
+    return { state: "COMPLETE" };
   });
-  accessTokenCache.delete(key);
-  cacheAccessToken(key, tokens.accessToken, tokens.accessTokenExpiresAt);
-  return { state: "COMPLETE" };
 }
 
 // ── Access tokens for requests ────────────────────────────────────────────────
@@ -586,6 +626,7 @@ async function refreshAccessToken(args: {
   const { userId, provider, loadUser } = args;
   const key = signInKey(userId, provider.id);
   const signInAgain = () => new ProviderSignInError(`Sign in to ${provider.name} again.`);
+  const generation = generationOf(key);
 
   const user = await loadUser();
   const stored = readStoredSignIn(user, provider.id);
@@ -625,19 +666,40 @@ async function refreshAccessToken(args: {
     );
   }
 
-  await storeSignIn(user, provider.id, {
-    // Keep the old refresh token unless the IdP rotated it.
-    refreshToken: tokens.refreshToken ?? stored.refreshToken,
-    accessToken: tokens.accessToken,
-    accessTokenExpiresAt: tokens.accessTokenExpiresAt,
-    refreshExpiresAt: tokens.refreshExpiresAt ?? stored.refreshExpiresAt,
-    signedInAs: signedInAsFrom(tokens.idToken, tokens.accessToken) ?? stored.signedInAs,
-    isDefault: stored.isDefault,
+  // The sign-in may have changed while the token request was out. Write only
+  // over the sign-in this refresh started from, read again from a fresh user
+  // document and under the sign-in lock: saving the document loaded above
+  // would put back an entry that a sign-out has since removed.
+  return withSignInLock(key, async (): Promise<string> => {
+    const current = generationOf(key) === generation ? await loadUser() : null;
+    const now = readStoredSignIn(current, provider.id);
+    if (generationOf(key) !== generation || !current || !now?.refreshToken) {
+      accessTokenCache.delete(key);
+      throw signInAgain();
+    }
+    if (now.refreshToken !== stored.refreshToken) {
+      // Another server instance refreshed (or the user signed in again) first; keep what it stored.
+      if (now.accessToken && now.accessTokenExpiresAt && now.accessTokenExpiresAt - Date.now() > ACCESS_TOKEN_MIN_REMAINING_MS) {
+        cacheAccessToken(key, now.accessToken, now.accessTokenExpiresAt);
+        return now.accessToken;
+      }
+      throw new ProviderSignInError(`The sign-in to ${provider.name} changed while it was being renewed. Try again.`);
+    }
+
+    await storeSignIn(current, provider.id, {
+      // Keep the old refresh token unless the IdP rotated it.
+      refreshToken: tokens.refreshToken ?? stored.refreshToken,
+      accessToken: tokens.accessToken,
+      accessTokenExpiresAt: tokens.accessTokenExpiresAt,
+      refreshExpiresAt: tokens.refreshExpiresAt ?? stored.refreshExpiresAt,
+      signedInAs: signedInAsFrom(tokens.idToken, tokens.accessToken) ?? stored.signedInAs,
+      isDefault: now.isDefault,
+    });
+    // An access token without a stated lifetime is used for this request only.
+    accessTokenCache.delete(key);
+    cacheAccessToken(key, tokens.accessToken, tokens.accessTokenExpiresAt);
+    return tokens.accessToken;
   });
-  // An access token without a stated lifetime is used for this request only.
-  accessTokenCache.delete(key);
-  cacheAccessToken(key, tokens.accessToken, tokens.accessTokenExpiresAt);
-  return tokens.accessToken;
 }
 
 /**
@@ -689,26 +751,33 @@ export async function signOutDeviceSignIn(args: {
   user: AuthenticationOwner;
 }): Promise<boolean> {
   const { userId, provider, user } = args;
-  const stored = readStoredSignIn(user, provider.id);
-
-  if (stored?.refreshToken && provider.oauth?.issuer) {
-    try {
-      const metadata = await discoverAuthorizationServer(provider.oauth.issuer);
-      if (metadata.revocationEndpoint) {
-        await postForm(metadata.revocationEndpoint, {
-          token: stored.refreshToken,
-          token_type_hint: "refresh_token",
-          client_id: provider.oauth.clientId,
-        });
-      }
-    } catch {
-      // Best effort: the local sign-in is removed regardless.
-    }
-  }
-
-  if (findAuthentication(user, provider.id)) {
-    await user.removeAuthentication(authKeyFor(provider.id));
-  }
+  const key = signInKey(userId, provider.id);
+  // Invalidate first, before any await: a refresh or poll that finishes while
+  // this runs must not store or cache tokens again.
   clearProviderSignInState(userId, provider.id);
-  return true;
+
+  return withSignInLock(key, async () => {
+    const stored = readStoredSignIn(user, provider.id);
+
+    if (stored?.refreshToken && provider.oauth?.issuer) {
+      try {
+        const metadata = await discoverAuthorizationServer(provider.oauth.issuer);
+        if (metadata.revocationEndpoint) {
+          await postForm(metadata.revocationEndpoint, {
+            token: stored.refreshToken,
+            token_type_hint: "refresh_token",
+            client_id: provider.oauth.clientId,
+          });
+        }
+      } catch {
+        // Best effort: the local sign-in is removed regardless.
+      }
+    }
+
+    if (findAuthentication(user, provider.id)) {
+      await user.removeAuthentication(authKeyFor(provider.id));
+    }
+    clearProviderSignInState(userId, provider.id);
+    return true;
+  });
 }

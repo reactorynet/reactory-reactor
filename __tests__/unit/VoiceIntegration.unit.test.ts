@@ -76,6 +76,24 @@ function createMockSpeechService() {
   };
 }
 
+const englishResolution = {
+  available: true, requestedLanguage: 'en', effectiveLanguage: 'en-US',
+  providerId: 'local', engine: 'kokoro', voiceId: 'af_heart', source: 'explicit', diagnostics: [] as string[],
+};
+
+/** ReactorVoiceService owns voice resolution and persona-aware synthesis since
+ * the language-aware routing change; the resolver no longer calls SpeechService
+ * directly for TTS. */
+function createMockVoiceService(resolution: any = englishResolution) {
+  return {
+    resolve: jest.fn<(...args: any[]) => Promise<any>>().mockResolvedValue(resolution),
+    synthesize: jest.fn<(...args: any[]) => Promise<any>>().mockResolvedValue({
+      resolution,
+      audio: { audioBuffer: Buffer.from('fake-audio-data'), duration: 2.0, format: 'wav', sampleRate: 24000 },
+    }),
+  };
+}
+
 function createMockContext(services: Record<string, any> = {}) {
   return {
     log: jest.fn(),
@@ -293,9 +311,11 @@ describe('Voice Integration - Phase 3', () => {
         }),
       };
 
+      const mockVoice = createMockVoiceService();
       const ctx = createMockContext({
         'speech.SpeechService@1.0.0': mockSpeech,
         'reactor.ReactorConversationService@1.0.0': mockConversationService,
+        'reactor.ReactorVoiceService@1.0.0': mockVoice,
       });
 
       const { default: ReactorChatResolver } = await import(
@@ -322,8 +342,56 @@ describe('Voice Integration - Phase 3', () => {
       expect(result.ttsEnabled).toBe(true);
       expect(result.sttEnabled).toBe(true);
       expect(result.voice).toBe('af_heart');
+      expect(result.engine).toBe('kokoro');
+      expect(result.speechAvailable).toBe(true);
       expect(result.ttsStreamUrl).toContain('ws://');
       expect(result.sttStreamUrl).toContain('ws://');
+      expect(mockVoice.resolve).toHaveBeenCalledWith(expect.objectContaining({ personaId: 'persona-1', voice: 'af_heart' }));
+    });
+
+    it('still starts the session, without a voice, when speech resolution fails', async () => {
+      const mockSpeech = createMockSpeechService();
+      const mockConversationService = {
+        startChatSession: jest.fn<(...args: any[]) => Promise<any>>().mockResolvedValue({ id: 'new-session-789' }),
+      };
+      const mockVoice = createMockVoiceService();
+      mockVoice.resolve.mockRejectedValue(new Error('Language-aware speech requires the updated reactory-speech module'));
+      const ctx = createMockContext({
+        'speech.SpeechService@1.0.0': mockSpeech,
+        'reactor.ReactorConversationService@1.0.0': mockConversationService,
+        'reactor.ReactorVoiceService@1.0.0': mockVoice,
+      });
+
+      const { default: ReactorChatResolver } = await import('../../graphql/resolvers/ReactorChat');
+      const result = await new ReactorChatResolver().ReactorStartVoiceSession(
+        null, { input: { personaId: 'persona-1', ttsEnabled: true, sttEnabled: true } }, ctx,
+      );
+
+      expect(result.__typename).toBe('ReactorVoiceSession');
+      expect(result.chatSessionId).toBe('new-session-789');
+      expect(result.sttEnabled).toBe(true);
+      expect(result.speechAvailable).toBe(false);
+      expect(result.voice).toBeNull();
+      expect(mockConversationService.startChatSession).toHaveBeenCalledTimes(1);
+      expect(ctx.warn).toHaveBeenCalledWith('Voice session speech resolution failed', expect.anything());
+    });
+
+    it('does not resolve a voice when TTS is disabled', async () => {
+      const mockVoice = createMockVoiceService();
+      const ctx = createMockContext({
+        'speech.SpeechService@1.0.0': createMockSpeechService(),
+        'reactor.ReactorConversationService@1.0.0': { startChatSession: jest.fn() },
+        'reactor.ReactorVoiceService@1.0.0': mockVoice,
+      });
+
+      const { default: ReactorChatResolver } = await import('../../graphql/resolvers/ReactorChat');
+      const result = await new ReactorChatResolver().ReactorStartVoiceSession(
+        null, { input: { personaId: 'persona-1', chatSessionId: 'existing', ttsEnabled: false } }, ctx,
+      );
+
+      expect(result.__typename).toBe('ReactorVoiceSession');
+      expect(result.speechAvailable).toBe(false);
+      expect(mockVoice.resolve).not.toHaveBeenCalled();
     });
 
     it('should attach to existing chat session when chatSessionId provided', async () => {
@@ -335,6 +403,7 @@ describe('Voice Integration - Phase 3', () => {
       const ctx = createMockContext({
         'speech.SpeechService@1.0.0': mockSpeech,
         'reactor.ReactorConversationService@1.0.0': mockConversationService,
+        'reactor.ReactorVoiceService@1.0.0': createMockVoiceService(),
       });
 
       const { default: ReactorChatResolver } = await import(
@@ -386,9 +455,11 @@ describe('Voice Integration - Phase 3', () => {
         }),
       };
 
+      const mockVoice = createMockVoiceService();
       const ctx = createMockContext({
         'speech.SpeechService@1.0.0': mockSpeech,
         'reactor.ReactorConversationService@1.0.0': mockConversationService,
+        'reactor.ReactorVoiceService@1.0.0': mockVoice,
       });
 
       const { default: ReactorChatResolver } = await import(
@@ -425,12 +496,16 @@ describe('Voice Integration - Phase 3', () => {
       expect(result.audioBase64).toBeTruthy();
       expect(result.audioFormat).toBe('wav');
       expect(result.audioDuration).toBe(2.0);
+      expect(result.voice).toBe('af_heart');
+      expect(result.engine).toBe('kokoro');
+      expect(result.speechError).toBeNull();
 
-      // Verify TTS was called
-      expect(mockSpeech.synthesize).toHaveBeenCalledWith(
+      // TTS goes through persona-aware voice routing, not SpeechService directly
+      expect(mockVoice.synthesize).toHaveBeenCalledWith(
         'I can help with that',
-        { voice: 'af_heart' }
+        expect.objectContaining({ personaId: 'persona-1', voice: 'af_heart' }),
       );
+      expect(mockSpeech.synthesize).not.toHaveBeenCalled();
     });
 
     it('should send a voice message without TTS synthesis', async () => {

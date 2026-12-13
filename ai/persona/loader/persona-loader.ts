@@ -6,6 +6,7 @@ import Reactory from '@reactorynet/reactory-core';
 import { service } from '@reactory/server-core/application/decorators/service';
 import {
   IAIPersona,
+  IAIAppearance,
   IAIPersonaPromptTemplate,
   IAIPersonaResource,
 } from '@reactory/server-modules/reactory-reactor/types/service.types';
@@ -20,6 +21,7 @@ import {
   SystemPromptBuildArgs,
 } from './system-prompt';
 import { resolveUserPromptFiles } from '../../../services/reactor/personaSources';
+import { normalizeAgentAppearance, mergeAgentAppearance } from '../../../services/reactor/voice/agentVoice';
 
 /**
  * The only `config` keys an untrusted (user profile) layer may set.
@@ -58,6 +60,7 @@ export interface IAIPersonaConfig {
   tags?: string[];
   persona?: string;
   features?: string;
+  appearance?: IAIAppearance;
   modelId?: string;
   providerId?: string;
   defaultGreeting?: string;
@@ -400,6 +403,11 @@ class PersonaLoaderService implements Reactory.Service.IReactoryService {
       }
     }
 
+    try {
+      normalizeAgentAppearance(config.appearance);
+    } catch (error) {
+      errors.push(error.message);
+    }
     return { isValid: errors.length === 0, errors };
   }
 
@@ -496,6 +504,7 @@ class PersonaLoaderService implements Reactory.Service.IReactoryService {
       description: config.description || '',
       persona: config.persona || '',
       features: config.features || '',
+      ...(config.appearance !== undefined ? { appearance: normalizeAgentAppearance(config.appearance) } : {}),
       // SEC-5/F6: an untrusted layer must not pick the model or provider either (that would
       // let a user select an arbitrary, possibly expensive, configured model billed to the
       // service). `sanitizeConfig` locks both to the loader defaults.
@@ -671,6 +680,7 @@ class PersonaLoaderService implements Reactory.Service.IReactoryService {
       description: persona.description,
       persona: persona.persona,
       features: persona.features,
+      ...(persona.appearance !== undefined ? { appearance: normalizeAgentAppearance(persona.appearance) } : {}),
       modelId: persona.modelId,
       providerId: persona.providerId,
       defaultGreeting: persona.defaultGreeting,
@@ -981,6 +991,8 @@ class PersonaLoaderService implements Reactory.Service.IReactoryService {
       description: config.description || existing.description,
       persona: config.persona || existing.persona,
       features: config.features || existing.features,
+      ...((existing.appearance !== undefined || config.appearance !== undefined)
+        ? { appearance: mergeAgentAppearance(existing.appearance, config.appearance) } : {}),
       modelId: options.sanitizeConfig ? existing.modelId : config.modelId || existing.modelId,
       providerId: options.sanitizeConfig ? existing.providerId : config.providerId || existing.providerId,
       defaultGreeting: config.defaultGreeting || existing.defaultGreeting,

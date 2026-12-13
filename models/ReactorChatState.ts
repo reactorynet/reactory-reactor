@@ -1,3 +1,4 @@
+import type { ResponseLanguageState } from '../services/reactor/language/responseLanguage';
 import mongoose, { Schema } from 'mongoose';
 import Reactory from '@reactorynet/reactory-core';
 import { ObjectId } from 'mongodb';
@@ -72,6 +73,7 @@ export type ReactorToolError = {
 };
 
 export type ReactorConversationHistoryItem = ChatHistoryItem & {
+  responseLanguage?: string;
   id: string | ObjectId
   // Original content of the message by the provider
   response?: ValidProviderResponseTypes;
@@ -102,6 +104,7 @@ export type ReactorConversationHistoryItem = ChatHistoryItem & {
 export type ReactorConversationHistory = ReactorConversationHistoryItem[];
 
 export interface ReactorConversationDocument {
+  responseLanguageState?: ResponseLanguageState;
   _id: ObjectId
   // The bot persona id
   personaId: string
@@ -235,6 +238,7 @@ export type ReactorConversationDocumentStatics = {
 export type ReactorConversation = ReactorConversationDocument & ReactorConversationDocumentStatics;
 
 const ReactorConversationHistorySchema = new Schema({
+  responseLanguage: String,
   id: ObjectId,
   response: {},
   content: { type: Schema.Types.Mixed, default: null },
@@ -260,6 +264,12 @@ const ReactorConversationHistorySchema = new Schema({
 });
 
 const ReactorConversationSchema = new Schema({
+  responseLanguageState: {
+    uiLanguage: String,
+    overrideLanguage: String,
+    responseLanguage: String,
+    revision: Number,
+  },
   // the bot id is the persona id we are using for the conversation
   personaId: {
     type: String,

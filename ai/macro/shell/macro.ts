@@ -134,7 +134,7 @@ export const ShellCommand: Macro<ShellCommandResult, ShellCommandProps> = async 
 
   const maxOutputSize = typeof propsMaxOutputSize === 'number' && propsMaxOutputSize > 0
     ? propsMaxOutputSize
-    : (process.env.SHELL_MAX_OUTPUT_SIZE ? parseInt(process.env.SHELL_MAX_OUTPUT_SIZE, 10) : 20000);
+    : (process.env.SHELL_MAX_OUTPUT_SIZE ? parseInt(process.env.SHELL_MAX_OUTPUT_SIZE, 10) : 40000);
 
   // Unique terminal id for this one-shot invocation. Streamed to the client so
   // the shell widget can render this command's output as its own terminal pane
@@ -354,7 +354,7 @@ const ShellCommandComponentRegister: MacroComponentDefinition<typeof ShellComman
           sudo: { type: "string", enum: ["true", "false"], description: "Use sudo to execute the shell command" },
           format: { type: "string", enum: ["string", "object"], description: "The format of the output (string or object)" },
           shell: { type: "string", enum: ["/bin/bash", "/bin/zsh"], description: "The shell to use for the command" },
-          maxOutputSize: { type: "number", description: "Maximum output character threshold before piping stdout to a tmp file (default: 20000)" }
+          maxOutputSize: { type: "number", description: "Maximum output character threshold before piping stdout to a tmp file (default: 40000, about 10k tokens)" }
         }, required: ["command"]
       }
     }

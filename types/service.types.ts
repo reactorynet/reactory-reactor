@@ -1,3 +1,4 @@
+import type { LanguagePreference, ResponseLanguageState } from '../services/reactor/language/responseLanguage';
 import Reactory from '@reactorynet/reactory-core';
 import OpenAI from "openai"
 import GoogleGenAI from "google-genai";
@@ -241,7 +242,7 @@ export interface IOpenAIServiceProps extends Reactory.Service.IReactoryServicePr
  */
 export interface IOpenAIService extends Reactory.Service.IReactoryService {
 
-  initialize(chatSessionId: string, persona: IAIPersona): Promise<void>;
+  initialize(chatSessionId: string, persona: IAIPersona, languageSnapshot?: ResponseLanguageState): Promise<void>;
   // Fine Tuning API Methods
   createFineTuningJob(params: CreateFineTuningJobParams): Promise<FineTuningObjectJob>;
 
@@ -288,8 +289,18 @@ export interface IAIAppearanceArtefact {
     url?: string;
 }
 
+/** Speech routing, distinct from the persona's LLM providerId. No credentials or URLs. */
+export interface IAgentVoiceMapping {
+    language: string;
+    providerId: string;
+    engine: string;
+    voiceId: string;
+    speed?: number;
+}
+
 export interface IAIAppearance {
-    voice?: string[];    
+    voice?: string[];
+    voiceMappings?: IAgentVoiceMapping[];
     face?: string[];
     hair?: string[];
     body?: string[];
@@ -624,6 +635,8 @@ export interface IReactorConversationsService extends Reactory.Service.IReactory
    * @param args 
    */
   startChatSession(args: {
+    language?: string;
+    languagePreference?: LanguagePreference;
     personaId: string,
     macros: Partial<MacroComponentDefinition<unknown>>,
     tools: Partial<MacroToolDefinition>[],
@@ -989,6 +1002,8 @@ export interface IReactorConversationsService extends Reactory.Service.IReactory
    * @param args 
    */
   sendMessage(args: {
+    language?: string;
+    languagePreference?: LanguagePreference;
     message: string,
     personaId: string,
     chatSessionId?: string,
@@ -1341,13 +1356,13 @@ export interface ReactorProjectService extends Reactory.Service.IReactoryService
    * Returns a list of all the projects that are available for the user.
    * @param filter 
    */
-  getProjects(filter?: Partial<PagedFilter>): Promise<PageReactorProjectResult>;
+  getProjects(filter?: Partial<PagedFilter>, scope?: Record<string, any> | null): Promise<PageReactorProjectResult>;
 
   /**
    * Returns a project by id or path
    * @param idOrPath 
    */
-  getProject(idOrPath: string): Promise<Partial<IReactorProject>>;
+  getProject(idOrPath: string, scope?: Record<string, any> | null): Promise<Partial<IReactorProject>>;
 
   /**
    * Returns a project by its deterministic graph root node ID
@@ -1745,6 +1760,8 @@ export interface IReactorProviderService extends Reactory.Service.IReactoryServi
    * Get adapter for provider
    */
   getAdapter(providerId: string): Promise<any>;
+  /** Which service handles a provider's chats (its type when that type has a dedicated service, else its id). */
+  resolveServiceType?(providerId: string): Promise<string>;
 
   /**
    * Whether the given provider/model can honour a structured-output request.
@@ -1933,7 +1950,7 @@ export interface IModelContextLengthResolution {
  */
 export interface ReactorProviderAuthStatus {
   provider: string;
-  /** For OAUTH_DEVICE, the same as `signedIn`. */
+  /** For OAUTH_DEVICE, the same as `signedIn`. Always true for AWS_SIGV4 (server credentials). */
   configured: boolean;
   isDefault: boolean;
   isAppDefault: boolean;
@@ -1941,8 +1958,8 @@ export interface ReactorProviderAuthStatus {
   endpoint?: string;
   organization?: string;
   maskedKeyHint?: string;
-  /** `API_KEY` | `OAUTH_DEVICE` | `NONE`. */
-  authMethod: "API_KEY" | "OAUTH_DEVICE" | "NONE";
+  /** `API_KEY` | `OAUTH_DEVICE` | `NONE` | `AWS_SIGV4`. */
+  authMethod: "API_KEY" | "OAUTH_DEVICE" | "NONE" | "AWS_SIGV4";
   /** Names of secret credential fields that have a stored value. Never the values. */
   storedSecretFields: string[];
   /** Stored non-secret credential values by field name. Never secrets. */
@@ -2001,7 +2018,7 @@ export interface IReactorCapabilityService extends Reactory.Service.IReactorySer
  * Defines a provider-agnostic contract for AI services.
  */
 export interface IAIProviderService extends Reactory.Service.IReactoryService {
-  initialize(chatSessionId: string, persona: IAIPersona): Promise<void>;
+  initialize(chatSessionId: string, persona: IAIPersona, languageSnapshot?: ResponseLanguageState): Promise<void>;
 
   // Fine Tuning API Methods
   createFineTuningJob(params: CreateAIFineTuningJobParams): Promise<AIFineTuningJob>;

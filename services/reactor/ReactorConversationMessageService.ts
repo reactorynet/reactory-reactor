@@ -578,6 +578,7 @@ export default class ReactorConversationMessageService {
       tool_results: row.toolResults ?? undefined,
       tool_errors: row.toolErrors ?? undefined,
       response: row.providerResponse ?? undefined,
+      responseLanguage: (row.providerResponse as any)?.responseLanguage ?? undefined,
       component: row.component ?? undefined,
       rating: row.rating ?? undefined,
       annotations: row.annotations ?? undefined,

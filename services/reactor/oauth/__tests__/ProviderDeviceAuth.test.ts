@@ -530,6 +530,103 @@ describe('ProviderDeviceAuth', () => {
       await expect(getKey()).rejects.toThrow(/Sign in to Example Gateway again/);
     });
 
+    /** A token endpoint that answers only once `release` is called. */
+    const gatedTokens = (body: Record<string, unknown>) => {
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return {
+        route: async () => {
+          await gate;
+          return json(body);
+        },
+        release: () => release(),
+      };
+    };
+    const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+    it('does not put back a sign-in that a sign-out removed while a refresh was out', async () => {
+      const user = await signedInUser({ access_token: 'access-1', refresh_token: 'refresh-1', expires_in: 30 });
+      const token = gatedTokens({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 });
+      installFetch({
+        [AS_METADATA]: () => json(metadataBody()),
+        [TOKEN_ENDPOINT]: token.route,
+        [REVOKE_ENDPOINT]: () => new Response(null, { status: 200 }),
+      });
+      const getKey = createAccessTokenProvider({ userId: USER_ID, provider: PROVIDER, loadUser: async () => user });
+
+      const refreshing = getKey();
+      await tick();
+      await expect(signOutDeviceSignIn({ userId: USER_ID, provider: PROVIDER, user })).resolves.toBe(true);
+      token.release();
+
+      await expect(refreshing).rejects.toThrow('Sign in to Example Gateway again.');
+      expect(readStoredSignIn(user, 'gateway')).toBeNull();
+      expect(JSON.stringify(user.authentications)).not.toContain('ai-provider:gateway');
+      // Nothing was cached either: the next request has to refresh, and cannot.
+      installFetch({ [AS_METADATA]: () => json(metadataBody()) });
+      await expect(getKey()).rejects.toThrow('Sign in to Example Gateway again.');
+    });
+
+    it('does not put back a sign-in removed elsewhere (another server instance) while a refresh was out', async () => {
+      const user = await signedInUser({ access_token: 'access-1', refresh_token: 'refresh-1', expires_in: 30 });
+      const token = gatedTokens({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 });
+      installFetch({ [AS_METADATA]: () => json(metadataBody()), [TOKEN_ENDPOINT]: token.route });
+      const getKey = createAccessTokenProvider({ userId: USER_ID, provider: PROVIDER, loadUser: async () => user });
+
+      const refreshing = getKey();
+      await tick();
+      // Removed in the database by another process: no in-process sign-out ran.
+      user.authentications = [];
+      token.release();
+
+      await expect(refreshing).rejects.toThrow('Sign in to Example Gateway again.');
+      expect(user.authentications).toHaveLength(0);
+      expect(user.save).not.toHaveBeenCalled();
+    });
+
+    it('keeps a newer sign-in stored elsewhere while a refresh was out', async () => {
+      // What another instance stored: a sign-in with a current access token.
+      const newer = (await signedInUser({ access_token: 'access-9', refresh_token: 'refresh-9', expires_in: 3600 })).authentications;
+      // This instance's view: an access token about to expire, so the next request refreshes.
+      const user = await signedInUser({ access_token: 'access-1', refresh_token: 'refresh-1', expires_in: 30 });
+      const token = gatedTokens({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 });
+      installFetch({ [AS_METADATA]: () => json(metadataBody()), [TOKEN_ENDPOINT]: token.route });
+      const getKey = createAccessTokenProvider({ userId: USER_ID, provider: PROVIDER, loadUser: async () => user });
+
+      const refreshing = getKey();
+      await tick();
+      user.authentications = newer;
+      token.release();
+
+      await expect(refreshing).resolves.toBe('access-9');
+      expect(readStoredSignIn(user, 'gateway')).toMatchObject({ refreshToken: 'refresh-9', accessToken: 'access-9' });
+    });
+
+    it('does not store a device sign-in that a sign-out cancelled while the poll was out', async () => {
+      const user = makeUser();
+      const token = gatedTokens({ access_token: 'access-1', refresh_token: 'refresh-1', expires_in: 3600 });
+      installFetch({
+        [AS_METADATA]: () => json(metadataBody()),
+        [DEVICE_ENDPOINT]: () => json({ device_code: 'dc-1', user_code: 'ABCD-EFGH', verification_uri: 'https://idp.example.com/activate', interval: 5, expires_in: 600 }),
+        [TOKEN_ENDPOINT]: token.route,
+      });
+      await startDeviceSignIn({ userId: USER_ID, provider: PROVIDER });
+      jest.setSystemTime(Date.now() + 5_000);
+
+      const polling = pollDeviceSignIn({ userId: USER_ID, provider: PROVIDER, user });
+      await tick();
+      await expect(signOutDeviceSignIn({ userId: USER_ID, provider: PROVIDER, user })).resolves.toBe(true);
+      token.release();
+
+      await expect(polling).resolves.toMatchObject({ state: 'ERROR', message: expect.stringContaining('was cancelled') });
+      expect(user.setAuthentication).not.toHaveBeenCalled();
+      expect(user.authentications).toHaveLength(0);
+      const getKey = createAccessTokenProvider({ userId: USER_ID, provider: PROVIDER, loadUser: async () => user });
+      await expect(getKey()).rejects.toThrow('Sign in to Example Gateway again.');
+    });
+
     it('still signs out when revocation fails', async () => {
       const user = await signedInUser({ access_token: 'access-1', refresh_token: 'refresh-1', expires_in: 3600 });
       installFetch({

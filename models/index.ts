@@ -71,7 +71,7 @@ export const ReactorPostgresDataSource = new DataSource({
 registerTenantDataSource(ReactorPostgresDataSource);
 
 /**
- * Initializes the Reactor PostgreSQL DataSource and seeds baseline providers if empty.
+ * Initializes the Reactor PostgreSQL DataSource and adds any YAML provider or model it is missing.
  */
 export const initializeReactorDataSource = async (
   context?: Reactory.Server.IReactoryContext
@@ -88,11 +88,15 @@ export const initializeReactorDataSource = async (
   await prepareSchemaOrExit(ReactorPostgresDataSource, { label: 'reactory-reactor Postgres', synchronize, log });
   log(`Reactor PostgreSQL DataSource initialized (${ReactorPostgresDataSource.options.database}, synchronize: ${synchronize})`);
 
-  // Verify and seed baseline providers from providers.yaml if not already present
+  // Add any provider or model from providers.yaml that the database does not have yet.
+  // Existing rows are left untouched, so admin edits survive a restart.
   try {
     const stats = await seedAiProviders(ReactorPostgresDataSource, false);
     if (context?.info) {
-      context.info(`Reactor AI Providers verified: ${stats.providersCount} providers, ${stats.modelsCount} models in PostgreSQL.`);
+      context.info(
+        `Reactor AI Providers verified: ${stats.providersCount} providers, ${stats.modelsCount} models in PostgreSQL ` +
+          `(added from YAML: ${stats.providersAdded} providers, ${stats.modelsAdded} models).`
+      );
     }
   } catch (seedErr) {
     if (context?.warn) {

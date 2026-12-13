@@ -227,4 +227,6 @@ tests are pre-existing — verified failing identically with these changes rever
 - **Unwired call sites** — the two voice resolvers (`ReactorAskQuestionAudio`, voice input) and the
   `completeClientToolCalls` continuations (`ReactorConversationService.ts` ~4727/4759) don't forward
   `providerConfig`. Low priority — structured output disables tools, so the client-tool path is rarely hit.
-- **Bedrock (`AWSBedrockService.ts`)** — three inline `InvokeModel` bodies; not yet wired.
+- **Bedrock (`AWSBedrockService.ts`)** — done: the service now uses the Converse API with one request
+  builder; `toBedrockConverseParams` adds the forced schema tool and `toolChoice`, and the tool loop and
+  stream treat that tool's input as the structured result.

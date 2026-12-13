@@ -11,7 +11,7 @@ import Reactory from '@reactorynet/reactory-core';
  * reactor.AiProviderCreate - keeps create and edit schemas deterministic.
  */
 /** Auth methods, as the GraphQL enum `ReactorProviderAuthMethod`. */
-export const AUTH_METHOD_OPTIONS = ['API_KEY', 'OAUTH_DEVICE', 'NONE'];
+export const AUTH_METHOD_OPTIONS = ['API_KEY', 'OAUTH_DEVICE', 'NONE', 'AWS_SIGV4'];
 
 /**
  * OAuth client settings, shown only when the auth method is OAUTH_DEVICE (via
@@ -45,6 +45,40 @@ export const OAuthConfigSchema = {
       type: 'string',
       title: 'Audience',
       description: 'Optional. Sent as the audience parameter when the IdP needs one.',
+    },
+  },
+};
+
+/**
+ * AWS settings, shown only when the auth method is AWS_SIGV4 (Amazon Bedrock).
+ * Non-secret: requests are signed with the server's own AWS credentials.
+ */
+export const AwsConfigSchema = {
+  type: 'object',
+  title: 'AWS credentials',
+  description:
+    "Requests are signed with the server's AWS credentials (environment, profile or SSO, or the container or instance role). Nothing secret is stored here.",
+  required: ['region'],
+  properties: {
+    region: {
+      type: 'string',
+      title: 'Region',
+      description: 'The AWS region to call, e.g. eu-central-1.',
+    },
+    profile: {
+      type: 'string',
+      title: 'Profile',
+      description: "Optional. A profile in the server's shared AWS config; it may use SSO or assume a role itself.",
+    },
+    roleArn: {
+      type: 'string',
+      title: 'Role ARN',
+      description: 'Optional. A role to assume with those credentials before calling Bedrock.',
+    },
+    roleSessionName: {
+      type: 'string',
+      title: 'Role session name',
+      description: 'Optional. Defaults to reactory-bedrock.',
     },
   },
 };
@@ -138,7 +172,7 @@ const buildSchema = (isEdit: boolean): Reactory.Schema.AnySchema => ({
       type: 'string',
       title: 'Authentication',
       enum: AUTH_METHOD_OPTIONS,
-      enumNames: ['API key', 'OAuth device sign-in (per user)', 'None'],
+      enumNames: ['API key', 'OAuth device sign-in (per user)', 'None', "AWS (server's credentials)"],
       default: 'API_KEY',
     },
     credentialRequirements: {
@@ -175,6 +209,13 @@ const buildSchema = (isEdit: boolean): Reactory.Schema.AnySchema => ({
             oauth: OAuthConfigSchema,
           },
           required: ['oauth'],
+        },
+        {
+          properties: {
+            authMethod: { enum: ['AWS_SIGV4'] },
+            aws: AwsConfigSchema,
+          },
+          required: ['aws'],
         },
       ],
     },

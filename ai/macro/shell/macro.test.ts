@@ -159,7 +159,7 @@ describe('ShellCommand macro', () => {
     it('pipes massive stdout to a tmp file when exceeding threshold and updates response', async () => {
       stubTemplateService(chatState);
       const result = await ShellCommand(
-        { command: 'seq 1 6000' },
+        { command: 'seq 1 10000' },
         chatState
       );
       expect(result.success).toBe(true);
@@ -169,9 +169,10 @@ describe('ShellCommand macro', () => {
       expect(require('fs').existsSync(result.data?.outputFile!)).toBe(true);
 
       const fileContent = require('fs').readFileSync(result.data?.outputFile!, 'utf8');
-      expect(fileContent).toContain('6000');
+      expect(fileContent).toContain('10000');
 
-      expect(result.data?.outputSize).toBeGreaterThan(20000);
+      // Above the 40,000-character default threshold.
+      expect(result.data?.outputSize).toBeGreaterThan(40000);
       expect(result.data?.stdout).toContain('Output size');
       expect(result.data?.stdout).toContain('exceeds the maximum allowed output threshold');
       expect(result.data?.stdout).toContain(result.data?.outputFile);

@@ -142,7 +142,7 @@ describe('AI provider forms', () => {
 
   it('offers the auth methods and shows OAuth settings only for OAUTH_DEVICE', () => {
     const schema = AiProviderEditForm.schema as unknown as EditorSchema;
-    expect(schema.properties.authMethod.enum).toEqual(['API_KEY', 'OAUTH_DEVICE', 'NONE']);
+    expect(schema.properties.authMethod.enum).toEqual(['API_KEY', 'OAUTH_DEVICE', 'NONE', 'AWS_SIGV4']);
     expect(schema.properties.authMethod.default).toBe('API_KEY');
     expect(schema.properties.oauth).toBeUndefined();
 
@@ -163,6 +163,21 @@ describe('AI provider forms', () => {
     expect(variables['formData.authMethod']).toBe('input.authMethod');
     expect(variables['formData.oauth']).toBe('input.oauth');
     expect((AiProviderCreateForm.schema as unknown as EditorSchema).properties.authMethod).toBeDefined();
+  });
+
+  it('offers AWS (server credentials) with a region, profile and role, and submits them', () => {
+    const schema = AiProviderEditForm.schema as unknown as EditorSchema;
+    expect((schema.properties.authMethod as any).enum).toContain('AWS_SIGV4');
+    const branches = (schema as any).dependencies.authMethod.oneOf as any[];
+    const awsBranch = branches.find((branch) => branch.properties?.authMethod?.enum?.includes('AWS_SIGV4'));
+    expect(awsBranch?.required).toEqual(['aws']);
+    expect(Object.keys(awsBranch?.properties?.aws?.properties ?? {})).toEqual(['region', 'profile', 'roleArn', 'roleSessionName']);
+    expect(awsBranch?.properties?.aws?.required).toEqual(['region']);
+    // Nothing secret is configured on the provider: the server's AWS credentials are used.
+    expect(Object.keys(awsBranch?.properties?.aws?.properties ?? {}).join(' ')).not.toMatch(/secret|key/i);
+
+    const graph = AiProviderEditForm.graphql as unknown as { mutation: { edit: { variables: Record<string, string> } } };
+    expect(graph.mutation.edit.variables['formData.aws']).toBe('input.aws');
   });
 
   it('locks the provider id in edit mode and requires it when creating', () => {

@@ -128,8 +128,9 @@ abstract class AIStreamingProviderBase extends AIProviderBase implements IAIStre
   ): AIStreamingEvent {
     const completionData: AICompletionStreamingData = {
       content,
-      metadata
-    };
+      metadata,
+      responseLanguage: this.responseLanguageState?.responseLanguage,
+    } as AICompletionStreamingData & { responseLanguage?: string };
     return this.createStreamingEvent('complete', completionData, sessionId);
   }
 

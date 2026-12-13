@@ -192,3 +192,56 @@ export function toAnthropicParams(config?: ReactorProviderConfig): {
   if (config.raw) Object.assign(params, config.raw);
   return { tool, tool_choice, params, structuredToolName };
 }
+
+/**
+ * Amazon Bedrock Converse API. Like Anthropic, structured output is a forced
+ * tool call: a synthetic tool whose `inputSchema` is the caller's schema,
+ * selected through `toolChoice`. Converse has no "none" tool choice, so
+ * `toolChoice: "none"` is reported as `disableTools` and the service sends no
+ * tools for the turn.
+ *
+ * Returns the synthetic tool (if any), the Converse `toolChoice`, the
+ * `inferenceConfig` overrides, and `additionalModelRequestFields` (from `raw`,
+ * which Converse passes through to the model unchanged).
+ */
+export function toBedrockConverseParams(config?: ReactorProviderConfig): {
+  tool?: { toolSpec: { name: string; description: string; inputSchema: { json: any } } };
+  toolChoice?: { auto: {} } | { any: {} } | { tool: { name: string } };
+  disableTools: boolean;
+  inferenceConfig: { temperature?: number; topP?: number; maxTokens?: number; stopSequences?: string[] };
+  additionalModelRequestFields?: Record<string, any>;
+  structuredToolName?: string;
+} {
+  const inferenceConfig: { temperature?: number; topP?: number; maxTokens?: number; stopSequences?: string[] } = {};
+  if (!config) return { inferenceConfig, disableTools: false };
+
+  if (typeof config.temperature === "number") inferenceConfig.temperature = config.temperature;
+  if (typeof config.topP === "number") inferenceConfig.topP = config.topP;
+  if (typeof config.maxTokens === "number") inferenceConfig.maxTokens = config.maxTokens;
+  if (config.stopSequences?.length) inferenceConfig.stopSequences = config.stopSequences;
+
+  let tool;
+  let toolChoice;
+  let structuredToolName;
+  let disableTools = false;
+  if (config.structuredOutput) {
+    structuredToolName = config.structuredOutput.name || DEFAULT_SCHEMA_NAME;
+    tool = {
+      toolSpec: {
+        name: structuredToolName,
+        description: "Return the response as structured data matching the provided JSON schema.",
+        inputSchema: { json: config.structuredOutput.schema },
+      },
+    };
+    toolChoice = { tool: { name: structuredToolName } };
+  } else if (config.toolChoice === "none") {
+    disableTools = true;
+  } else if (config.toolChoice === "auto") {
+    toolChoice = { auto: {} };
+  } else if (config.toolChoice && typeof config.toolChoice === "object") {
+    toolChoice = { tool: { name: config.toolChoice.name } };
+  }
+
+  const additionalModelRequestFields = config.raw ? { ...config.raw } : undefined;
+  return { tool, toolChoice, disableTools, inferenceConfig, additionalModelRequestFields, structuredToolName };
+}
