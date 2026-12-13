@@ -9,6 +9,7 @@ import {
 import path from "path";
 import fs from "fs";
 import { safeCDNUrl } from '@reactory/server-core/utils/url/safeUrl';
+import { requireMember } from '../../services/reactor/access';
 
 @resolver
 class ReactorPersonaResolver {
@@ -16,6 +17,9 @@ class ReactorPersonaResolver {
 
   @query("ReactorPersonas")
   async ReactorPersonas(_: any, __: any, context: Reactory.Server.IReactoryContext): Promise<IAIPersona[]> {
+    // Persona definitions carry system prompts, tool lists and resource paths:
+    // members of the calling application only.
+    requireMember(context, "ReactorPersonas");
     return context.getService<AIPersonaProvider>("reactor.AIPersonaProvider@1.0.0").listPersonas();
   }
 

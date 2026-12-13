@@ -21,7 +21,10 @@ const makeContext = (overrides: Record<string, any> = {}) => {
     utils: {
       hash: (val: any) => String(val).length,
     },
-    user: { id: "test-user-1", email: "tester@example.com" },
+    // The graph resolvers refuse anonymous callers and USER on admin-only
+    // mutations (services/reactor/access.ts): act as a signed-in admin.
+    user: { _id: "64b0000000000000000000aa", id: "test-user-1", email: "tester@example.com" },
+    hasRole: (role: string) => role === "USER" || role === "ADMIN",
     partner: { key: "test-partner" },
     __store: store,
     ...overrides,

@@ -34,6 +34,12 @@ import { nodeId } from "@reactory/server-modules/reactory-reactor/services/graph
 
 import OBJID from "@reactory/server-core/utils/ObjectId";
 import { publicNode } from "../../services/SystemGraphManager";
+import {
+  projectScopeFilter,
+  requireAdministrator,
+  requireMember,
+  tenantClientId,
+} from "../../services/reactor/access";
 
 interface PagedNodes {
   nodes: Partial<ReactorNode>[];
@@ -145,6 +151,15 @@ const relatedNodes = async (
   return graphSvc.getNodes(unique);
 };
 
+/**
+ * Access: every Query and Mutation below starts with a gate from
+ * services/reactor/access.ts. Reads and the graph edits the GraphExplorer makes
+ * need a signed-in member of the calling tenant (`requireMember`); operations
+ * that act on every project or on source configuration need an administrative
+ * role (`requireAdministrator`). Project reads and project edits are limited to
+ * the caller's tenant with `projectScopeFilter`. The __tests__ suite enumerates
+ * the resolver map, so an operation added without a gate fails it.
+ */
 //@ts-ignore
 @resolver
 class ReactorSystemGraph {
@@ -161,6 +176,7 @@ class ReactorSystemGraph {
     },
     context: Reactory.Server.IReactoryContext
   ): Promise<PagedNodes> {
+    requireMember(context, "ReactorNodesByNameAndNameSpace");
     const { name, nameSpace, term } = args;
     const { page, pageSize } = normalizePaging(args.paging, 10, 500);
     const graphSvc = graphService(context);
@@ -187,6 +203,7 @@ class ReactorSystemGraph {
     args: { id: number; key?: string; ancestry?: string },
     context: Reactory.Server.IReactoryContext
   ): Promise<Partial<ReactorNode>> {
+    requireMember(context, "ReactorNode");
     const node = await graphService(context).getNode(args.id, args.key || args.ancestry);
     return publicNode(node);
   }
@@ -314,6 +331,7 @@ class ReactorSystemGraph {
     args: { ids: number[] },
     context: Reactory.Server.IReactoryContext
   ): Promise<Partial<ReactorNode>[]> {
+    requireMember(context, "ReactorNodes");
     const ids = (args.ids || []).slice(0, 500);
     const nodes = await graphService(context).getNodes(ids);
     return nodes.map(publicNode);
@@ -331,6 +349,7 @@ class ReactorSystemGraph {
     },
     context: Reactory.Server.IReactoryContext
   ): Promise<{ links: ReactorNodeLink[]; paging: PagingResult }> {
+    requireMember(context, "ReactorNodeLinks");
     return graphService(context).findLinks(args);
   }
 
@@ -349,6 +368,7 @@ class ReactorSystemGraph {
     },
     context: Reactory.Server.IReactoryContext
   ): Promise<any> {
+    requireMember(context, "ReactorSubgraph");
     const partnerId = context.partner?._id?.toString() || (context.user as any)?.partner?._id?.toString();
     const subgraph = await graphService(context).getSubgraph(args.rootId, {
       depth: args.depth,
@@ -375,6 +395,7 @@ class ReactorSystemGraph {
     args: { sourceId: number; targetId: number; maxDepth?: number; linkTypes?: string[] },
     context: Reactory.Server.IReactoryContext
   ): Promise<{ found: boolean; nodes: Partial<ReactorNode>[]; links: ReactorNodeLink[] }> {
+    requireMember(context, "ReactorGraphPath");
     const graphSvc = graphService(context);
     const path = await graphSvc.findPath(args.sourceId, args.targetId, {
       maxDepth: args.maxDepth,
@@ -406,6 +427,7 @@ class ReactorSystemGraph {
     args: any,
     context: Reactory.Server.IReactoryContext
   ): Promise<Partial<ReactorNodeCategory>[]> {
+    requireMember(context, "ReactorNodeCategories");
     return graphService(context).getCategoryNodes();
   }
 
@@ -510,6 +532,7 @@ class ReactorSystemGraph {
     args: { paging?: PagingRequest },
     context: Reactory.Server.IReactoryContext
   ): Promise<PagedNodes> {
+    requireMember(context, "ReactorCatalogNodes");
     const { page, pageSize } = normalizePaging(args?.paging, 100, 500);
     const graphSvc = graphService(context);
     const nodes = await graphSvc.getCatalogNodes({ page, pageSize });
@@ -530,10 +553,11 @@ class ReactorSystemGraph {
     args: { filter: ReactorProjectFilterArgs },
     context: Reactory.Server.IReactoryContext
   ): Promise<PageReactorProjectResult> {
+    requireMember(context, "ReactorProjects");
     const projectSvc = context.getService<ReactorProjectService>(
       "reactor.ReactorProjectService@1.0.0"
     );
-    return projectSvc.getProjects(args.filter);
+    return projectSvc.getProjects(args.filter, projectScopeFilter(context));
   }
 
   @property("ReactorProjectPathSpec", "id")
@@ -601,6 +625,7 @@ class ReactorSystemGraph {
     args: { request: { ids: number[] }; async?: boolean },
     context: Reactory.Server.IReactoryContext
   ): Promise<CatalogNodeSyncResult[]> {
+    requireAdministrator(context, "ReactorSyncCatalogNodes");
     const isAsync = args?.async !== false;
     const graphSvc = graphService(context);
     const ids = args?.request?.ids || [];
@@ -668,13 +693,14 @@ class ReactorSystemGraph {
     args: { filter: ReactorProjectFilterArgs; async?: boolean },
     context: Reactory.Server.IReactoryContext
   ): Promise<PagedNodes> {
+    requireAdministrator(context, "ReactorIndexNodes");
     const isAsync = args?.async !== false;
     const graphSvc = graphService(context);
     const projectSvc = context.getService<ReactorProjectService>(
       "reactor.ReactorProjectService@1.0.0"
     );
 
-    const { projects } = await projectSvc.getProjects(args.filter);
+    const { projects } = await projectSvc.getProjects(args.filter, projectScopeFilter(context));
     for (const project of projects) {
       try {
         if (isAsync) {
@@ -707,6 +733,7 @@ class ReactorSystemGraph {
     args: { id: number },
     context: Reactory.Server.IReactoryContext
   ): Promise<Partial<ReactorNodeCategory> | undefined> {
+    requireMember(context, "ReactorNodeCategory");
     const categories = await graphService(context).getCategoryNodes();
     return categories.find((cat) => cat.id === args.id);
   }
@@ -717,6 +744,7 @@ class ReactorSystemGraph {
     args: { jobId: string },
     context: Reactory.Server.IReactoryContext
   ): Promise<any> {
+    requireMember(context, "ReactorCatalogJobStatus");
     return graphService(context).getCatalogJobStatus(args.jobId);
   }
 
@@ -726,6 +754,7 @@ class ReactorSystemGraph {
     args: { ids: number[] },
     context: Reactory.Server.IReactoryContext
   ): Promise<Partial<ReactorNode>[]> {
+    requireMember(context, "ReactorNodeByCategory");
     const nodes = await graphService(context).findNodesByCategory(args.ids);
     return nodes.map(publicNode);
   }
@@ -736,6 +765,7 @@ class ReactorSystemGraph {
     args: { type: string[] },
     context: Reactory.Server.IReactoryContext
   ): Promise<Partial<ReactorNode>[]> {
+    requireMember(context, "ReactorNodesForType");
     const nodes = await graphService(context).findNodesByType(args.type, 1000);
     return nodes.map(publicNode);
   }
@@ -756,6 +786,7 @@ class ReactorSystemGraph {
     args: { conversationId: string },
     context: Reactory.Server.IReactoryContext
   ): Promise<Partial<ReactorNode> | null> {
+    requireMember(context, "ReactorConversationNode");
     if (!args.conversationId) return null;
     const id = nodeId(`conversation::${args.conversationId}`);
     const [node] = await graphService(context).getNodes([id]);
@@ -769,6 +800,7 @@ class ReactorSystemGraph {
     args: { term: string },
     context: Reactory.Server.IReactoryContext
   ): Promise<Partial<ReactorNode>[]> {
+    requireMember(context, "ReactorNodesByTerm");
     const term = (args.term || "").trim();
     if (term === "") return [];
 
@@ -795,11 +827,13 @@ class ReactorSystemGraph {
     args: { id: string },
     context: Reactory.Server.IReactoryContext
   ): Promise<Partial<IReactorProject> | undefined> {
+    requireMember(context, "ReactorProject");
     const projectService = context.getService<ReactorProjectService>(
       "reactor.ReactorProjectService@1.0.0"
     );
     // getProject resolves by ObjectId string, FQN, name or repo path.
-    return projectService.getProject(args.id);
+    // Out of the caller's tenant resolves to null, the same as "no such project".
+    return projectService.getProject(args.id, projectScopeFilter(context));
   }
 
   @mutation("ReactorCreateNodeLink")
@@ -808,6 +842,7 @@ class ReactorSystemGraph {
     args: { input: { from: number; to: number; types?: string[]; title?: string; description?: string } },
     context: Reactory.Server.IReactoryContext
   ): Promise<any> {
+    requireMember(context, "ReactorCreateNodeLink");
     const graphSvc = graphService(context);
     try {
       const { from, to, types, title, description } = args.input;
@@ -844,6 +879,7 @@ class ReactorSystemGraph {
     args: { input: { from: number; to: number; types?: string[]; title?: string; description?: string } },
     context: Reactory.Server.IReactoryContext
   ): Promise<any> {
+    requireMember(context, "ReactorUpdateNodeLink");
     const graphSvc = graphService(context);
     try {
       const { from, to, types, title, description } = args.input;
@@ -880,6 +916,7 @@ class ReactorSystemGraph {
     args: { id: number },
     context: Reactory.Server.IReactoryContext
   ): Promise<any> {
+    requireMember(context, "ReactorDeleteNodeLink");
     const graphSvc = graphService(context);
     try {
       await graphSvc.deleteLink({ id: args.id } as ReactorNodeLink);
@@ -895,6 +932,7 @@ class ReactorSystemGraph {
     args: { graph: { title?: string; share?: boolean; nodes?: number[]; links?: { id: number; types?: string[]; title?: string; description?: string }[] } },
     context: Reactory.Server.IReactoryContext
   ): Promise<any> {
+    requireMember(context, "ReactorSaveSystemGraph");
     const graphSvc = graphService(context);
     try {
       const links = args.graph?.links || [];
@@ -926,6 +964,7 @@ class ReactorSystemGraph {
     args: { name: string; nameSpace?: string },
     context: Reactory.Server.IReactoryContext
   ): Promise<Partial<IReactorProject> | undefined> {
+    requireMember(context, "ReactorProjectByName");
     const projectSvc = context.getService<ReactorProjectService>(
       "reactor.ReactorProjectService@1.0.0"
     );
@@ -933,7 +972,7 @@ class ReactorSystemGraph {
       comparitor: {
         name: args.name
       }
-    });
+    }, projectScopeFilter(context));
 
     if (pagedProjects.paging.total >= 1) {
       return pagedProjects.projects[0];
@@ -946,11 +985,20 @@ class ReactorSystemGraph {
     args: { projectId: string; updates: any },
     context: Reactory.Server.IReactoryContext
   ): Promise<any> {
+    requireMember(context, "ReactorUpdateProject");
     try {
     const projectSvc = context.getService<ReactorProjectService>(
       "reactor.ReactorProjectService@1.0.0"
     );
-    const result = await projectSvc.updateProject(args.projectId, args.updates);
+    const visible = await projectSvc.getProject(args.projectId, projectScopeFilter(context));
+    if (!visible) {
+      return {
+        __typename: "ReactorProjectUpdateFailure",
+        id: args.projectId,
+        error: "Project not found"
+      };
+    }
+    const result = await projectSvc.updateProject(String(visible._id || args.projectId), args.updates);
     if(result) {
       return {
         __typename: "ReactorProjectUpdateSuccess",
@@ -981,13 +1029,14 @@ class ReactorSystemGraph {
     args: { projectId: string; additionalDocumentation: any[] },
     context: Reactory.Server.IReactoryContext
   ): Promise<any> {
+    requireMember(context, "ReactorUpdateProjectDocumentation");
     try {
       const projectSvc = context.getService<ReactorProjectService>(
         "reactor.ReactorProjectService@1.0.0"
       );
       
-      // Get the current project
-      const project = await projectSvc.getProject(args.projectId);
+      // Get the current project, if the caller's tenant can see it
+      const project = await projectSvc.getProject(args.projectId, projectScopeFilter(context));
       if (!project) {
         return {
           __typename: "ReactorProjectDocumentationUpdateFailure",
@@ -996,7 +1045,7 @@ class ReactorSystemGraph {
       }
 
       // Update the project with new additional documentation
-      const updatedProject = await projectSvc.updateProject(args.projectId, {
+      const updatedProject = await projectSvc.updateProject(String(project._id || args.projectId), {
         secondaryDocumentation: args.additionalDocumentation
       });
 
@@ -1027,6 +1076,7 @@ class ReactorSystemGraph {
     args: { id: number; data: any },
     context: Reactory.Server.IReactoryContext
   ): Promise<Partial<ReactorNode>> {
+    requireMember(context, "ReactorUpdateNode");
     const { id, data } = args;
     const node = await graphService(context).updateNode(id, { data });
     return publicNode(node);
@@ -1038,6 +1088,7 @@ class ReactorSystemGraph {
     args: { projectId?: string },
     context: Reactory.Server.IReactoryContext
   ): Promise<{ createdLinks: number; totalExternals: number; message: string }> {
+    requireAdministrator(context, "ReactorLinkCrossProjectDeps");
     const graphSvc = graphService(context);
     const result = await graphSvc.linkExternalProjects(args.projectId);
     return {
@@ -1052,8 +1103,9 @@ class ReactorSystemGraph {
     __: any,
     context: Reactory.Server.IReactoryContext
   ): Promise<any[]> {
+    requireAdministrator(context, "ReactorExternalSources");
     const projectSvc = context.getService<any>("reactor.ReactorProjectService@1.0.0");
-    const sources = (await projectSvc?.listExternalSources?.()) || [];
+    const sources = (await projectSvc?.listExternalSources?.(projectScopeFilter(context))) || [];
     return sources.map((p: any) => externalSourceShape(p));
   }
 
@@ -1075,12 +1127,27 @@ class ReactorSystemGraph {
     },
     context: Reactory.Server.IReactoryContext
   ): Promise<{ source: any; jobId?: string; message: string }> {
+    requireAdministrator(context, "ReactorRegisterExternalSource");
     const projectSvc = context.getService<any>("reactor.ReactorProjectService@1.0.0");
     if (!projectSvc?.registerExternalSource) {
       throw new Error("ReactorProjectService does not support external source registration");
     }
     const { sync = true, ...input } = args.input;
-    const project = await projectSvc.registerExternalSource(input);
+    // Registering an FQN that already exists updates that record: refuse when
+    // it belongs to another tenant, and stamp new records with the caller's.
+    const version = input.version || "1.0.0";
+    const fqn = `${input.nameSpace}.${input.name}@${version}`;
+    const scope = projectScopeFilter(context);
+    if (scope && projectSvc.getProject) {
+      const existing = await projectSvc.getProject(fqn);
+      if (existing && !(await projectSvc.getProject(fqn, scope))) {
+        throw new Error(`External source ${fqn} is registered by another application.`);
+      }
+    }
+    const project = await projectSvc.registerExternalSource({
+      ...input,
+      client: tenantClientId(context) || undefined,
+    });
     let jobId: string | undefined;
     if (sync) {
       try {
@@ -1105,7 +1172,12 @@ class ReactorSystemGraph {
     args: { idOrFqn: string; purgeGraph?: boolean },
     context: Reactory.Server.IReactoryContext
   ): Promise<{ archived: boolean; nodesDeleted: number; edgesDeleted: number; message: string }> {
+    requireAdministrator(context, "ReactorRemoveExternalSource");
     const projectSvc = context.getService<any>("reactor.ReactorProjectService@1.0.0");
+    const scope = projectScopeFilter(context);
+    if (scope && !(await projectSvc.getProject(args.idOrFqn, scope))) {
+      throw new Error(`External source not found: ${args.idOrFqn}`);
+    }
     const result = await projectSvc.removeExternalSource(args.idOrFqn, {
       purgeGraph: args.purgeGraph,
     });
@@ -1121,6 +1193,7 @@ class ReactorSystemGraph {
     __: any,
     context: Reactory.Server.IReactoryContext
   ): Promise<{ enqueued: number; jobs: any[]; message: string }> {
+    requireAdministrator(context, "ReactorSyncExternalSources");
     const projectSvc = context.getService<any>("reactor.ReactorProjectService@1.0.0");
     const { enqueued } = await projectSvc.syncDueExternalSources();
     return {
@@ -1141,6 +1214,7 @@ class ReactorSystemGraph {
     projectsLinked: number;
     message: string;
   }> {
+    requireAdministrator(context, "ReactorLinkTicketMentions");
     const graphSvc = graphService(context) as any;
     const result = await graphSvc.linkTicketMentions(args.projectId);
     return {

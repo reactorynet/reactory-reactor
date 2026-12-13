@@ -17,6 +17,7 @@ import {
   ReactorProjectService,
 } from "@reactory/server-modules/reactory-reactor/types/service.types";
 import { ReactorGraphPerspectiveModel } from "@reactory/server-modules/reactory-reactor/models/ReactorGraphPerspective";
+import { projectScopeFilter, requireMember } from "../../services/reactor/access";
 
 interface PerspectiveInput {
   id?: string;
@@ -47,8 +48,13 @@ const VIEW_MODES: ReactorGraphViewMode[] = ["TWO_D", "THREE_D"];
  * Apollo's field object, never the class instance. Helpers must live outside
  * the class.
  */
+/**
+ * The caller's user id, after `requireMember`. The anonymous user has
+ * `id: -1` and no `_id`; the old `id` fallback made it the owner "-1".
+ */
 const ownerId = (context: Reactory.Server.IReactoryContext): string => {
-  const owner = context?.user?._id?.toString?.() ?? `${context?.user?.id ?? ""}`;
+  requireMember(context, "graph perspectives");
+  const owner = context.user._id.toString();
   if (!owner) throw new ApiError("Not authorized", 401);
   return owner;
 };
@@ -86,7 +92,7 @@ const resolveRootNodeId = async (
     const projectSvc = context.getService<ReactorProjectService>("reactor.ReactorProjectService@1.0.0");
     const graphSvc = context.getService<ISystemGraphManager>("reactor.SystemGraphManager@1.0.0");
     // getProject resolves by ObjectId string, FQN, name or repo path.
-    const project = await projectSvc.getProject(input.projectId);
+    const project = await projectSvc.getProject(input.projectId, projectScopeFilter(context));
     if (!project) return undefined;
     const pNode = await graphSvc.getProjectNode(project);
     return pNode?.index !== undefined ? pNode.index : undefined;
