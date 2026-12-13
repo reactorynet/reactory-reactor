@@ -1356,13 +1356,13 @@ export interface ReactorProjectService extends Reactory.Service.IReactoryService
    * Returns a list of all the projects that are available for the user.
    * @param filter 
    */
-  getProjects(filter?: Partial<PagedFilter>): Promise<PageReactorProjectResult>;
+  getProjects(filter?: Partial<PagedFilter>, scope?: Record<string, any> | null): Promise<PageReactorProjectResult>;
 
   /**
    * Returns a project by id or path
    * @param idOrPath 
    */
-  getProject(idOrPath: string): Promise<Partial<IReactorProject>>;
+  getProject(idOrPath: string, scope?: Record<string, any> | null): Promise<Partial<IReactorProject>>;
 
   /**
    * Returns a project by its deterministic graph root node ID
