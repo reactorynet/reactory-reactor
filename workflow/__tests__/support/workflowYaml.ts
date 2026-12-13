@@ -107,7 +107,6 @@ export const sh = (command: string, cwd: string): string =>
 export function repoWithOrigin(defaultBranch: string = 'main'): { root: string; workdir: string } {
   const root = tempDir('paiwi-origin-');
   const seed = path.join(root, 'seed');
-  const bare = path.join(root, 'origin.git');
   fs.mkdirSync(seed);
   sh(`git init -q -b ${defaultBranch} .`, seed);
   sh('git config user.email test@example.com && git config user.name Test && git config commit.gpgsign false', seed);

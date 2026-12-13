@@ -10,8 +10,8 @@ const PROGRAMME = 'reactor.WorkflowProgrammeService@1.0.0';
 const TOK = '$' + '{';
 
 const wf = parseWorkflow(FILE);
-const steps = wf.flat.map((f) => f.step);
-const ofType = (type: string): IStep[] => steps.filter((s) => s.type === type);
+const allSteps = wf.flat.map((f) => f.step);
+const ofType = (type: string): IStep[] => allSteps.filter((s) => s.type === type);
 const routerCalls = (method?: string): IStep[] =>
   ofType('service_invoke').filter((s) => s.config!.service === ROUTER && (!method || s.config!.method === method));
 
@@ -252,7 +252,7 @@ describe('neutrality and secrets (C11)', () => {
   const KIND_SPECIFIC = new Set(['guardInputs', 'setWorkItemRef', 'setWorkItemId', 'setWorkItemType', 'setWorkItemPriority', 'setWorkItemStatus']);
 
   it('names Jira fields only where the work item is normalised', () => {
-    const leaks = steps
+    const leaks = allSteps
       .filter((s) => !KIND_SPECIFIC.has(s.id))
       .filter((s) => /issueKey|issueId|issueType|accountId|\bjira\b/i.test(JSON.stringify(s.config || {})));
     expect(leaks.map((s) => s.id)).toEqual([]);
@@ -277,12 +277,12 @@ describe('reference integrity (C12)', () => {
   });
 
   it('depends only on steps that exist', () => {
-    const broken = steps.flatMap((s) => (s.dependsOn ? ([] as string[]).concat(s.dependsOn) : []).filter((d) => !wf.has(d)).map((d) => `${s.id} -> ${d}`));
+    const broken = allSteps.flatMap((s) => (s.dependsOn ? ([] as string[]).concat(s.dependsOn) : []).filter((d) => !wf.has(d)).map((d) => `${s.id} -> ${d}`));
     expect(broken).toEqual([]);
   });
 
   it('gives every step a unique id', () => {
-    const ids = steps.map((s) => s.id);
+    const ids = allSteps.map((s) => s.id);
     expect(new Set(ids).size).toBe(ids.length);
   });
 });
