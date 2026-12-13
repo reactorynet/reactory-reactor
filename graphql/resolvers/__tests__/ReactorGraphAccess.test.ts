@@ -62,7 +62,7 @@ const SERVICE_BACKED = ['ReactorSystemGraph', 'ReactorPersona'];
  * Declared in queries.graphql with no resolver anywhere: the field resolves to
  * null, so there is nothing to gate. Remove it from here when it gets one.
  */
-const DECLARED_WITHOUT_RESOLVER = ['ReactorProjectMetrics'];
+const DECLARED_WITHOUT_RESOLVER: string[] = [];
 
 const operations: Array<[string, 'Query' | 'Mutation', Function, string]> = [];
 for (const [rootName, root] of roots) {
@@ -231,6 +231,16 @@ describe('project tenant scoping', () => {
     await resolver('ReactorProjectByName')({}, { name: 'reactor' }, context);
     expect(svc.getProjects.mock.calls[0][0]).toEqual({ comparitor: { name: 'reactor' } });
     expectTenantScope(svc.getProjects.mock.calls[0][1]);
+  });
+
+  it('ReactorProjectMetrics measures through the tenant filter', async () => {
+    const svc: any = { getMetricsForProjects: jest.fn(async (..._args: any[]) => []) };
+    const context = userContext(svc);
+    context.user.memberships = [];
+    const query = { projectIds: ['64d000000000000000000009'] };
+    await resolver('ReactorProjectMetrics')({}, { projectMetricsQuery: query }, context);
+    expect(svc.getMetricsForProjects.mock.calls[0][0]).toBe(query);
+    expectTenantScope(svc.getMetricsForProjects.mock.calls[0][1]);
   });
 
   it('ReactorUpdateProject does not update a project outside the tenant', async () => {

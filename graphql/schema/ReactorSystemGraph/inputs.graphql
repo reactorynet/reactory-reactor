@@ -42,33 +42,22 @@ input ReactorSystemGraphInput {
 }
 
 """
-# Input type for ReactorProjectMetrics query
-# This input type is used to query project metrics for a specific project within a date range.
+What ReactorProjectMetrics measures: every project named by id, owned or
+worked on by one of the teams, or in one of the business units, that the
+caller may see. With no list, nothing is measured. At most 500 project ids.
 """
 input ReactorProjectMetricsQueryInput {
-  """
-  # The project ids to query metrics for
-  """
-  projectIds: [Int!]
-  """
-  # The team ids to query metrics for
-  """
+  "Project ids (the ReactorProject id, an ObjectId string)."
+  projectIds: [String!]
+  "Team ids: projects with one of them as owner team or team."
   teamIds: [String!]
-  """
-  # The business unit ids to query metrics for
-  """
+  "Business unit ids."
   businessUnitIds: [String!]
-  """
-  # The start date of the date range to query metrics for
-  """
+  "The start of the window. Default: 30 days before endDate."
   startDate: Date
-  """
-  # The end date of the date range to query metrics for
-  """
+  "The end of the window. Default: now."
   endDate: Date
-  """
-  # The metrics to query for
-  """
+  "Ignored: the query's selection decides which fields are returned."
   metrics: [String!]
 }
 
