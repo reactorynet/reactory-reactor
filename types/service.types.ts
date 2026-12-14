@@ -1242,20 +1242,49 @@ export interface IReactorProjectSourceSpec {
 }
 
 export interface IReactorProjectMetrics {
-  date: Date; // The date for the metrics
-  incidents: number; // Number of incidents reported on that date
-  errors: number; // Number of errors reported on that date
-  deployments: number; // Number of warnings reported on that date
-  activeDeployments: number; // Number of warnings reported on that date
-  openPullRequests: number; // Number of open pull requests on that date
-  closedPullRequests: number; // Number of closed pull requests on that date
-  activeBranches: number; // Performance score for the project on that date
-  totalBranches: number; // Total number of branches in the project on that date
-  activeTasks: number; // Total number of files in the project on that date
-  openedTasks: number; // Total number of files in the project on that date
-  closedTasks: number; // Total number of files in the project on that date
-  totalTeams: number; // Total number of teams working on the project on that date
-  totalEngineers: number; // Total number of engineers working on the project on that date
+  /** The project the row is for. */
+  projectId?: string | null;
+  /** The end of the measured window. */
+  date: Date;
+  /** The start of the measured window. */
+  startDate?: Date | null;
+  // Null means "not measured": nothing records these against a project yet.
+  incidents: number | null;
+  errors: number | null;
+  deployments: number | null;
+  activeDeployments: number | null;
+  openPullRequests: number | null;
+  closedPullRequests: number | null;
+  activeTasks: number | null;
+  openedTasks: number | null;
+  closedTasks: number | null;
+  // From the project's git checkout; null when it has none.
+  /** Branches whose newest commit falls in the window. */
+  activeBranches: number | null;
+  /** Distinct branch names, local and remote-tracking. */
+  totalBranches: number | null;
+  /** Commits in the window, merges excluded. */
+  commits?: number | null;
+  /** Distinct commit authors in the window. */
+  contributors?: number | null;
+  /** The newest commit on any branch. */
+  lastCommitAt?: Date | null;
+  /** Opaque id of the git repository measured; projects sharing one have the same id. */
+  repository?: string | null;
+  // From the project's teams and people.
+  totalTeams: number | null;
+  totalEngineers: number | null;
+}
+
+/** What `ReactorProjectMetrics` measures: the named projects, teams' projects and business units' projects. */
+export interface ReactorProjectMetricsQuery {
+  projectIds?: string[] | null;
+  teamIds?: string[] | null;
+  businessUnitIds?: string[] | null;
+  startDate?: Date | string | null;
+  endDate?: Date | string | null;
+  /** Accepted for compatibility; the GraphQL selection decides which fields are returned. */
+  metrics?: string[] | null;
 }
 
 
@@ -1453,13 +1482,19 @@ export interface ReactorProjectService extends Reactory.Service.IReactoryService
   getRepoUrl(project: Partial<IReactorProject>): string;
 
   /**
-   * Returns a series of metrics for the project for the time period.
-   * Default to the last 14 days
-   * @param project 
-   * @param startDate 
-   * @param endDate 
+   * Metrics for the project over a window: `endDate` (default now) back to
+   * `startDate` (default 30 days earlier). One row today. No project, no rows.
    */
   getProjectMetrics(project: Partial<IReactorProject>, startDate?: Date, endDate?: Date): Promise<IReactorProjectMetrics[]>;
+
+  /**
+   * Metrics for every project named by id, team or business unit, within
+   * `scope` (as for `getProjects`). One row per project, with its `projectId`.
+   */
+  getMetricsForProjects(
+    query: ReactorProjectMetricsQuery,
+    scope?: Record<string, any> | null
+  ): Promise<IReactorProjectMetrics[]>;
 
   /**
    * Enqueues an asynchronous catalog job for a project.

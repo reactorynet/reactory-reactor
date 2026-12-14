@@ -14,7 +14,19 @@ import {
   ReactorProjectDocumentation,
   PagedFilter,
   IReactorProjectMetrics,
+  ReactorProjectMetricsQuery,
 } from "../types/service.types";
+import mongoose from "mongoose";
+import { gitActivity } from "./projectMetrics/gitActivity";
+import {
+  countEngineers,
+  MAX_METRICS_PROJECTS,
+  metricsProjectFilter,
+  metricsWindow,
+  projectMetricsRow,
+  teamIds,
+  type TeamRecord,
+} from "./projectMetrics/projectMetrics";
 import { ReactorCatalogJobStatus } from "../types/model.types";
 import {
   PagingRequest,
@@ -1654,46 +1666,47 @@ class ReactorProjectServiceImpl implements ReactorProjectService {
 
   
 
-  async calculateProjectMetrics(project: Partial<IReactorProject>, startDate?: Date, endDate?: Date): Promise<IReactorProjectMetrics[]> { 
-    
-    const DEFAULT_METRICS: IReactorProjectMetrics = {
-      date: new Date(),
-      incidents: 0,
-      errors: 0,
-      deployments: 0,
-      activeDeployments: 0,
-      openPullRequests: 0,
-      closedPullRequests: 0,
-      activeBranches: 0,
-      closedTasks: 0,
-      openedTasks: 0,
-      totalBranches: 0,      
-      totalTeams: 0,
-      activeTasks: 0,
-      totalEngineers: 0,
-    }
-
-    if (!project) return [DEFAULT_METRICS];
-    
-    // TODO: Implement actual metrics calculation
-    return [DEFAULT_METRICS];
+  /** Metrics for one project over a window (see services/projectMetrics). */
+  async calculateProjectMetrics(project: Partial<IReactorProject>, startDate?: Date, endDate?: Date): Promise<IReactorProjectMetrics[]> {
+    if (!project) return [];
+    const window = metricsWindow(startDate, endDate);
+    const [git, totalEngineers] = await Promise.all([
+      gitActivity.read(project.repoPath, window),
+      countEngineers(project, loadTeamMembers).catch((error) => {
+        logger.warn(`Project metrics: could not count engineers for ${project.name}: ${error?.message ?? error}`);
+        return null;
+      }),
+    ]);
+    return [projectMetricsRow(project, window, git, { totalTeams: teamIds(project).length, totalEngineers })];
   }
-      
 
   async getProjectMetrics(project: Partial<IReactorProject>, startDate?: Date, endDate?: Date): Promise<IReactorProjectMetrics[]> {
-    // if the project is null, we return metrics for all projects.
-    if (!project) {
-      // get all projects
-      const projects = await ReactorProjectModel.find({}).lean();
-      // get metrics for all projects
-      const metrics = await this.calculateProjectMetrics(projects, startDate, endDate);
-      return metrics;
-    } else {
-      // get metrics for the project
-      const metrics = await this.calculateProjectMetrics(project, startDate, endDate);
-      return metrics;
-    }    
+    return project ? this.calculateProjectMetrics(project, startDate, endDate) : [];
   }
+
+  async getMetricsForProjects(
+    query: ReactorProjectMetricsQuery,
+    scope?: Record<string, any> | null
+  ): Promise<IReactorProjectMetrics[]> {
+    const filter = metricsProjectFilter(query);
+    if (!filter) return [];
+
+    const { projects } = await this.getProjects(
+      { comparitor: filter, paging: { page: 1, pageSize: MAX_METRICS_PROJECTS } } as Partial<PagedFilter>,
+      scope
+    );
+    const startDate = query?.startDate ? new Date(query.startDate) : undefined;
+    const endDate = query?.endDate ? new Date(query.endDate) : undefined;
+    const rows = await Promise.all(projects.map((project) => this.calculateProjectMetrics(project, startDate, endDate)));
+    return rows.flat();
+  }
+}
+
+/** Members of the teams a project names by id. */
+async function loadTeamMembers(ids: string[]): Promise<TeamRecord[]> {
+  const Team = mongoose.models.Team;
+  if (!Team || ids.length === 0) return [];
+  return Team.find({ _id: { $in: ids.map((id) => new ObjectId(id)) } }, { members: 1 }).lean<TeamRecord[]>();
 }
 
 export default ReactorProjectServiceImpl;

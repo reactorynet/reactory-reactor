@@ -8,13 +8,32 @@ export type GetProjectMetricsMacroParams = {
   format?: "json" | "markdown" | "summary";
 }
 
+const cell = (value: unknown) =>
+  value === null || value === undefined ? "—" : value instanceof Date ? value.toISOString().split("T")[0] : String(value);
+
 function getMarkdownMetricsTable(metrics: IReactorProjectMetrics[]) {
   return `
-| Date | Incidents | Errors | Deployments | Active Deployments | Active Branches | Total Branches | Active Tasks | Total Teams | Total Engineers |
-|------|-----------|--------|-------------|-------------------|-----------------|----------------|--------------|-------------|-----------------|
-${metrics.map(m => `| ${new Date(m.date).toLocaleDateString()} | ${m.incidents} | ${m.errors} | ${m.deployments} | ${m.activeDeployments} | ${m.activeBranches} | ${m.totalBrances} | ${m.activeTasks} | ${m.totalTeams} | ${m.totalEngineers} |`).join("\n")}
+| Window end | Commits | Contributors | Active Branches | Total Branches | Last Commit | Teams | Engineers |
+|------------|---------|--------------|-----------------|----------------|-------------|-------|-----------|
+${metrics.map(m => `| ${new Date(m.date).toLocaleDateString()} | ${cell(m.commits)} | ${cell(m.contributors)} | ${cell(m.activeBranches)} | ${cell(m.totalBranches)} | ${cell(m.lastCommitAt)} | ${cell(m.totalTeams)} | ${cell(m.totalEngineers)} |`).join("\n")}
   `;
 }
+
+/** Fields no source records against a project yet; they are null in every row. */
+const NOT_MEASURED: (keyof IReactorProjectMetrics)[] = [
+  "incidents", "errors", "deployments", "activeDeployments",
+  "openPullRequests", "closedPullRequests", "activeTasks", "openedTasks", "closedTasks",
+];
+
+/** The sum of a field over the rows that measure it, or null when none does. */
+const total = (metrics: IReactorProjectMetrics[], key: keyof IReactorProjectMetrics): number | null => {
+  const values = metrics.map(m => m[key]).filter((v): v is number => typeof v === "number");
+  return values.length ? values.reduce((sum, v) => sum + v, 0) : null;
+};
+
+/** The newest row's value of a field. */
+const latest = <K extends keyof IReactorProjectMetrics>(metrics: IReactorProjectMetrics[], key: K) =>
+  metrics.length ? metrics[metrics.length - 1][key] ?? null : null;
 
 const GetProjectMetricsMacro = async (
   params: GetProjectMetricsMacroParams,
@@ -72,7 +91,7 @@ const GetProjectMetricsMacro = async (
     
     // Parse dates
     const end = endDate ? new Date(endDate) : new Date();
-    const start = startDate ? new Date(startDate) : new Date(end.getTime() - 14 * 24 * 60 * 60 * 1000); // Default to last 14 days
+    const start = startDate ? new Date(startDate) : new Date(end.getTime() - 30 * 24 * 60 * 60 * 1000); // Default to the last 30 days
     
     // Get project metrics
     const metrics = await reactorProjectService.getProjectMetrics(project, start, end);
@@ -114,29 +133,25 @@ const GetProjectMetricsMacro = async (
     }
 
     // Calculate summary statistics
-    const totalIncidents = metrics.reduce((sum, m) => sum + m.incidents, 0);
-    const totalErrors = metrics.reduce((sum, m) => sum + m.errors, 0);
-    const totalDeployments = metrics.reduce((sum, m) => sum + m.deployments, 0);
-    const avgActiveDeployments = metrics.reduce((sum, m) => sum + m.activeDeployments, 0) / metrics.length;
-    const avgActiveBranches = metrics.reduce((sum, m) => sum + m.activeBranches, 0) / metrics.length;
-    const avgActiveTasks = metrics.reduce((sum, m) => sum + m.activeTasks, 0) / metrics.length;
-
+    const notMeasured = NOT_MEASURED.filter(key => metrics.every(m => m[key] === null || m[key] === undefined));
     const summary = {
       message: `Metrics retrieved for project "${project.name}"`,
       projectId: project.id,
       projectName: project.name,
       dateRange: { start: start.toISOString(), end: end.toISOString() },
       metricsCount: metrics.length,
-      totals: {
-        incidents: totalIncidents,
-        errors: totalErrors,
-        deployments: totalDeployments
+      activity: {
+        commits: total(metrics, "commits"),
+        contributors: latest(metrics, "contributors"),
+        activeBranches: latest(metrics, "activeBranches"),
+        totalBranches: latest(metrics, "totalBranches"),
+        lastCommitAt: latest(metrics, "lastCommitAt"),
       },
-      averages: {
-        activeDeployments: Math.round(avgActiveDeployments * 100) / 100,
-        activeBranches: Math.round(avgActiveBranches * 100) / 100,
-        activeTasks: Math.round(avgActiveTasks * 100) / 100
-      }
+      people: {
+        teams: latest(metrics, "totalTeams"),
+        engineers: latest(metrics, "totalEngineers"),
+      },
+      notMeasured,
     };
 
     let output;
@@ -148,19 +163,14 @@ const GetProjectMetricsMacro = async (
 ## Summary
 - **Project**: ${project.name} (${project.nameSpace}@${project.version})
 - **Date Range**: ${start.toLocaleDateString()} to ${end.toLocaleDateString()}
-- **Metrics Entries**: ${metrics.length}
 
-## Totals
-- **Total Incidents**: ${totalIncidents}
-- **Total Errors**: ${totalErrors}
-- **Total Deployments**: ${totalDeployments}
-
-## Averages
-- **Average Active Deployments**: ${Math.round(avgActiveDeployments * 100) / 100}
-- **Average Active Branches**: ${Math.round(avgActiveBranches * 100) / 100}
-- **Average Active Tasks**: ${Math.round(avgActiveTasks * 100) / 100}
-
-## Daily Metrics
+## Activity
+- **Commits**: ${cell(summary.activity.commits)} by ${cell(summary.activity.contributors)} contributors
+- **Branches**: ${cell(summary.activity.activeBranches)} active of ${cell(summary.activity.totalBranches)}
+- **Last Commit**: ${cell(summary.activity.lastCommitAt)}
+- **Teams / Engineers**: ${cell(summary.people.teams)} / ${cell(summary.people.engineers)}
+${notMeasured.length ? `\nNot measured yet: ${notMeasured.join(", ")}.\n` : ""}
+## Metrics
 ${getMarkdownMetricsTable(metrics)}
         `;
         break;
@@ -175,13 +185,11 @@ ${getMarkdownMetricsTable(metrics)}
           },
           metrics: metrics.map(m => ({
             date: m.date,
-            incidents: m.incidents,
-            errors: m.errors,
-            deployments: m.deployments,
-            activeDeployments: m.activeDeployments,
+            commits: m.commits,
+            contributors: m.contributors,
             activeBranches: m.activeBranches,
-            totalBranches: m.totalBrances,
-            activeTasks: m.activeTasks,
+            totalBranches: m.totalBranches,
+            lastCommitAt: m.lastCommitAt,
             totalTeams: m.totalTeams,
             totalEngineers: m.totalEngineers
           }))
@@ -222,27 +230,12 @@ Retrieved metrics for project: "${project.name}"
 - **End Date**: ${end.toLocaleDateString()}
 - **Metrics Entries**: ${metrics.length}
 
-### Summary Statistics:
-- **Total Incidents**: ${totalIncidents}
-- **Total Errors**: ${totalErrors}
-- **Total Deployments**: ${totalDeployments}
-- **Average Active Deployments**: ${Math.round(avgActiveDeployments * 100) / 100}
-- **Average Active Branches**: ${Math.round(avgActiveBranches * 100) / 100}
-- **Average Active Tasks**: ${Math.round(avgActiveTasks * 100) / 100}
-
-### Metrics Breakdown:
-${metrics.length > 0 ? `
-${metrics.slice(0, 5).map(m => `
-**${new Date(m.date).toLocaleDateString()}**
-- Incidents: ${m.incidents}
-- Errors: ${m.errors}
-- Deployments: ${m.deployments}
-- Active Deployments: ${m.activeDeployments}
-- Active Branches: ${m.activeBranches}
-- Active Tasks: ${m.activeTasks}
-`).join('\n')}${metrics.length > 5 ? `\n... and ${metrics.length - 5} more entries` : ''}
-` : 'No metrics available'}
-
+### Activity:
+- **Commits**: ${cell(summary.activity.commits)} by ${cell(summary.activity.contributors)} contributors
+- **Branches**: ${cell(summary.activity.activeBranches)} active of ${cell(summary.activity.totalBranches)}
+- **Last Commit**: ${cell(summary.activity.lastCommitAt)}
+- **Teams / Engineers**: ${cell(summary.people.teams)} / ${cell(summary.people.engineers)}
+${notMeasured.length ? `\nNot measured yet (no source records them for a project): ${notMeasured.join(", ")}. Do not report these as zero.\n` : ''}
 ### State Variables Available:
 - lastProjectMetrics: The retrieved project metrics
 

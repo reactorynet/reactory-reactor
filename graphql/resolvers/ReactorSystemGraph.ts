@@ -15,6 +15,7 @@ import {
   PageReactorProjectResult,
   ReactorNodeAttributes,
   ReactorProjectDocumentation,
+  ReactorProjectMetricsQuery,
   ReactorProjectService,
   ReactorProjectStatus,
 } from "@reactory/server-modules/reactory-reactor/types/service.types";
@@ -517,7 +518,7 @@ class ReactorSystemGraph {
   @property("ReactorProject", "projectMetrics")
   async getProjectMetrics(
     project: Partial<IReactorProject>,
-    args: { startDate?: Date; endDate?: Date; metrics?: string[] },
+    args: { startDate?: Date; endDate?: Date },
     context: Reactory.Server.IReactoryContext
   ): Promise<IReactorProjectMetrics[]> {
     const projectSvc = context.getService<ReactorProjectService>(
@@ -558,6 +559,23 @@ class ReactorSystemGraph {
       "reactor.ReactorProjectService@1.0.0"
     );
     return projectSvc.getProjects(args.filter, projectScopeFilter(context));
+  }
+
+  /**
+   * Metrics for the projects named by id, team or business unit, limited to
+   * the projects the caller may see. One row per project, with its projectId.
+   */
+  @query("ReactorProjectMetrics")
+  async ReactorProjectMetrics(
+    _: any,
+    args: { projectMetricsQuery?: ReactorProjectMetricsQuery },
+    context: Reactory.Server.IReactoryContext
+  ): Promise<IReactorProjectMetrics[]> {
+    requireMember(context, "ReactorProjectMetrics");
+    const projectSvc = context.getService<ReactorProjectService>(
+      "reactor.ReactorProjectService@1.0.0"
+    );
+    return projectSvc.getMetricsForProjects(args?.projectMetricsQuery ?? {}, projectScopeFilter(context));
   }
 
   @property("ReactorProjectPathSpec", "id")

@@ -199,20 +199,46 @@ type ReactorProjectTask {
   updated: Date
 }
 
+"""
+A project's measurements over a window. Null means "not measured": incidents,
+errors, deployments, pull requests and tasks have no source yet. Branch and
+commit figures come from the project's git checkout and are null without one.
+"""
 type ReactorProjectMetrics {
+  "The project the row is for."
+  projectId: String
+  "The end of the measured window."
   date: Date
+  "The start of the measured window."
+  startDate: Date
   incidents: Int
   errors: Int
   deployments: Int
   activeDeployments: Int
   openPullRequests: Int
   closedPullRequests: Int
+  "Branches whose newest commit falls in the window."
   activeBranches: Int
+  "Distinct branch names, local and remote-tracking."
   totalBranches: Int
+  "Commits in the window on any branch, merges excluded."
+  commits: Int
+  "Distinct commit authors in the window."
+  contributors: Int
+  "The newest commit on any branch, whatever the window."
+  lastCommitAt: Date
+  """
+  Which git repository was measured, as an opaque id. Projects that share a
+  repository (worktrees of one clone) have the same id and the same commits,
+  so count those commits once when adding projects up.
+  """
+  repository: String
   activeTasks: Int
   openedTasks: Int
   closedTasks: Int
+  "The owner team and other teams."
   totalTeams: Int
+  "The owner, engineers and team members."
   totalEngineers: Int
 }
 
@@ -396,7 +422,11 @@ type ReactorProject {
   apis: [ReactorProjectApi]
   apiConnections: [ReactorProjectApiConnection]
   tasks: [ReactorProjectTask]
-  projectMetrics: [ReactorProjectMetrics]
+  """
+  Metrics from endDate (default now) back to startDate (default 30 days
+  earlier); at most a year.
+  """
+  projectMetrics(startDate: Date, endDate: Date): [ReactorProjectMetrics]
   primaryDocumentation: ReactorProjectDocumentation
   additionalDocumentation: [ReactorProjectDocumentation]
   primarySlack: ReactoryProjectSlack
