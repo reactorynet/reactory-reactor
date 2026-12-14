@@ -145,6 +145,7 @@ export function projectMetricsRow(
     commits: git?.commits ?? null,
     contributors: git?.contributors ?? null,
     lastCommitAt: git?.lastCommitAt ?? null,
+    repository: git?.repository ?? null,
     totalTeams: people.totalTeams,
     totalEngineers: people.totalEngineers,
   };

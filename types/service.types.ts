@@ -1269,6 +1269,8 @@ export interface IReactorProjectMetrics {
   contributors?: number | null;
   /** The newest commit on any branch. */
   lastCommitAt?: Date | null;
+  /** Opaque id of the git repository measured; projects sharing one have the same id. */
+  repository?: string | null;
   // From the project's teams and people.
   totalTeams: number | null;
   totalEngineers: number | null;

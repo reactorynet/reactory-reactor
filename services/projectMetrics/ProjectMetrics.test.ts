@@ -6,6 +6,7 @@ import { ObjectId } from 'mongodb';
 import {
   branchName,
   GitActivityReader,
+  repositoryId,
   runGit,
   summarizeBranches,
   summarizeCommits,
@@ -72,8 +73,8 @@ describe('summarizeCommits', () => {
 describe('GitActivityReader', () => {
   const refs = `refs/heads/main\t${seconds(NOW - DAY)}\n`;
   const log = 'a1\tann@example.com\n';
-  const fakeRun = () =>
-    jest.fn<ReturnType<GitRunner>, Parameters<GitRunner>>(async (_repo, args) => (args[0] === 'for-each-ref' ? refs : log));
+  const answer = (args: string[]) => (args[0] === 'for-each-ref' ? refs : args[0] === 'rev-parse' ? '.git\n' : log);
+  const fakeRun = () => jest.fn<ReturnType<GitRunner>, Parameters<GitRunner>>(async (_repo, args) => answer(args));
 
   it('is null for a project without a checkout, without running git', async () => {
     const run = fakeRun();
@@ -92,6 +93,7 @@ describe('GitActivityReader', () => {
       commits: 1,
       contributors: 1,
       lastCommitAt: new Date(seconds(NOW - DAY) * 1000),
+      repository: expect.stringMatching(/^[0-9a-f]{16}$/),
     });
     const logArgs = run.mock.calls.find(([, args]) => args[0] === 'log')![1];
     expect(logArgs).toEqual(
@@ -112,10 +114,10 @@ describe('GitActivityReader', () => {
     await reader.read('/repos/a', window30);
     now += 60_000;
     await reader.read('/repos/a', { start: new Date(window30.start.getTime() + 60_000), end: new Date(NOW + 60_000) });
-    expect(run).toHaveBeenCalledTimes(2);
+    expect(run).toHaveBeenCalledTimes(3);
     now += 10 * 60_000;
     await reader.read('/repos/a', window30);
-    expect(run).toHaveBeenCalledTimes(4);
+    expect(run).toHaveBeenCalledTimes(6);
   });
 
   it('is null when git fails, and does not retry until the cache expires', async () => {
@@ -125,7 +127,7 @@ describe('GitActivityReader', () => {
     const reader = new GitActivityReader({ run, isCheckout: () => true });
     await expect(reader.read('/repos/broken', window30)).resolves.toBeNull();
     await expect(reader.read('/repos/broken', window30)).resolves.toBeNull();
-    expect(run).toHaveBeenCalledTimes(2); // one reading: both commands, once
+    expect(run).toHaveBeenCalledTimes(3); // one reading: each command, once
   });
 
   it('reads at most `concurrency` checkouts at a time', async () => {
@@ -136,12 +138,38 @@ describe('GitActivityReader', () => {
       most = Math.max(most, inFlight);
       await new Promise((resolve) => setTimeout(resolve, 5));
       inFlight--;
-      return args[0] === 'for-each-ref' ? refs : log;
+      return answer(args);
     };
     const reader = new GitActivityReader({ run, isCheckout: () => true, concurrency: 2 });
     const results = await Promise.all(Array.from({ length: 7 }, (_, i) => reader.read(`/repos/${i}`, window30)));
     expect(results.every((r) => r?.commits === 1)).toBe(true);
-    expect(most).toBeLessThanOrEqual(4); // two readings, two commands each
+    expect(most).toBeLessThanOrEqual(6); // two readings, three commands each
+  });
+
+  it('still measures when git cannot say which repository it is', async () => {
+    const run = jest.fn<ReturnType<GitRunner>, Parameters<GitRunner>>(async (_repo, args) => {
+      if (args[0] === 'rev-parse') throw new Error('unknown option');
+      return answer(args);
+    });
+    const reader = new GitActivityReader({ run, isCheckout: () => true });
+    await expect(reader.read('/repos/a', window30)).resolves.toEqual(expect.objectContaining({ commits: 1, repository: null }));
+  });
+});
+
+describe('repositoryId', () => {
+  it('names the storage folder without giving its path', async () => {
+    const id = await repositoryId('/repos/a', '.git\n');
+    expect(id).toMatch(/^[0-9a-f]{16}$/);
+    expect(id).not.toContain('repos');
+  });
+
+  it('resolves a relative folder from the checkout, so the same folder is the same id', async () => {
+    await expect(repositoryId('/repos/a', '.git')).resolves.toBe(await repositoryId('/elsewhere', '/repos/a/.git'));
+    await expect(repositoryId('/repos/a', '.git')).resolves.not.toBe(await repositoryId('/repos/b', '.git'));
+  });
+
+  it('is null when git prints nothing', async () => {
+    await expect(repositoryId('/repos/a', '  \n')).resolves.toBeNull();
   });
 });
 
@@ -196,7 +224,24 @@ describe('GitActivityReader on a real repository', () => {
       commits: 3,
       contributors: 2,
       lastCommitAt: new Date(seconds(NOW - DAY) * 1000),
+      repository: expect.stringMatching(/^[0-9a-f]{16}$/),
     });
+  });
+
+  it('gives a worktree of the clone the same repository, and another clone a different one', async () => {
+    const worktree = `${repo}-worktree`;
+    const clone = `${repo}-clone`;
+    git(['worktree', 'add', '-q', worktree, 'stale']);
+    execFileSync('git', ['clone', '-q', repo, clone], { stdio: 'pipe' });
+    try {
+      const reader = new GitActivityReader({ run: runGit });
+      const [main, linked, other] = await Promise.all([repo, worktree, clone].map((p) => reader.read(p, window30)));
+      expect(linked?.repository).toBe(main?.repository);
+      expect(linked?.commits).toBe(main?.commits);
+      expect(other?.repository).not.toBe(main?.repository);
+    } finally {
+      for (const p of [worktree, clone]) (fs as unknown as { rmSync: (p: string, o: object) => void }).rmSync(p, { recursive: true, force: true });
+    }
   });
 });
 
@@ -259,7 +304,7 @@ describe('teams and engineers', () => {
 
 describe('projectMetricsRow', () => {
   it('reports git and people figures, and null for what nothing measures', () => {
-    const git = { totalBranches: 4, activeBranches: 2, commits: 9, contributors: 3, lastCommitAt: new Date(NOW) };
+    const git = { totalBranches: 4, activeBranches: 2, commits: 9, contributors: 3, lastCommitAt: new Date(NOW), repository: 'r1' };
     const row = projectMetricsRow({ id: 'p1' }, window30, git, { totalTeams: 1, totalEngineers: 0 });
     expect(row).toEqual(
       expect.objectContaining({
@@ -285,7 +330,9 @@ describe('projectMetricsRow', () => {
   it('has null branch and commit figures without a checkout', () => {
     const row = projectMetricsRow({ _id: new ObjectId() } as any, window30, null, { totalTeams: 0, totalEngineers: null });
     expect(row.projectId).toMatch(/^[0-9a-f]{24}$/);
-    expect(row).toEqual(expect.objectContaining({ totalBranches: null, commits: null, lastCommitAt: null, totalEngineers: null }));
+    expect(row).toEqual(
+      expect.objectContaining({ totalBranches: null, commits: null, lastCommitAt: null, repository: null, totalEngineers: null }),
+    );
   });
 });
 

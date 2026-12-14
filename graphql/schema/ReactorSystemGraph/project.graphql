@@ -227,6 +227,12 @@ type ReactorProjectMetrics {
   contributors: Int
   "The newest commit on any branch, whatever the window."
   lastCommitAt: Date
+  """
+  Which git repository was measured, as an opaque id. Projects that share a
+  repository (worktrees of one clone) have the same id and the same commits,
+  so count those commits once when adding projects up.
+  """
+  repository: String
   activeTasks: Int
   openedTasks: Int
   closedTasks: Int

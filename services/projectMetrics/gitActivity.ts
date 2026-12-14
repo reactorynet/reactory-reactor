@@ -9,6 +9,7 @@
  * in a few seconds the first time, then come from memory.
  */
 import { execFile } from 'child_process';
+import { createHash } from 'crypto';
 import fs from 'fs';
 import path from 'path';
 
@@ -23,6 +24,12 @@ export interface GitActivity {
   contributors: number;
   /** The newest branch tip, whatever the window. */
   lastCommitAt: Date | null;
+  /**
+   * Which git repository was read, as an opaque id: checkouts that share one
+   * repository (worktrees of one clone, or one checkout registered twice) have
+   * the same id, so their commits can be counted once. Null when git does not say.
+   */
+  repository: string | null;
 }
 
 export interface ActivityWindow {
@@ -69,6 +76,19 @@ export function branchName(ref: string): string | null {
   if (slash < 0) return null;
   const name = rest.slice(slash + 1);
   return name && name !== 'HEAD' ? name : null;
+}
+
+/**
+ * The id of the repository whose storage folder is `commonDir`, as
+ * `git rev-parse --git-common-dir` printed it from `repoPath`: a hash, so the
+ * folder's path does not leave the server.
+ */
+export async function repositoryId(repoPath: string, commonDir: string): Promise<string | null> {
+  const dir = commonDir.split('\n')[0].trim();
+  if (!dir) return null;
+  const absolute = path.resolve(repoPath, dir);
+  const real = await fs.promises.realpath(absolute).catch(() => absolute);
+  return createHash('sha256').update(real).digest('hex').slice(0, 16);
 }
 
 /** Reads `for-each-ref` lines of `<ref>\t<committer date, unix seconds>`. */
@@ -163,7 +183,7 @@ export class GitActivityReader {
   }
 
   private async readNow(repoPath: string, window: ActivityWindow): Promise<GitActivity> {
-    const [refs, log] = await Promise.all([
+    const [refs, log, repository] = await Promise.all([
       this.run(repoPath, ['for-each-ref', '--format=%(refname)%09%(committerdate:unix)', 'refs/heads', 'refs/remotes']),
       this.run(repoPath, [
         'log',
@@ -174,8 +194,12 @@ export class GitActivityReader {
         `--until=${window.end.toISOString()}`,
         '--format=%H%x09%ae',
       ]),
+      this.run(repoPath, ['rev-parse', '--git-common-dir']).then(
+        (commonDir) => repositoryId(repoPath, commonDir),
+        () => null,
+      ),
     ]);
-    return { ...summarizeBranches(refs, window), ...summarizeCommits(log) };
+    return { ...summarizeBranches(refs, window), ...summarizeCommits(log), repository };
   }
 
   private async limited<T>(task: () => Promise<T>): Promise<T> {
