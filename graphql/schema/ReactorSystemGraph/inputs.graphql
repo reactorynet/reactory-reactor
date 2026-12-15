@@ -86,4 +86,10 @@ input ReactorProjectInput {
   owner: String
   businessUnit: String
   projectTypes: [String!]
+  repoUrl: String
+  tasksUrl: String
+  "Team ids."
+  teams: [String!]
+  "User ids."
+  engineers: [String!]
 }

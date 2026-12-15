@@ -64,6 +64,7 @@ const ReactorModule: Reactory.Server.IReactoryModule = {
   description: 'Reactory Reactor Module',
   roles: [
     'FORM_DEVELOPER',
+    'PROJECT_REPORTER',
     'SUPERADMIN',
     'SUPPORT',
     'SUPPORT_ADMIN',

@@ -11,6 +11,7 @@ import ReactorMessageProcessingService from "./reactor/ReactorMessageProcessingS
 import ReactorProviderService from "./reactor/ReactorProviderService";
 import ReactorAIUsageService from "./reactor/ReactorAIUsageService";import ReactorUsageAnalyticsService from "./reactor/ReactorUsageAnalyticsService";import SystemGraphManager from "./SystemGraphManager";
 import ReactorProjectService from './ReactorProjectService';
+import ReactorProjectRecordService from './ReactorProjectRecordService';
 import ReactorMacroService from "./reactor/providers/ReactorMacroService";
 import { 
   JavaProjectProcessor,
@@ -57,6 +58,7 @@ export default [
   OllamaAIService,
   AWSBedrockService,
   ReactorProjectService,
+  ReactorProjectRecordService,
   SystemGraphManager,
   JavaProjectProcessor,
   TSqlProjectProcessor,

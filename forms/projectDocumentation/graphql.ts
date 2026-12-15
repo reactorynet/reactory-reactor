@@ -8,7 +8,6 @@ const graphql: Reactory.Forms.IFormGraphDefinition = {
           name
           nameSpace
           version
-          repoPath
           primaryDocumentation {
             id
             title
@@ -52,9 +51,6 @@ const graphql: Reactory.Forms.IFormGraphDefinition = {
         'name': 'project.name',
         'nameSpace': 'project.nameSpace',
         'version': 'project.version',
-        'description': 'project.description',
-        'repoUrl': 'project.repoUrl',
-        'docsUrl': 'project.docsUrl',
         'primaryDocumentation': 'primaryDocumentation',
         'additionalDocumentation': 'additionalDocumentation',
       },
@@ -94,8 +90,8 @@ const graphql: Reactory.Forms.IFormGraphDefinition = {
             }
           }`,
         variables: {
-          'project.id': 'projectId',
-          'additionalDocumentation': 'additionalDocumentation'
+          'formData.project.id': 'projectId',
+          'formData.additionalDocumentation': 'additionalDocumentation'
         },
         resultType: 'object',
         resultMap: {

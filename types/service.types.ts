@@ -1111,7 +1111,7 @@ export enum ReactorProjectDeploymentStatus {
 }
 
 export interface ReactorProjectDeployment { 
-  id: number;
+  id: number | string;
   environment: string; // Environment where the project is deployed (e.g., dev, staging, prod)
   status: ReactorProjectDeploymentStatus
   name: string; // Name of the deployment
@@ -1248,7 +1248,7 @@ export interface IReactorProjectMetrics {
   date: Date;
   /** The start of the measured window. */
   startDate?: Date | null;
-  // Null means "not measured": nothing records these against a project yet.
+  // Null means "not measured": nothing has ever reported that kind for the project.
   incidents: number | null;
   errors: number | null;
   deployments: number | null;
@@ -1393,6 +1393,19 @@ export interface ReactorProjectService extends Reactory.Service.IReactoryService
    */
   getProject(idOrPath: string, scope?: Record<string, any> | null): Promise<Partial<IReactorProject>>;
 
+  /** The ids of every project in `scope` (as for `getProjects`). */
+  getProjectIds(scope?: Record<string, any> | null): Promise<string[]>;
+
+  /** Figures over every project in `scope`, for the projects home page. */
+  getProjectsSummary(scope?: Record<string, any> | null): Promise<{
+    activeProjects: number;
+    archivedProjects: number;
+    openPullRequests: number | null;
+    closedPullRequests: number | null;
+    activeIncidents: number | null;
+    incidentFreeDays: number | null;
+  }>;
+
   /**
    * Returns a project by its deterministic graph root node ID
    * @param id 
@@ -1482,10 +1495,22 @@ export interface ReactorProjectService extends Reactory.Service.IReactoryService
   getRepoUrl(project: Partial<IReactorProject>): string;
 
   /**
-   * Metrics for the project over a window: `endDate` (default now) back to
-   * `startDate` (default 30 days earlier). One row today. No project, no rows.
+   * Where the project's source can be browsed, or null when that is not known.
+   * @param project
    */
-  getProjectMetrics(project: Partial<IReactorProject>, startDate?: Date, endDate?: Date): Promise<IReactorProjectMetrics[]>;
+  resolveRepoUrl(project: Partial<IReactorProject>): Promise<string | null>;
+
+  /**
+   * Metrics for the project over a window: `endDate` (default now) back to
+   * `startDate` (default 30 days earlier). One row, or one for each UTC day
+   * with `interval` DAY. No project, no rows.
+   */
+  getProjectMetrics(
+    project: Partial<IReactorProject>,
+    startDate?: Date,
+    endDate?: Date,
+    interval?: 'WINDOW' | 'DAY' | null
+  ): Promise<IReactorProjectMetrics[]>;
 
   /**
    * Metrics for every project named by id, team or business unit, within

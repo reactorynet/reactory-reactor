@@ -68,8 +68,10 @@ const ErrorSchema = new Schema({
 
 const NoteSchema = new Schema({
   id: ObjectId,
+  title: String,
   content: String,
   format: String,
+  createdBy: { type: ObjectId, ref: 'User' },
   created: Date,
   updated: Date,
 }, { _id: false });
@@ -90,12 +92,14 @@ const SecuritySchema = new Schema({
 }, { _id: false });
 
 const ProjectDocumentationSchema = new Schema({ 
-  id: ObjectId,
+  // Deterministic numeric hash id, as in the GraphQL type, not an ObjectId.
+  id: Number,
   title: String,
   content: String,
   path: String, // e.g., /docs/getting-started
   url: String, // e.g., https://docs.example.com/getting-started
   format: String, // e.g., markdown, html
+  createdBy: { type: ObjectId, ref: 'User' },
   created: { type: Date, default: () => new Date() },
   updated: { type: Date, default: () => new Date() },
 }, { _id: false });
@@ -106,6 +110,28 @@ const ReactorSlackChannelSchema = new Schema({
   channelId: String,
   created: { type: Date, default: () => new Date() },
   updated: { type: Date, default: () => new Date() },
+}, { _id: false });
+
+// What is known about an environment. Its running version and last deployment
+// come from the reported deployments (models/ReactorProjectRecord.ts).
+const EnvironmentSchema = new Schema({
+  name: String,
+  description: String,
+  status: String,
+  healthStatus: String,
+  url: String,
+  created: Date,
+  updated: Date,
+}, { _id: false });
+
+const DeploymentConfigSchema = new Schema({
+  autoDeploy: Boolean,
+  deploymentStrategy: String,
+  rollbackEnabled: Boolean,
+  healthCheckUrl: String,
+  deploymentTimeoutMinutes: Number,
+  minReplicas: Number,
+  maxReplicas: Number,
 }, { _id: false });
 
 const ReactorProjectSchema: Schema = new Schema({
@@ -129,6 +155,7 @@ const ReactorProjectSchema: Schema = new Schema({
     syncSchedule: String,
   }, { _id: false }),
   projectTypes: [String], 
+  projectStatus: { type: String, enum: ['ACTIVE', 'INACTIVE', 'ARCHIVED', 'DEPRECATED'] },
   lastSync: Date,
   indexingJobId: String,
   description: String,
@@ -166,6 +193,8 @@ const ReactorProjectSchema: Schema = new Schema({
   errors: [ErrorSchema],
   notes: [NoteSchema],
   security: SecuritySchema,
+  environments: { type: [EnvironmentSchema], default: undefined },
+  deploymentConfig: DeploymentConfigSchema,
 });
 
 const ReactorProjectModelName = 'ReactorProject';

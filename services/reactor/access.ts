@@ -81,6 +81,24 @@ export function requireAdministrator(context: any, operation: string): any {
   return user;
 }
 
+/**
+ * Lets a system account report project activity without being an administrator.
+ * Give it to the account a pipeline or an incident tool signs in with.
+ */
+export const PROJECT_REPORTER_ROLE = 'PROJECT_REPORTER';
+
+/** Refuse everyone who may not report deployments, incidents and the like. */
+export function requireProjectReporter(context: any, operation: string): any {
+  const user = requireSignedIn(context, operation);
+  if (!hasAdministrativeRole(context) && !hasAnyContextRole(context, [PROJECT_REPORTER_ROLE])) {
+    throw new InsufficientPermissions(
+      `User [${user._id}] needs the ${PROJECT_REPORTER_ROLE} role or an administrative role to use ${operation}.`,
+      { operation, allowedRoles: [PROJECT_REPORTER_ROLE, ...ADMIN_ROLES] },
+    );
+  }
+  return user;
+}
+
 const asObjectId = (value: any): ObjectId | null => {
   if (value === undefined || value === null) return null;
   if (value instanceof ObjectId) return value;

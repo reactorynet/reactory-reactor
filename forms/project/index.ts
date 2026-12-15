@@ -1,6 +1,5 @@
 import projectSchemaBase from './schema';
 import uiSchema from './uiSchema';
-import graphql from './graphql';
 import modules from './modules';
 
 const ReactorProjectsHomeForm: Reactory.Forms.IReactoryForm = {
@@ -12,7 +11,7 @@ const ReactorProjectsHomeForm: Reactory.Forms.IReactoryForm = {
   uiSchema,
   uiSchemas: [],  
   modules,
-  description: `A form interface for view, managing and interacting with a Reactor project. Requires a project name to be passed in as a prop. The form will query the ReactorProjectByName GraphQL query to retrieve the project data.`,
+  description: `A form interface for view, managing and interacting with a Reactor project. Requires a project name to be passed in as a prop. Each tab is a panel that loads its own part of the project.`,
   argsSchema: {
     type: 'object',
     properties: {
@@ -43,12 +42,8 @@ const ReactorProjectsHomeForm: Reactory.Forms.IReactoryForm = {
       widget: 'ProjectDocumentationPanel',      
     },
     {
-      componentFqn: 'reactor.ProjectTasksPanel@1.0.0',
-      widget: 'ProjectTasksPanel',      
-    },
-    {
-      componentFqn: 'reactor.ProjectNotesPanel@1.0.0',
-      widget: 'ProjectNotesPanel',      
+      componentFqn: 'reactor.ProjectActivityPanel@1.0.0',
+      widget: 'ProjectActivityPanel',
     },
     {
       componentFqn: 'reactor.ProjectDeploymentsPanel@1.0.0',
@@ -70,10 +65,6 @@ const ReactorProjectsHomeForm: Reactory.Forms.IReactoryForm = {
       componentFqn: 'reactor.ProjectHistoryPanel@1.0.0',
       widget: 'ProjectHistoryPanel',
     },
-    {
-      componentFqn: 'reactor.ProjectNotesPanel@1.0.0',
-      widget: 'ProjectNotesPanel',
-    },    
   ],
   title: 'Reactor Project Home Page',
   registerAsComponent: true,

@@ -1,38 +1,19 @@
-
-
-
 const graphql: Reactory.Forms.IFormGraphDefinition = {
   mutation: {
     edit: {
-      name: 'ReactorIndexCatalogNodes',
+      name: 'ReactorSyncCatalogNodes',
       text: `
-      mutation ReactorIndexCatalogNodes($ids: [Int!]) {
-        ReactorIndexCatalogNodes(ids: $ids) {
-          ... on ReactorNodeCatalogIndexSuccess {
-            nodes {
-              id
-              index
-              type
-              nameSpace
-              name
-              version
-              children {
-                id
-                type
-                nameSpace
-                name
-                key
-                attributes {
-                  id
-                  key
-                  value
-                }
-              }
-            }
+      mutation ReactorSyncCatalogNodes($ids: [Int!]) {
+        ReactorSyncCatalogNodes(request: { ids: $ids }) {
+          ... on ReactorCatalogJobAccepted {
+            jobId
             message
-          } 
-          ... on ReactorNodeCatalogIndexFailure {
-            errors 
+          }
+          ... on CatalogNodeSyncSuccess {
+            message
+          }
+          ... on CatalogNodeSyncFailure {
+            errors
           }
         }
       }
@@ -41,22 +22,11 @@ const graphql: Reactory.Forms.IFormGraphDefinition = {
         'formData.id': 'ids[0]',
       },
       resultType: 'object',
-      responseHandlers: {
-        ReactorNodeCatalogIndexSuccess: {
-          onSuccessMethod: "notification",
-          notification: {
-            title: "Catalog Indexing",
-            type: "success",
-          }
-        },
-        ReactorNodeCatalogIndexError: {
-          onSuccessMethod: "notification",
-          notification: {
-            title: "Catalog Indexing Failed",
-            type: "error",
-          }
-        }
-      }
+      onSuccessMethod: 'notification',
+      notification: {
+        title: 'Catalog indexing started',
+        type: 'success',
+      },
     }
   },  
 }

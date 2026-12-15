@@ -5,9 +5,10 @@
  *   project's git checkout (`gitActivity.ts`).
  * - Teams and engineers come from the project's own `ownerTeam`, `teams`,
  *   `owner` and `engineers`, and the members of those teams.
- * - Nothing records incidents, errors, deployments, pull requests or tasks
- *   against a project yet, so those are null ("not measured") rather than a
- *   zero that reads as "none".
+ * - Incidents, errors, deployments, pull requests and tasks come from what is
+ *   reported against the project (`services/projectRecords`). A kind nobody has
+ *   ever reported for a project is null ("not measured") rather than a zero
+ *   that reads as "none".
  */
 import { ObjectId } from 'mongodb';
 import type {
@@ -15,6 +16,7 @@ import type {
   IReactorProjectMetrics,
   ReactorProjectMetricsQuery,
 } from '../../types/service.types';
+import type { RecordCounts } from '../projectRecords/activity';
 import type { ActivityWindow, GitActivity } from './gitActivity';
 
 export const DEFAULT_WINDOW_DAYS = 30;
@@ -104,19 +106,8 @@ export async function countEngineers(
   return people.size;
 }
 
-type NotMeasured =
-  | 'incidents'
-  | 'errors'
-  | 'deployments'
-  | 'activeDeployments'
-  | 'openPullRequests'
-  | 'closedPullRequests'
-  | 'activeTasks'
-  | 'openedTasks'
-  | 'closedTasks';
-
-/** The measurements nothing records yet. */
-const NOT_MEASURED: Record<NotMeasured, null> = {
+/** The reported measurements of a project nothing reports to. */
+const NOT_MEASURED: RecordCounts = {
   incidents: null,
   errors: null,
   deployments: null,
@@ -133,13 +124,14 @@ export function projectMetricsRow(
   project: Pick<Partial<IReactorProject>, 'id'> & { _id?: unknown },
   window: ActivityWindow,
   git: GitActivity | null,
-  people: { totalTeams: number; totalEngineers: number | null },
+  people: { totalTeams: number | null; totalEngineers: number | null },
+  reported: RecordCounts = NOT_MEASURED,
 ): IReactorProjectMetrics {
   return {
     projectId: idOf(project.id) ?? idOf(project._id),
     date: window.end,
     startDate: window.start,
-    ...NOT_MEASURED,
+    ...reported,
     totalBranches: git?.totalBranches ?? null,
     activeBranches: git?.activeBranches ?? null,
     commits: git?.commits ?? null,

@@ -1,0 +1,245 @@
+# Reporting project activity. The same report is accepted over REST at
+# POST /reactor-projects/:project/data (middleware/project-data).
+
+"""
+Someone as the reporting system knows them.
+"""
+input ReactorProjectPersonInput {
+  name: String
+  email: String
+  avatar: String
+}
+
+"""
+externalId is the deployment's id in the reporting system. Report it again to
+update it: the status alone is enough once it exists.
+"""
+input ReactorReportDeploymentInput {
+  externalId: String!
+  version: String
+  environment: String
+  "PENDING, DEPLOYING, SUCCESS, FAILED or ROLLBACK."
+  status: String
+  name: String
+  description: String
+  url: String
+  branch: String
+  deployedBy: ReactorProjectPersonInput
+  startedAt: Date
+  deployedAt: Date
+  durationSeconds: Float
+  ciProvider: String
+  ciPipeline: String
+  ciBuildId: String
+  ciBuildUrl: String
+  commitHash: String
+  commitMessage: String
+  commitAuthor: String
+}
+
+input ReactorReportIncidentInput {
+  externalId: String!
+  title: String
+  description: String
+  url: String
+  "OPEN, ACKNOWLEDGED or RESOLVED."
+  status: String
+  "LOW, MEDIUM, HIGH or CRITICAL."
+  severity: String
+  priority: String
+  environment: String
+  assignee: ReactorProjectPersonInput
+  startedAt: Date
+  acknowledgedAt: Date
+  resolvedAt: Date
+}
+
+input ReactorReportAlertInput {
+  externalId: String!
+  alertType: String
+  message: String
+  description: String
+  url: String
+  "OPEN, IN_PROGRESS, RESOLVED or CLOSED."
+  status: String
+  "LOW, MEDIUM, HIGH or CRITICAL."
+  severity: String
+  priority: String
+  environment: String
+  reportedBy: ReactorProjectPersonInput
+  startedAt: Date
+  resolvedAt: Date
+}
+
+input ReactorReportErrorInput {
+  externalId: String!
+  message: String
+  stack: String
+  provider: String
+  url: String
+  "OPEN or RESOLVED."
+  status: String
+  "LOW, MEDIUM, HIGH or CRITICAL."
+  severity: String
+  environment: String
+  version: String
+  occurrences: Int
+  occurredAt: Date
+  resolvedAt: Date
+}
+
+input ReactorReportCommitInput {
+  hash: String!
+  message: String
+  branch: String
+  url: String
+  author: ReactorProjectPersonInput
+  committedAt: Date
+}
+
+input ReactorReportPullRequestInput {
+  externalId: String!
+  number: Int
+  title: String
+  description: String
+  url: String
+  "DRAFT, OPEN, MERGED or CLOSED."
+  status: String
+  branch: String
+  targetBranch: String
+  author: ReactorProjectPersonInput
+  openedAt: Date
+  mergedAt: Date
+  closedAt: Date
+}
+
+"""
+status is the tracker's own. Done, Closed, Resolved, Completed and Cancelled,
+or a closedAt date, mean the task is finished.
+"""
+input ReactorReportTaskInput {
+  externalId: String!
+  reference: String
+  title: String
+  description: String
+  url: String
+  status: String
+  priority: String
+  assignee: ReactorProjectPersonInput
+  dueDate: Date
+  openedAt: Date
+  closedAt: Date
+}
+
+"""
+Anything else worth a line in the project's history.
+"""
+input ReactorReportEventInput {
+  externalId: String!
+  "NOTE, DOCUMENTATION, SECURITY, TEAM, METRICS, INFO, WARNING, ERROR, CRITICAL or SUCCESS."
+  type: String
+  title: String
+  description: String
+  url: String
+  reportedBy: ReactorProjectPersonInput
+  occurredAt: Date
+}
+
+input ReactorReportEnvironmentInput {
+  name: String!
+  description: String
+  "STABLE, UNSTABLE, DEPRECATED or ARCHIVED."
+  status: String
+  "HEALTHY, DEGRADED or DOWN."
+  healthStatus: String
+  url: String
+}
+
+input ReactorReportSecurityInput {
+  "Must be a user here."
+  securityContactEmail: String
+  complianceTags: [String!]
+  riskLevel: String
+  dataClassification: String
+  vulnerabilityStatus: String
+  lastSecurityReview: Date
+  securityNotes: String
+  securityPoliciesUrl: String
+  encryptionAtRest: Boolean
+  encryptionInTransit: Boolean
+  dependenciesWithKnownVulnerabilities: Int
+  vulnerabilityReportUrl: String
+}
+
+input ReactorReportDeploymentConfigInput {
+  autoDeploy: Boolean
+  "BLUE_GREEN, ROLLING, RECREATE or CANARY."
+  deploymentStrategy: String
+  rollbackEnabled: Boolean
+  healthCheckUrl: String
+  deploymentTimeoutMinutes: Int
+  minReplicas: Int
+  maxReplicas: Int
+}
+
+"""
+People by email and teams by name. They must exist; nothing is created. The
+lists replace the project's current ones.
+"""
+input ReactorReportTeamInput {
+  ownerEmail: String
+  engineerEmails: [String!]
+  ownerTeam: String
+  teams: [String!]
+}
+
+"""
+A report about one project: any mix of sections, at most 1000 records in all.
+"""
+input ReactorProjectReportInput {
+  "The reporting system, such as github or pagerduty. Ids are unique within it."
+  source: String!
+  deployments: [ReactorReportDeploymentInput!]
+  incidents: [ReactorReportIncidentInput!]
+  alerts: [ReactorReportAlertInput!]
+  errors: [ReactorReportErrorInput!]
+  commits: [ReactorReportCommitInput!]
+  pullRequests: [ReactorReportPullRequestInput!]
+  tasks: [ReactorReportTaskInput!]
+  events: [ReactorReportEventInput!]
+  environments: [ReactorReportEnvironmentInput!]
+  security: ReactorReportSecurityInput
+  deploymentConfig: ReactorReportDeploymentConfigInput
+  team: ReactorReportTeamInput
+}
+
+type ReactorProjectReportError {
+  "The section of the report: deployments, security, ..."
+  section: String!
+  "The item's place in its section. Null for a section that is not a list."
+  index: Int
+  externalId: String
+  message: String!
+}
+
+type ReactorProjectReportResult {
+  projectId: String!
+  source: String!
+  created: Int!
+  updated: Int!
+  failed: Int!
+  errors: [ReactorProjectReportError!]!
+}
+
+type Query {
+  ReactorProjectsSummary: ReactorProjectsSummary
+}
+
+type Mutation {
+  """
+  Stores what a source knows about a project (id, FQN or name). Items that are
+  not valid come back in errors; the rest are stored. Sending the same report
+  twice changes nothing. Needs the PROJECT_REPORTER or an administrative role.
+  """
+  ReactorReportProjectData(project: String!, report: ReactorProjectReportInput!): ReactorProjectReportResult!
+}

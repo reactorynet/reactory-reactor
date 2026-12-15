@@ -95,7 +95,11 @@ input ReactorPodFilter {
 Input for creating or updating a ReactorProjectEnvironment.
 """
 input ReactorProjectEnvironmentInput {
+  "The project's id, FQN or name."
+  project: String!
   name: String!
+  healthStatus: String
+  url: String
   description: String
   status: String
 }
@@ -104,6 +108,8 @@ input ReactorProjectEnvironmentInput {
 Input for filtering ReactorProjectEnvironment results.
 """
 input ReactorProjectEnvironmentFilter {
+  "The project's id, FQN or name."
+  project: String
   name: String
   status: String
 }
@@ -150,7 +156,11 @@ input ReactorGalaxyFilter {
 Input for creating or updating a ReactorProjectDeployment.
 """
 input ReactorProjectDeploymentInput {
-  name: String!
+  "The project's id, FQN or name."
+  project: String!
+  version: String!
+  environment: String!
+  name: String
   description: String
   status: String
 }
@@ -159,6 +169,9 @@ input ReactorProjectDeploymentInput {
 Input for filtering ReactorProjectDeployment results.
 """
 input ReactorProjectDeploymentFilter {
+  "The project's id, FQN or name."
+  project: String
+  environment: String
   name: String
   status: String
 }
@@ -235,6 +248,12 @@ type ReactorProjectEnvironment {
   name: String!
   description: String
   status: ReactorProjectEnvironmentStatus
+  "HEALTHY, DEGRADED or DOWN, as last reported."
+  healthStatus: String
+  url: String
+  "The version of the newest successful deployment."
+  currentVersion: String
+  lastDeployment: Date
   deployments: [ReactorProjectDeployment]
   projects: [ReactorProject]
   clusters: [ReactorCluster]
@@ -398,7 +417,7 @@ type Mutation {
   """
   Update an existing ReactorProjectEnvironment.
   """
-  ReactorProjectEnvironmentUpdate(id: Int!, input: ReactorProjectEnvironmentInput!): ReactorProjectEnvironment!
+  ReactorProjectEnvironmentUpdate(id: String!, input: ReactorProjectEnvironmentInput!): ReactorProjectEnvironment!
 
   """
   Create a new ReactorUniverse.
@@ -425,5 +444,5 @@ type Mutation {
   """
   Update an existing ReactorProjectDeployment.
   """
-  ReactorProjectDeploymentUpdate(id: Int!, input: ReactorProjectDeploymentInput!): ReactorProjectDeployment!
+  ReactorProjectDeploymentUpdate(id: String!, input: ReactorProjectDeploymentInput!): ReactorProjectDeployment!
 }

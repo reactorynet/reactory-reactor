@@ -22,15 +22,12 @@ const graphql: Reactory.Forms.IFormGraphDefinition = {
               type
               title
               description
-              url
               status
-              data
+              source
               createdBy {
                 id
                 firstName
                 lastName
-                email
-                avatar
               }
               created
               updated
@@ -39,25 +36,8 @@ const graphql: Reactory.Forms.IFormGraphDefinition = {
         }
       }`,
       resultType: 'object',
-      resultMap: {
-        'id': 'id',
-        'name': 'name',
-        'nameSpace': 'nameSpace',
-        'version': 'version',
-        'history.paging': 'paging',
-        'history.history': 'data',
-      },
-      variables: {
-        'props.serviceId': 'name',
-        'paging.page': 'filter.paging.page',
-        'paging.pageSize': 'filter.paging.pageSize',
-        'filter.search': 'filter.search',
-        'filter.type': 'filter.type',
-        'filter.status': 'filter.status',
-        'filter.createdBy': 'filter.createdBy',
-        'filter.startDate': 'filter.startDate',
-        'filter.endDate': 'filter.endDate',
-      },
+      // The table widget maps the variables and the result (uiSchema.ts) and
+      // sends `paging` itself.
     },
   },
 };

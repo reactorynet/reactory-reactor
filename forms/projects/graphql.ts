@@ -1,6 +1,30 @@
 import Reactory from '@reactorynet/reactory-core';
 
 const graphql: Reactory.Forms.IFormGraphDefinition = {
+  // The figures at the top of the page. The table runs `openProjects` itself.
+  query: {
+    name: 'ReactorProjectsSummary',
+    text: `query ReactorProjectsSummary {
+      ReactorProjectsSummary {
+        activeProjects
+        archivedProjects
+        openPullRequests
+        closedPullRequests
+        activeIncidents
+        incidentFreeDays
+      }
+    }`,
+    options: { fetchPolicy: 'network-only' },
+    resultType: 'object',
+    resultMap: {
+      activeProjects: 'metrics.activeProjects',
+      archivedProjects: 'metrics.archivedProjects',
+      openPullRequests: 'metrics.openPullRequests',
+      closedPullRequests: 'metrics.closedPullRequests',
+      activeIncidents: 'metrics.activeIncidents',
+      incidentFreeDays: 'metrics.incidentFreeDays',
+    },
+  } as any,
   queries: {
     openProjects: {
       name: 'ReactorProjects',
@@ -39,7 +63,8 @@ const graphql: Reactory.Forms.IFormGraphDefinition = {
               id
               name
             }
-            incidentActive            
+            projectStatus
+            incidentActive
           }
         }
       }`,
@@ -49,19 +74,6 @@ const graphql: Reactory.Forms.IFormGraphDefinition = {
         'projects': 'data',
       },
     },          
-  },
-};
-
-const metricsGraphql: Reactory.Forms.IFormGraphDefinition = { 
-  queries: {
-    metrics: {
-      name: 'ReactorMetrics',
-      text: `query ReactorMetrics($filter: ReactorProjectFilter) {
-        ReactorMetrics(filter: $filter) {
-          metrics
-        }
-      }`,
-    },
   },
 };
 

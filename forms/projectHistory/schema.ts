@@ -4,7 +4,7 @@ export const HistoryItemSchema: Reactory.Schema.ISchema = {
   type: 'object',
   properties: {
     id: {
-      type: 'number',
+      type: 'string',
       title: 'ID',
     },
     type: {
@@ -13,6 +13,9 @@ export const HistoryItemSchema: Reactory.Schema.ISchema = {
       enum: [
         'INCIDENT',
         'DEPLOYMENT',
+        'ALERT',
+        'COMMIT',
+        'PULL_REQUEST',
         'TASK',
         'NOTE',
         'DOCUMENTATION',
@@ -88,6 +91,9 @@ export const ProjectHistoryTableSchema: Reactory.Schema.ISchema = {
           enum: [
             'INCIDENT',
             'DEPLOYMENT',
+        'ALERT',
+        'COMMIT',
+        'PULL_REQUEST',
             'TASK',
             'NOTE',
             'DOCUMENTATION',

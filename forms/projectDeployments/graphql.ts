@@ -1,90 +1,24 @@
+import { projectQuery, same } from '../projectPanels/ui';
+
 const graphql: Reactory.Forms.IFormGraphDefinition = {
-  query: {
-    name: "ReactorProjectByName",
-    text: `
-      query ReactorProject($name: String!) {
-        ReactorProjectByName(name: $name) {
-          id
-          name
-          nameSpace
-          version
-          recentDeployments {
-            id
-            version
-            environment
-            status
-            deployedBy
-            deployedAt
-            duration
-            commitHash
-            branch
-            notes
-          }
-          deploymentMetrics {
-            date
-            successfulDeployments
-            failedDeployments
-            averageDeploymentTime
-            totalDeployments
-          }
-          environments {
-            id
-            name
-            description
-            status
-            currentVersion
-            lastDeployment
-            healthStatus
-          }
-          deploymentPipelines {
-            id
-            name
-            description
-            stages {
-              name
-              status
-              duration
-            }
-            lastRun
-            successRate
-          }
-          deploymentConfig {
-            autoDeploy
-            deploymentStrategy
-            rollbackEnabled
-            healthCheckUrl
-            deploymentTimeout
-            maxReplicas
-            minReplicas
-          }
-          deploymentAlerts {
-            id
-            type
-            severity
-            message
-            createdAt
-            resolvedAt
-            status
-          }
-        }
-      }`,
-    variables: {
-      "props.serviceId": "name",
+  query: projectQuery(
+    `deployments(limit: 25) { id version status environment { name } deployedBy { name } startedAt durationMinutes ciBranch commitHash url ciBuildUrl }
+      deploymentMetrics { date totalDeployments successfulDeployments failedDeployments }
+      environments { id name status healthStatus currentVersion lastDeployment url }
+      deploymentPipelines { id name provider lastRun lastStatus runs successRate }
+      deploymentConfig { autoDeploy deploymentStrategy rollbackEnabled healthCheckUrl deploymentTimeoutMinutes minReplicas maxReplicas }`,
+    {
+      ...same('deployments', 'deploymentMetrics', 'environments', 'deploymentConfig'),
+      'deploymentPipelines[].id': 'deploymentPipelines[].id',
+      'deploymentPipelines[].name': 'deploymentPipelines[].name',
+      'deploymentPipelines[].provider': 'deploymentPipelines[].provider',
+      'deploymentPipelines[].lastRun': 'deploymentPipelines[].lastRun',
+      // The list picks its icon from `status`.
+      'deploymentPipelines[].lastStatus': 'deploymentPipelines[].status',
+      'deploymentPipelines[].runs': 'deploymentPipelines[].runs',
+      'deploymentPipelines[].successRate': 'deploymentPipelines[].successRate',
     },
-    resultType: "object",
-    resultMap: {
-      id: "id",
-      name: "name",
-      nameSpace: "nameSpace",
-      version: "version",
-      recentDeployments: "recentDeployments",
-      deploymentMetrics: "deploymentMetrics",
-      environments: "environments",
-      deploymentPipelines: "deploymentPipelines",
-      deploymentConfig: "deploymentConfig",
-      deploymentAlerts: "deploymentAlerts",
-    },
-  },
+  ),
 };
 
-export default graphql; 
+export default graphql;

@@ -1,160 +1,76 @@
-const graphql: Reactory.Forms.IFormGraphDefinition = {
-  query: {        
-    name: 'ReactorProjectByName',
-    text: `
-      query ReactorProject($name: String!) {
-        ReactorProjectByName(name: $name) {
-          id
-          avatar
-          name
-          nameSpace
-          version
-          description
-          projectStatus
-          incidentActive
-          businessUnit {
-            id
-            name
-            description
-          }
-          ownerTeam {
-            id
-            name
-            description
-            avatar
-          }
-          projectTypes
-          repoUrl
-          tasksUrl
-          lastSync
-          created
-          updated
-          owner {
-            id
-            firstName
-            lastName
-            email
-            avatar
-          }
-          notes {
-            id
-            title
-            content
-            format
-            createdBy {
-              id
-              firstName
-              lastName
-              avatar
-            }
-            created
-          }
-        }
-      }`,
-      variables: { 
-        'props.serviceId': 'name',
-      },
-      resultType: 'object',
-      resultMap: { 
-        'id': 'id',
-        'avatar': 'avatar',
-        'name': 'basicInfo.name',
-        'nameSpace': 'basicInfo.nameSpace',
-        'version': 'basicInfo.version',
-        'description': 'basicInfo.description',
-        'projectStatus': 'basicInfo.projectStatus',
-        'incidentActive': 'basicInfo.incidentActive',
-        'businessUnit': 'basicInfo.businessUnit',
-        'ownerTeam': 'basicInfo.ownerTeam',
-        'projectTypes': 'basicInfo.projectTypes',
-        'repoUrl': 'secondaryInfo.repoUrl',
-        'tasksUrl': 'secondaryInfo.tasksUrl',
-        'lastSync': 'secondaryInfo.lastSync',
-        'created': 'secondaryInfo.created',
-        'updated': 'secondaryInfo.updated',
-        'notes': 'secondaryInfo.notes',
-        'owner': 'owner',
-      },
-    },  
-  mutation: {
-    edit: {
-      name: 'ReactorUpdateProject',
-      text: `
-        mutation ReactorUpdateProject($projectId: String!, $updates: ReactorProjectInput!) {
-          ReactorUpdateProject(projectId: $projectId, updates: $updates) {
-            ... on ReactorProjectUpdateSuccess {
-              id
-              project {
-                id
-                name
-                description
-                projectStatus
-                incidentActive
-                businessUnit {
-                  id
-                  name
-                }
-                ownerTeam {
-                  id
-                  name
-                }
-                owner {
-                  id
-                  firstName
-                  lastName
-                  email
-                  avatar
-                }
-                projectTypes
-                repoUrl
-                tasksUrl
-              }
-              message
-            }
-            ... on ReactorProjectUpdateFailure {
-              id
-              error
-            }
-          }
-        }`,
-      variables: { 
-        'formData.id': 'projectId',
-        'formData.basicInfo.projectStatus': 'updates.projectStatus',        
-        'formData.basicInfo.businessUnit.id': 'updates.businessUnit',
-        'formData.basicInfo.ownerTeam.id': 'updates.ownerTeam',
-        'formData.owner.id': 'updates.owner',
-        'formData.basicInfo.description': 'updates.description',      
-      },
-      resultType: 'object',
-      resultMap: { 
-        'id': 'id',
-      },
-      responseHandlers: {
-        ReactorProjectUpdateSuccess: {
-          notification: {
-            title: 'Project updated successfully',          
-            type: 'success',
-          },
-          resultMap: { 
-            'project.id': 'basicInfo.id',
-            'project.name': 'basicInfo.name',
-            'project.description': 'basicInfo.description',
-            'project.projectStatus': 'basicInfo.projectStatus',
-            'project.incidentActive': 'basicInfo.incidentActive',
-            'project.businessUnit': 'basicInfo.businessUnit',
-            'project.ownerTeam': 'basicInfo.ownerTeam',
-            'project.owner': 'owner',
-          }
-        },
-        ReactorProjectUpdateFailure: {
-          notification: {
-            title: 'Error updating project ${formData.name}',          
-            type: 'error',
-          },          
-        }
-      },      
-    }
-  }
-  };  
+import { projectQuery } from '../projectPanels/ui';
 
-export default graphql; 
+const save: any = {
+  name: 'ReactorUpdateProject',
+  text: `
+    mutation ReactorUpdateProject($projectId: String!, $updates: ReactorProjectInput!) {
+      ReactorUpdateProject(projectId: $projectId, updates: $updates) {
+        ... on ReactorProjectUpdateSuccess {
+          id
+          message
+        }
+        ... on ReactorProjectUpdateFailure {
+          id
+          error
+        }
+      }
+    }`,
+  // Only what this panel edits. The rest is shown, not sent back.
+  variables: {
+    'formData.id': 'projectId',
+    'formData.basicInfo.description': 'updates.description',
+    'formData.basicInfo.projectStatus': 'updates.projectStatus',
+  },
+  onSuccessMethod: 'notification',
+  // A refused update is an ordinary answer with an `error`, so say which it was.
+  notification: { title: '${formData.error || "Project saved"}', type: 'success' },
+};
+
+const graphql: Reactory.Forms.IFormGraphDefinition = {
+  query: projectQuery(
+    `name
+      nameSpace
+      version
+      description
+      projectStatus
+      projectTypes
+      activeBranch
+      repoUrl
+      tasksUrl
+      lastSync
+      businessUnit { id name description }
+      ownerTeam { id name description avatar }
+      owner { id firstName lastName email avatar }
+      incidentStats { active lastIncidentAt }
+      lastDeployment: deployments(limit: 1) { id version status environment { name } startedAt url }
+      lastCommit: commits(limit: 1) { id message url author { name } committedAt }
+      month: projectMetrics { commits openPullRequests activeTasks }
+      notes { id title content created createdBy { firstName lastName } }`,
+    {
+      name: 'basicInfo.name',
+      nameSpace: 'basicInfo.nameSpace',
+      version: 'basicInfo.version',
+      description: 'basicInfo.description',
+      projectStatus: 'basicInfo.projectStatus',
+      projectTypes: 'basicInfo.projectTypes',
+      'incidentStats.active': 'status.activeIncidents',
+      lastDeployment: 'status.lastDeployment',
+      lastCommit: 'status.lastCommit',
+      'month[0].commits': 'status.commits',
+      'month[0].openPullRequests': 'status.openPullRequests',
+      'month[0].activeTasks': 'status.activeTasks',
+      activeBranch: 'links.activeBranch',
+      repoUrl: 'links.repoUrl',
+      tasksUrl: 'links.tasksUrl',
+      lastSync: 'links.lastSync',
+      businessUnit: 'businessUnit',
+      ownerTeam: 'ownerTeam',
+      owner: 'owner',
+      notes: 'notes',
+    },
+  ),
+  // Runs only in `edit` mode; the project page sets it (forms/project/uiSchema.ts).
+  mutation: { edit: save },
+} as any;
+
+export default graphql;

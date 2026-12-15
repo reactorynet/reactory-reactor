@@ -52,17 +52,13 @@ export const ProjectItemSchema: Reactory.Schema.ISchema = {
 };
 
 export const ProjectsTableSchema: Reactory.Schema.ISchema = { 
-  type: 'object',  
+  type: 'object',
+  title: 'Projects',
   properties: {
     filters: {
       type: 'object',
       title: 'Filters',
       properties: {        
-        system: {
-          type: 'string',
-          title: 'System',
-          description: 'Filter by system',                    
-        }, 
         ownerTeam: { 
           type: "string",
           title: 'Owner Team',
@@ -76,18 +72,14 @@ export const ProjectsTableSchema: Reactory.Schema.ISchema = {
         status: {
           type: 'string',
           title: 'Status',
-          enum: ['active', 'inactive', 'archived'],          
+          enum: ['ACTIVE', 'INACTIVE', 'ARCHIVED', 'DEPRECATED'],
           description: 'Filter by status'
-        },
-        indicidentsActive: {
-          type: 'boolean',
-          title: 'Incidents Active',
-          description: 'Filter by active incidents'
         },
       }
     },
     projects: {
-      type: 'array',      
+      type: 'array',
+      title: 'All projects',
       items: ProjectItemSchema
     }
   }
@@ -111,41 +103,16 @@ const schema = {
       format: "uri",
       default: `${process.env.CDN_ROOT}profiles/default/default.png`
     },
-    headerImage: {
-      type: "string",
-      title: "Header Image URL",
-      format: "uri",
-      default: `${process.env.CDN_ROOT}profiles/reactor/projects/banner.jpg`
-    },
     metrics: {
       type: "object",
       title: "Metrics",
       properties: {       
-        openPullRequests: {
-          type: "number",
-          title: "Open Pull Requests",
-          default: 0
-        },
-        closedPullRequests: {
-          type: "number",
-          title: "Closed Pull Requests",
-          default: 0
-        },
-        activeProjects: {
-          type: "number",
-          title: "Active Projects",
-          default: 0
-        },
-        archivedProjects: {
-          type: "number",
-          title: "Archived Projects",
-          default: 0
-        },
-        incidentFreeDays: {
-          type: "number",
-          title: "Incident Free Days",
-          default: 0
-        }
+        activeProjects: { type: "number", title: "Active projects" },
+        archivedProjects: { type: "number", title: "Archived projects" },
+        openPullRequests: { type: "number", title: "Open pull requests" },
+        closedPullRequests: { type: "number", title: "Pull requests closed, 30 days" },
+        activeIncidents: { type: "number", title: "Active incidents" },
+        incidentFreeDays: { type: "number", title: "Days without an incident" },
       }
     },
     projects: ProjectsTableSchema,
