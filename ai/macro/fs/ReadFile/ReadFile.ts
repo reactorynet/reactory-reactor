@@ -1,6 +1,6 @@
 import os from 'os';
 import pathModule from 'path';
-import { promises as fs, readFileSync, existsSync } from 'fs';
+import { promises as fs, readFileSync } from 'fs';
 import logger from '@reactory/server-core/logging';
 import { ChatState, Macro, MacroComponentDefinition } from '@reactory/server-modules/reactory-reactor/ai/openai/types/chat';
 import { ReadFileProps, ReadFileResult } from '../types';
@@ -69,13 +69,11 @@ export const ReadFile: Macro<ReadFileResult, ReadFileProps> = async (
   }
   
   // Resolve symlinks to get the real path, preventing symlink-based traversal
-  if (existsSync(targetPath)) {
-    try {
-      const realPath = await fs.realpath(targetPath);
-      targetPath = realPath;
-    } catch {
-      // If realpath fails, continue with the normalized path
-    }
+  try {
+    targetPath = await fs.realpath(targetPath);
+  } catch {
+    // A missing file has no real path: continue with the normalized one, and the open below
+    // reports it as not found.
   }
   
   if (!targetPath.startsWith(HOME_FOLDER)) {
@@ -88,33 +86,53 @@ export const ReadFile: Macro<ReadFileResult, ReadFileProps> = async (
     };
   }
 
+  // One descriptor for the checks and the read. Checking the path and then reading it by path
+  // again let the file be swapped in between (CodeQL js/file-system-race): the size and type
+  // checks would describe one file and the content come from another.
+  let handle: fs.FileHandle | undefined;
   try {
-    // Check if file exists
-    if (!existsSync(targetPath)) {
-      return {
-        success: false,
-        error: `File not found: ${targetPath}`,
-        errorCode: MacroErrorCode.IO_NOT_FOUND,
-        tool: 'readFile',
-        params: props
-      };
+    try {
+      handle = await fs.open(targetPath, 'r');
+    } catch (openError: any) {
+      if (openError?.code === 'ENOENT') {
+        return {
+          success: false,
+          error: `File not found: ${targetPath}`,
+          errorCode: MacroErrorCode.IO_NOT_FOUND,
+          tool: 'readFile',
+          params: props
+        };
+      }
+      throw openError;
     }
 
     // Get file stats for metadata
-    const stats = await fs.stat(targetPath);
-    const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB limit
-    
-    if (stats.size > MAX_FILE_SIZE) {
+    const stats = await handle.stat();
+    if (!stats.isFile()) {
       return {
         success: false,
-        error: `File too large. Maximum size is 10MB. File size: ${(stats.size / 1024 / 1024).toFixed(2)}MB`,
+        error: `Not a file: ${targetPath}`,
         tool: 'readFile',
         params: props
       };
     }
 
-    // Read file content
-    const bytes = await fs.readFile(targetPath);
+    const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB limit
+    const tooLarge = (size: number) => ({
+      success: false,
+      error: `File too large. Maximum size is 10MB. File size: ${(size / 1024 / 1024).toFixed(2)}MB`,
+      tool: 'readFile',
+      params: props
+    });
+    if (stats.size > MAX_FILE_SIZE) {
+      return tooLarge(stats.size);
+    }
+
+    // Read file content. A file still being written can grow after the stat.
+    const bytes = await handle.readFile();
+    if (bytes.length > MAX_FILE_SIZE) {
+      return tooLarge(bytes.length);
+    }
     const mime = targetPath.split('.').pop() || 'txt';
 
     // A binary file decoded as UTF-8 is replacement characters and control characters: no use
@@ -202,6 +220,8 @@ export const ReadFile: Macro<ReadFileResult, ReadFileProps> = async (
       tool: 'readFile',
       params: props
     };
+  } finally {
+    await handle?.close().catch((): void => undefined);
   }
 };
 

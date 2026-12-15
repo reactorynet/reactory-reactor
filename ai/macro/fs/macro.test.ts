@@ -91,6 +91,12 @@ describe('fs macros', () => {
       expect(result.data?.metadata.binary).toBe(true);
     });
 
+    it('reports a directory as not a file', async () => {
+      const result = await ReadFile({ path: workDir }, chatState);
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/^Not a file: /);
+    });
+
     it('refuses to read outside the home directory', async () => {
       const result = await ReadFile({ path: '/etc/hosts' }, chatState);
       expect(result.success).toBe(false);
