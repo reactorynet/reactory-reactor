@@ -29,8 +29,19 @@ import {
   type ProviderSignInChallenge,
   type ProviderSignInState,
 } from "./oauth/ProviderDeviceAuth";
+import {
+  pollAwsSsoSignIn,
+  readAwsSsoTokenStatus,
+  resolveAwsSsoSession,
+  startAwsSsoSignIn,
+  type AwsSsoSession,
+} from "./providers/awsSso";
+import { clearBedrockRuntimeClients } from "./providers/bedrockClient";
 
 const AUTH_KEY_PREFIX = "ai-provider:";
+
+/** Pending AWS sign-ins are keyed apart from OAuth device sign-ins. */
+const awsSignInKey = (userId: string, providerId: string): string => `aws:${userId}:${providerId}`;
 
 /**
  * The platform's last-resort context window, used only when a model declares no
@@ -1559,11 +1570,16 @@ class ReactorProviderService implements IReactorProviderService {
         signedIn,
         signedInAs: signedIn ? stored?.signedInAs ?? null : null,
         sessionExpiresAt: signedIn && stored?.refreshExpiresAt ? new Date(stored.refreshExpiresAt) : null,
+        signInSupported: true,
       };
     }
 
     if (authMethod === "AWS_SIGV4") {
-      // Nothing for a user to enter or store: the server's AWS credentials apply.
+      // Nothing for a user to enter or store: the server's AWS credentials apply. When those
+      // come from an SSO profile, report whether the server holds a usable SSO sign-in, which
+      // an administrator can renew from Reactory (`startProviderSignIn`).
+      const session = resolveAwsSsoSession(provider?.aws?.profile);
+      const sso = session ? readAwsSsoTokenStatus(session) : null;
       return {
         provider: providerId,
         authMethod,
@@ -1573,9 +1589,12 @@ class ReactorProviderService implements IReactorProviderService {
         source: "aws",
         storedSecretFields: [],
         fieldValues: null,
-        signedIn: false,
+        signedIn: sso?.signedIn ?? false,
         signedInAs: null,
-        sessionExpiresAt: null,
+        // A refresh token renews the access token until the Identity Center session ends,
+        // which the cache does not record; only a sign-in without one has a known end.
+        sessionExpiresAt: sso?.signedIn && !sso.refreshable ? sso.accessTokenExpiresAt ?? null : null,
+        signInSupported: !!session,
       };
     }
 
@@ -1626,6 +1645,7 @@ class ReactorProviderService implements IReactorProviderService {
       organization,
       maskedKeyHint,
       storedSecretFields,
+      signInSupported: false,
       fieldValues,
       signedIn: false,
       signedInAs: null,
@@ -1847,8 +1867,45 @@ class ReactorProviderService implements IReactorProviderService {
    */
   async startProviderSignIn(providerId: string): Promise<ProviderSignInChallenge> {
     const userId = this.requireUserId();
+    const config = await this.getProvider(providerId);
+    if (config && normalizeAuthMethod(config.authMethod) === "AWS_SIGV4") {
+      const session = this.requireAwsSsoSession(config);
+      try {
+        return await startAwsSsoSignIn({
+          key: awsSignInKey(userId, providerId),
+          providerId,
+          providerName: config.name,
+          session,
+        });
+      } catch (err) {
+        throw new ProviderSignInError((err as Error).message);
+      }
+    }
     const provider = await this.requireDeviceAuthProvider(providerId);
     return startDeviceSignIn({ userId, provider });
+  }
+
+  /**
+   * The SSO session an administrator may sign in to for an AWS_SIGV4 provider.
+   *
+   * The sign-in replaces the server's AWS credentials for every user of the provider, so
+   * only an administrator may start one.
+   */
+  private requireAwsSsoSession(provider: ProviderConfig): AwsSsoSession {
+    if (!(this.context.hasRole?.("ADMIN") ?? false)) {
+      throw new ProviderSignInError(
+        `Signing in to AWS for ${provider.name} changes the credentials the server uses for everyone, ` +
+          "so only an administrator can do it.",
+      );
+    }
+    const session = resolveAwsSsoSession(provider.aws?.profile);
+    if (!session) {
+      throw new ProviderSignInError(
+        `${provider.name} does not use an AWS SSO profile, so there is nothing to sign in to: ` +
+          "the server's own AWS credentials apply.",
+      );
+    }
+    return session;
   }
 
   /**
@@ -1862,6 +1919,20 @@ class ReactorProviderService implements IReactorProviderService {
   }> {
     const userId = this.requireUserId();
     const user = this.currentUser();
+    const awsProvider = await this.getProvider(providerId);
+    if (awsProvider && normalizeAuthMethod(awsProvider.authMethod) === "AWS_SIGV4") {
+      const outcome = await pollAwsSsoSignIn({
+        key: awsSignInKey(userId, providerId),
+        providerName: awsProvider.name,
+        // Cached clients hold the credentials they last resolved: the expired session.
+        onSignedIn: clearBedrockRuntimeClients,
+      });
+      if (outcome.state !== "COMPLETE") return outcome;
+      return {
+        state: "COMPLETE",
+        auth: this.buildAuthStatus(providerId, awsProvider, this.findUserAuth(providerId), undefined),
+      };
+    }
     let provider: DeviceAuthProvider;
     try {
       provider = await this.requireDeviceAuthProvider(providerId);

@@ -416,6 +416,7 @@ describe('ReactorProviderService auth', () => {
         source: 'oauth',
         storedSecretFields: [],
         fieldValues: null,
+        signInSupported: true,
       });
       expect(JSON.stringify(status)).not.toMatch(/access-1|refresh-1/);
     });

@@ -67,6 +67,7 @@ import { StreamingSessionManager } from "../StreamingSessionManager";
 import { StreamingTransportManager } from "../StreamingTransportManager";
 import { StreamingEventFactory } from "../streaming/StreamingEventFactory";
 import { withCompactionSummaries } from "../compaction";
+import { awsSsoSignInHint } from "./awsSso";
 import {
   resolveMaxToolIterations,
   TOOL_LOOP_TRUNCATED_FINISH_REASON,
@@ -201,6 +202,8 @@ class AWSBedrockService extends AIProviderBase {
   providerService?: IReactorProviderService;
   bedrockClient: BedrockRuntimeClient;
   connectionSettings?: BedrockConnectionSettings;
+  /** The provider id the connection settings came from. */
+  providerId?: string;
   modelId: string;
   fileService: Reactory.Service.IReactoryFileService;
   userService: Reactory.Service.IReactoryUserService;
@@ -248,6 +251,7 @@ class AWSBedrockService extends AIProviderBase {
     }
 
     this.connectionSettings = settings;
+    this.providerId = providerId;
     this.bedrockClient = getBedrockRuntimeClient(settings);
     this.modelId = modelId;
   }
@@ -1372,7 +1376,12 @@ class AWSBedrockService extends AIProviderBase {
         ? lastError.message
         : describeBedrockError(lastError, this.connectionSettings, this.modelId);
     this.context.error(`Error in chat: ${errorMessage}`, { error: lastError }, "AWSBedrockService.chat");
-    throw new AIProviderError(errorMessage);
+    // An expired SSO session is fixed by signing in again, which the chat can offer when it
+    // knows the provider: the conversation service passes `signIn` on to the client.
+    const signIn = isAwsCredentialError(lastError)
+      ? awsSsoSignInHint(this.providerId, this.connectionSettings?.profile)
+      : undefined;
+    throw new AIProviderError(errorMessage, signIn ? { signIn } : {});
   }
 
   // ---------------------------------------------------------------------------

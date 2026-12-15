@@ -12,9 +12,14 @@ jest.mock('../../../models', () => {
 });
 
 const mockTestConnection = jest.fn();
+const mockClearClients = jest.fn();
 jest.mock('../providers/bedrockClient', () => {
   const actual = jest.requireActual('../providers/bedrockClient');
-  return { ...actual, testBedrockConnection: (...args: any[]) => mockTestConnection(...args) };
+  return {
+    ...actual,
+    testBedrockConnection: (...args: any[]) => mockTestConnection(...args),
+    clearBedrockRuntimeClients: (...args: any[]) => mockClearClients(...args),
+  };
 });
 
 /**
@@ -37,11 +42,11 @@ const makeUser = () => {
   return user;
 };
 
-const makeContext = (user = makeUser()) =>
+const makeContext = (user = makeUser(), admin = false) =>
   ({
-    user,
+    user: Object.assign(user, { _id: user._id ?? 'user-1' }),
     partner: { auth_config: [], save: jest.fn() },
-    hasRole: () => false,
+    hasRole: (role: string) => admin && role === 'ADMIN',
     error: jest.fn(),
     log: jest.fn(),
     warn: jest.fn(),
@@ -92,7 +97,7 @@ describe('ReactorProviderService: Amazon Bedrock providers', () => {
     removeDir(dir);
   });
 
-  const newService = (user = makeUser()) => new ReactorProviderService({} as any, makeContext(user));
+  const newService = (user = makeUser(), admin = false) => new ReactorProviderService({} as any, makeContext(user, admin));
 
   it('routes a bedrock-typed provider to the bedrock service and adapter', async () => {
     const service = newService();
@@ -150,5 +155,78 @@ describe('ReactorProviderService: Amazon Bedrock providers', () => {
       { region: 'eu-central-1', profile: 'bedrock' },
       'eu.amazon.nova-micro-v1:0'
     );
+  });
+  describe('AWS SSO sign-in', () => {
+    const realFetch = global.fetch;
+
+    beforeEach(() => {
+      fs.mkdirSync(path.join(dir, '.aws'));
+      fs.writeFileSync(
+        path.join(dir, '.aws', 'config'),
+        [
+          '[profile bedrock]',
+          'role_arn = arn:aws:iam::111122223333:role/bedrock-access',
+          'source_profile = standard',
+          '[profile standard]',
+          'sso_session = corp',
+          '[sso-session corp]',
+          'sso_start_url = https://corp.awsapps.com/start',
+          'sso_region = eu-central-1',
+        ].join('\n')
+      );
+      mockClearClients.mockReset();
+      global.fetch = jest.fn(async (url: any) => {
+        const route = new URL(String(url)).pathname;
+        const body =
+          route === '/client/register'
+            ? { clientId: 'c', clientSecret: 's', clientSecretExpiresAt: Math.floor(Date.now() / 1000) + 90 * 86400 }
+            : route === '/device_authorization'
+              ? { deviceCode: 'd', userCode: 'WXYZ-1234', verificationUri: 'https://device.sso.eu-central-1.amazonaws.com/', expiresIn: 600, interval: 1 }
+              : { accessToken: 'a', expiresIn: 3600, refreshToken: 'r' };
+        return { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(body) } as any;
+      }) as any;
+    });
+
+    afterEach(() => {
+      global.fetch = realFetch;
+      jest.restoreAllMocks();
+    });
+
+    const status = async (service: any) =>
+      (await service.getUserProviderAuth()).find((entry: any) => entry.provider === 'Bedrock-EU');
+
+    it('reports that a sign-in is possible and that the server is not signed in', async () => {
+      expect(await status(newService())).toMatchObject({
+        authMethod: 'AWS_SIGV4',
+        configured: true,
+        signInSupported: true,
+        signedIn: false,
+      });
+    });
+
+    it('lets only an administrator sign the server in', async () => {
+      await expect(newService().startProviderSignIn('Bedrock-EU')).rejects.toThrow(/only an administrator can do it/);
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('signs the server in through AWS SSO and reloads the cached clients', async () => {
+      const service = newService(makeUser(), true);
+      const challenge = await service.startProviderSignIn('Bedrock-EU');
+      expect(challenge).toMatchObject({ providerId: 'Bedrock-EU', userCode: 'WXYZ-1234' });
+
+      jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+      const result = await service.pollProviderSignIn('Bedrock-EU');
+
+      expect(result.state).toBe('COMPLETE');
+      expect(result.auth).toMatchObject({ provider: 'Bedrock-EU', signInSupported: true, signedIn: true });
+      expect(mockClearClients).toHaveBeenCalledTimes(1);
+      expect(await status(newService())).toMatchObject({ signedIn: true });
+    });
+
+    it('has nothing to sign in to when the profile does not use SSO', async () => {
+      fs.writeFileSync(path.join(dir, '.aws', 'config'), '[profile bedrock]\naws_access_key_id = AKIAEXAMPLE\n');
+      expect(await status(newService())).toMatchObject({ signInSupported: false, signedIn: false });
+      await expect(newService(makeUser(), true).startProviderSignIn('Bedrock-EU')).rejects.toThrow(/nothing to sign in to/);
+    });
   });
 });

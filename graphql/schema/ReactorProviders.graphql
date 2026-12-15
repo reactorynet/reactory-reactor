@@ -187,12 +187,18 @@ type ReactorProviderAuthConfig {
   storedSecretFields: [String!]!
   "Stored NON-secret credential values by field name (endpoint, organization, deploymentName, apiVersion, ...). Never secrets."
   fieldValues: JSON
-  "OAUTH_DEVICE: a refresh token is stored for this user."
+  "OAUTH_DEVICE: a refresh token is stored for this user. AWS_SIGV4 with an SSO profile: the server holds a usable SSO sign-in."
   signedIn: Boolean!
   "OAUTH_DEVICE: email or subject from the token, if known."
   signedInAs: String
   "OAUTH_DEVICE: when the stored sign-in ends (refresh token expiry if known), else null."
   sessionExpiresAt: Date
+  """
+  A sign-in can be started with ReactorStartProviderSignIn: always for OAUTH_DEVICE, and for
+  an AWS_SIGV4 provider whose profile uses AWS SSO. For AWS_SIGV4, signedIn then says whether
+  the server holds a usable SSO sign-in; only an administrator can renew it.
+  """
+  signInSupported: Boolean!
 }
 
 """

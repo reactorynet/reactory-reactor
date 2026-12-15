@@ -113,6 +113,8 @@ providers:
         capabilities: [text-generation, image-understanding]
         supportedTools: [function-calling]
 ```
+
+  **Signing in to AWS SSO from Reactory.** When `profile` gets its credentials from AWS IAM Identity Center (`sso_session`, or `sso_start_url` on the profile, directly or through `source_profile`), the server's sign-in ends with the Identity Center session. An administrator can renew it without `aws sso login`: from the provider's settings ("Sign in to AWS"), or from the chat, where a request that fails on expired credentials shows the sign-in code and link in its error card. `awsSso.ts` runs the OAuth device flow against the session's region and writes the token to `~/.aws/sso/cache`, the file the AWS CLI and SDK read, then drops the cached Bedrock clients. The token is the server's AWS identity for every user of the provider, so only an administrator can start the sign-in. This is for servers on a person's own machine: in the cloud, give the server its own AWS identity (EKS Pod Identity or IRSA) and leave `profile` out, and there is nothing to sign in to.
 - **Anthropic**: `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL_ID`
 
 #### Persona Configuration
