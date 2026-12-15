@@ -229,4 +229,21 @@ describe("ReactorConversationMessageService - appendToolResultToOwningMessage", 
 
     expect(affected).toBe(2);
   });
+
+  it("strips NUL characters before writing, which Postgres rejects in jsonb", async () => {
+    // A `state` result repeated a PNG read as text; the copy onto the calling message failed with
+    // "unsupported Unicode escape sequence" and the tool was reported as failed.
+    build([]);
+
+    await service.appendToolResultToOwningMessage("conv-1", "call_1", {
+      id: "call_1",
+      name: "state",
+      result: { vars: { lastReadFile: { content: "\u0089PNG\u0000\u0000IHDR" } } },
+    });
+
+    expect(update).toHaveBeenCalledTimes(1);
+    const written = JSON.stringify(rows[0].tool_results);
+    expect(written).not.toContain("\\u0000");
+    expect(rows[0].tool_results[0].result.vars.lastReadFile.content).toBe("\u0089PNGIHDR");
+  });
 });

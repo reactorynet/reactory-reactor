@@ -44,6 +44,12 @@ export interface ReadFileResult {
       lastModified: Date;
       /** File creation date */
       created: Date;
+      /**
+       * The file is binary (an image, an archive, a compiled file). `content` and `codeBlock`
+       * are then empty: its bytes decoded as text are noise, and NUL bytes in them cannot be
+       * stored.
+       */
+      binary?: boolean;
     };
   };
   /** Tool name for context */

@@ -1045,8 +1045,10 @@ export default class ReactorConversationMessageService {
       );
       const max = Number(bounds?.[0]?.max ?? 0);
 
-      // The first active non-system row is the first message compaction kept, because the
-      // displaced ones were archived immediately before this call.
+      // The summary goes ahead of the oldest active non-system row. Compaction writes the summary
+      // before it archives the displaced messages (so a failed archive costs tokens rather than
+      // context); once they are archived, the summary sits ahead of everything kept. A caller that
+      // archives first gets the same transcript: the oldest active row is then the first one kept.
       const firstKept = await manager.query(
         `SELECT MIN(seq) AS seq
            FROM reactor_conversation_messages
@@ -1408,8 +1410,8 @@ export default class ReactorConversationMessageService {
     await repo.update(
       { id: target } as any,
       {
-        content: content as any,
-        searchText: buildMessageSearchText({ role: "system", content }),
+        content: sanitizeForPostgres(content) as any,
+        searchText: sanitizeForPostgres(buildMessageSearchText({ role: "system", content })),
       } as any
     );
 
@@ -1491,9 +1493,11 @@ export default class ReactorConversationMessageService {
             )
           : [...existing, toolResult];
 
+      // Sanitised like every insert: the result is a tool's raw output, and one NUL (a PNG read
+      // as text) made Postgres reject the write with "unsupported Unicode escape sequence".
       await repo.update(
         { id: match.id } as any,
-        { toolResults: next } as any
+        { toolResults: sanitizeForPostgres(next) } as any
       );
       affected += 1;
     }
@@ -1531,11 +1535,13 @@ export default class ReactorConversationMessageService {
     const target = rows?.[0]?.id;
     if (!target) return 0;
 
+    // A client tool's output, so it is sanitised like an insert: Postgres rejects NUL in jsonb/text.
+    const content = sanitizeForPostgres(patch.content);
     const update: Record<string, any> = {
-      content: patch.content,
-      searchText: buildMessageSearchText({ role: "tool", content: patch.content }),
+      content,
+      searchText: sanitizeForPostgres(buildMessageSearchText({ role: "tool", content })),
     };
-    if (Array.isArray(patch.toolResults)) update.toolResults = patch.toolResults;
+    if (Array.isArray(patch.toolResults)) update.toolResults = sanitizeForPostgres(patch.toolResults);
     if (patch.timestamp) update.messageTs = patch.timestamp;
 
     await repo.update({ id: target } as any, update as any);

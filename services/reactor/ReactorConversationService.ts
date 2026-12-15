@@ -22,6 +22,14 @@ import ReactorConversationModel, {
 } from "@reactory/server-modules/reactory-reactor/models/ReactorChatState";
 import AIPersonaProvider from "./AIPersonaProvider";
 import { toRequestPersona, withResolvedCredentials } from "./requestPersona";
+import ToolResultProcessor from "../../ai/macro/runtime/ToolResultProcessor";
+import {
+  buildCompactionTranscript,
+  COMPACTION_SUMMARY_MARKER,
+  compactionTranscriptCharBudget,
+  isCompactionSummary,
+  planHistoryReduction,
+} from "./compaction";
 import { ReactorProviderConfig } from "../../types/model.types";
 import { parseStructuredContent } from "./providers/providerConfigTranslators";
 import ReactorMessageProcessingService from "./ReactorMessageProcessingService";
@@ -732,14 +740,26 @@ export default class ReactorConversationService
 
     // 3. Tool results — each has content and/or result
     if (msg.tool_results && msg.tool_results.length > 0) {
+      let resultTokens = 0;
       for (const tr of msg.tool_results) {
         const resultPayload = tr.content ?? tr.result;
         if (resultPayload) {
           const text = typeof resultPayload === 'string'
             ? resultPayload
             : JSON.stringify(resultPayload);
-          tokens += Math.ceil(text.length / TOKEN_LIMITS.CHARS_PER_TOKEN_ESTIMATE);
+          resultTokens += Math.ceil(text.length / TOKEN_LIMITS.CHARS_PER_TOKEN_ESTIMATE);
         }
+      }
+      if (msg.role === 'tool') {
+        // A tool row stores its result twice: serialised in `content` and as an object in
+        // `tool_results`. A provider sends one of them, so counting both doubled the estimate
+        // of every result and made compaction archive about twice what it needed to.
+        const contentTokens = typeof msg.content === 'string'
+          ? Math.ceil(msg.content.length / TOKEN_LIMITS.CHARS_PER_TOKEN_ESTIMATE)
+          : 0;
+        tokens += Math.max(0, resultTokens - contentTokens);
+      } else {
+        tokens += resultTokens;
       }
     }
 
@@ -1918,8 +1938,8 @@ export default class ReactorConversationService
       "before_truncation"
     );
 
-    // Working set. The embedded array is retired, so the transcript this algorithm reasons about
-    // comes from the message store. The algorithm itself is unchanged; only its input moved.
+    // Working set. The embedded array is retired, so the transcript this method reasons about
+    // comes from the message store.
     const history: any[] = await this.loadActiveHistory(conversationId);
     // Only ever written back to Mongo (below). Under `postgres` the displacement is expressed as
     // `archived` rows instead, so this value is simply not consulted.
@@ -1951,44 +1971,26 @@ export default class ReactorConversationService
       };
     }
 
-    // Remove messages from the beginning (oldest) until we're under the limit
-    // We keep a contiguous suffix of non-system messages. Once we hit the limit,
-    // we cannot keep any older non-system messages to prevent gaps in the timeline.
-    const keptNonSystemMessages: any[] = [];
-    const archivedNonSystemMessages: any[] = [];
-    let tokensUsed = systemTokens;
-    let hitLimit = false;
-
-    // Add recent messages, working backwards
-    for (let i = nonSystemMessages.length - 1; i >= 0; i--) {
-      const message = nonSystemMessages[i];
-      const messageTokens = this.estimateHistoryItemTokens(
-        message as ReactorConversationHistoryItem
-      );
-
-      if (!hitLimit && tokensUsed + messageTokens <= targetTokens) {
-        keptNonSystemMessages.unshift(message);
-        tokensUsed += messageTokens;
-      } else {
-        hitLimit = true;
-        archivedNonSystemMessages.unshift(message);
-        removedMessages++;
-        movedToTruncated++;
-      }
-    }
-
-    // Ensure the first non-system message (oldest kept) is a 'user' message.
-    // This avoids broken sequences (e.g. starting with tool results or assistant responses)
-    // which break LLM completion APIs.
-    while (keptNonSystemMessages.length > 0 && keptNonSystemMessages[0].role !== "user") {
-      const msgToRemove = keptNonSystemMessages.shift();
-      const msgTokens = this.estimateHistoryItemTokens(
-        msgToRemove as ReactorConversationHistoryItem
-      );
-      tokensUsed -= msgTokens;
-      archivedNonSystemMessages.push(msgToRemove); // Move to archived (maintaining chronological order)
-      removedMessages++;
-      movedToTruncated++;
+    // Keep the latest request, the newest step and as much recent work as fits; archive the
+    // rest in whole steps and turns. See `planHistoryReduction` for the rules. The previous
+    // selection kept a contiguous suffix and then dropped leading non-user messages, which in a
+    // long tool-using turn archived the request and the in-flight tool calls along with
+    // everything else.
+    const plan = planHistoryReduction(
+      nonSystemMessages,
+      targetTokens - systemTokens,
+      (message) => this.estimateHistoryItemTokens(message as ReactorConversationHistoryItem),
+    );
+    const archivedNonSystemMessages: any[] = plan.archive;
+    const tokensUsed = systemTokens + plan.keptTokens;
+    removedMessages = plan.archive.length;
+    movedToTruncated = plan.archive.length;
+    if (plan.overBudget) {
+      this.sessionLog("warn", "Truncation kept the latest request and step, which exceed the target on their own", {
+        conversationId,
+        targetTokens,
+        keptTokens: tokensUsed,
+      }, conversationId);
     }
 
     // The kept set needs no bookkeeping: the store's active set is everything not archived, and the
@@ -2035,50 +2037,57 @@ export default class ReactorConversationService
 
   /**
    * Generate a compaction summary by asking the LLM to summarize a set of
-   * conversation messages. Uses the same provider/model as the conversation.
+   * conversation messages. Uses the same provider and model as the conversation.
+   *
+   * `previousSummaries` are the summaries the new one replaces, so a summary carries everything
+   * before it rather than only the messages archived this time. `maxTokens` is the session's
+   * context window, which bounds the transcript.
    */
   private async generateCompactionSummary(
     conversation: any,
     messagesToSummarize: ReactorConversationHistoryItem[],
+    options: { previousSummaries?: string[]; maxTokens?: number | null } = {},
   ): Promise<string> {
-    // Serialize messages into a readable transcript
-    const transcript = messagesToSummarize.map((msg, i) => {
-      const role = (msg.role || 'unknown').toUpperCase();
-      let content = '';
-      if (typeof msg.content === 'string') {
-        content = msg.content;
-      } else if (msg.content) {
-        content = JSON.stringify(msg.content).slice(0, 2000);
-      }
-      // Include tool call summaries (names only, not full args)
-      const toolCallNames = (msg.tool_calls || [])
-        .map((tc: any) => tc.function?.name || 'unknown')
-        .join(', ');
-      const toolInfo = toolCallNames ? ` [Tool calls: ${toolCallNames}]` : '';
-      // Truncate very long messages to keep the summary prompt manageable
-      if (content.length > 3000) {
-        content = content.slice(0, 3000) + '... [truncated]';
-      }
-      return `[${i + 1}] ${role}${toolInfo}: ${content}`;
-    }).join('\n\n');
+    // Bounded in total, with images and binary data replaced by notes. It used to be capped per
+    // message only, so 441 messages made a 1.3M-character request, and tool results went in
+    // verbatim — including a PNG read as text.
+    const transcript = buildCompactionTranscript(
+      messagesToSummarize,
+      options.previousSummaries || [],
+      compactionTranscriptCharBudget(options.maxTokens ?? conversation?.maxTokens),
+    );
 
     // Resolve via the single resolver so the compaction call cannot diverge from
     // the conversation's authoritative provider (previously fell back to 'google').
+    const persona = await this.personaProvider.getPersona(conversation.personaId);
     const provider = await this.resolveConversationProvider(
       conversation?._id ? String(conversation._id) : undefined,
-      await this.personaProvider.getPersona(conversation.personaId),
+      persona,
       undefined,
       conversation.providerId || undefined
     );
+    // The session's model, as `sendMessage` resolves it. The persona's own model is only the
+    // default for a new session: sending it here asked the session's provider for a model it
+    // does not serve (a Bedrock session's summary went out as `gemini-2.5-pro`), so the summary
+    // failed and every compaction fell back to truncation.
+    const modelId = conversation.modelId || persona.modelId;
     const tempConversationId = new ObjectId();
 
-    // Build a minimal persona for the summary call
+    // Build a minimal persona for the summary call. Its system prompt is the summarizer's
+    // instructions: providers that send the system prompt as a request field never see a
+    // `system` turn in the history, so the instructions in the temporary conversation below
+    // did not reach them, and the model summarised under the persona's own prompt.
+    const basePersona = toRequestPersona(persona, { modelId, providerId: provider });
     let summaryPersona: IAIPersona = {
-      ...toRequestPersona(await this.personaProvider.getPersona(conversation.personaId)),
+      ...basePersona,
+      prompts: {
+        ...(basePersona.prompts || {}),
+        system: { ...((basePersona.prompts as any)?.system || {}), content: COMPACTION_SUMMARY_PROMPT },
+      },
       tools: [],
       macros: [],
       resources: [],
-    };
+    } as IAIPersona;
 
     // Create a temporary conversation for the summary LLM call
     const tempConversation = new ReactorConversationModel({
@@ -2088,7 +2097,7 @@ export default class ReactorConversationService
       // Owning client (WP-B2) — this throwaway summary session is deleted below,
       // but it must not read as unowned while it exists.
       clientKey: this.context?.partner?.key ?? undefined,
-      modelId: conversation.modelId,
+      modelId,
       providerId: provider,
       history: [
         {
@@ -2198,8 +2207,11 @@ export default class ReactorConversationService
     const history: any[] = await this.loadActiveHistory(conversationId);
     const targetTokens = maxTokens * TOKEN_LIMITS.COMPACTION_TARGET_MULTIPLIER;
 
-    // Separate system messages (always keep) from non-system messages
-    const systemMessages = history.filter((msg) => msg.role === 'system');
+    // Separate system messages from the rest. Earlier compaction summaries are system turns too,
+    // but they are not kept: the new summary is written from them and replaces them, so a
+    // transcript carries one summary however often it is compacted.
+    const previousSummaryMessages = history.filter((msg) => isCompactionSummary(msg));
+    const systemMessages = history.filter((msg) => msg.role === 'system' && !isCompactionSummary(msg));
     const nonSystemMessages = history.filter((msg) => msg.role !== 'system');
 
     let systemTokens = 0;
@@ -2214,43 +2226,24 @@ export default class ReactorConversationService
       return { success: false, messagesArchived: 0, tokensBefore: currentTokens, tokensAfter: currentTokens, usedFallback: false };
     }
 
-    // Walk non-system messages newest-first, accumulating tokens for the "keep" set.
-    // We keep a contiguous suffix of non-system messages. Once we hit the limit,
-    // we cannot keep any older non-system messages to prevent gaps in the timeline.
-    // Leave room for the summary message (~2000 tokens estimated).
+    // Keep the latest request, the newest step and as much recent work as fits, leaving room for
+    // the summary (~2000 tokens). See `planHistoryReduction`: the previous selection could
+    // archive the request and the in-flight tool calls, which no summary can repair.
     const summaryBudget = 2000;
     const keepBudget = targetTokens - systemTokens - summaryBudget;
-    const keptNonSystemMessages: any[] = [];
-    const archivedNonSystemMessages: any[] = [];
-    let keepTokens = 0;
-    let hitLimit = false;
-
-    for (let i = nonSystemMessages.length - 1; i >= 0; i--) {
-      const msg = nonSystemMessages[i];
-      const msgTokens = this.estimateHistoryItemTokens(msg as ReactorConversationHistoryItem);
-      if (!hitLimit && keepTokens + msgTokens <= keepBudget) {
-        keptNonSystemMessages.unshift(msg);
-        keepTokens += msgTokens;
-      } else {
-        hitLimit = true;
-        archivedNonSystemMessages.unshift(msg);
-      }
+    const plan = planHistoryReduction(
+      nonSystemMessages,
+      keepBudget,
+      (msg) => this.estimateHistoryItemTokens(msg as ReactorConversationHistoryItem),
+    );
+    if (plan.overBudget) {
+      this.sessionLog("warn", "Compaction kept the latest request and step, which exceed the target on their own", {
+        conversationId, targetTokens, keptTokens: plan.keptTokens + systemTokens,
+      }, conversationId);
     }
 
-    // Ensure the first non-system message (oldest kept) is a 'user' message.
-    // This avoids broken sequences (e.g. starting with tool results or assistant responses)
-    // which break LLM completion APIs.
-    while (keptNonSystemMessages.length > 0 && keptNonSystemMessages[0].role !== "user") {
-      const msgToRemove = keptNonSystemMessages.shift();
-      const msgTokens = this.estimateHistoryItemTokens(
-        msgToRemove as ReactorConversationHistoryItem
-      );
-      keepTokens -= msgTokens;
-      archivedNonSystemMessages.push(msgToRemove); // Move to archived (maintaining chronological order)
-    }
-
-    const messagesToKeep = keptNonSystemMessages;
-    const messagesToArchive = archivedNonSystemMessages;
+    const messagesToKeep = plan.keep;
+    const messagesToArchive = plan.archive;
 
     if (messagesToArchive.length === 0) {
       this.sessionLog("info", "No messages to archive — skipping compaction", {
@@ -2263,7 +2256,10 @@ export default class ReactorConversationService
     let summary: string;
     let usedFallback = false;
     try {
-      summary = await this.generateCompactionSummary(conversation, messagesToArchive as ReactorConversationHistoryItem[]);
+      summary = await this.generateCompactionSummary(conversation, messagesToArchive as ReactorConversationHistoryItem[], {
+        previousSummaries: previousSummaryMessages.map((msg) => String(msg.content || '')),
+        maxTokens,
+      });
     } catch (summaryError: any) {
       this.sessionLog("error", "Compaction summary generation failed, falling back to dumb truncation", {
         conversationId, error: summaryError.message,
@@ -2310,15 +2306,15 @@ export default class ReactorConversationService
     const summaryMessage = {
       id: new ObjectId(),
       role: 'system',
-      content: `[Conversation Compaction Summary - ${new Date().toISOString()}]\n\n${summary}\n\n---\n[${messagesToArchive.length} earlier messages were archived and replaced with this summary.]`,
+      content: `${COMPACTION_SUMMARY_MARKER} - ${new Date().toISOString()}]\n\n${summary}\n\n---\n[${messagesToArchive.length} earlier messages were archived and replaced with this summary.]`,
       timestamp: new Date(),
       tool_results: [],
     };
 
-    // Persist the displacement in the message store: archive the displaced messages, then place the
-    // summary immediately ahead of the kept ones, so the model's context reads
-    // `[system…, summary, …kept]` — the same transcript the array would have produced. The embedded
-    // arrays are not written — they are retired.
+    // Persist the displacement in the message store: place the summary ahead of the oldest active
+    // message, then archive the displaced messages and the summaries it replaces, so the model's
+    // context reads `[system…, summary, …kept]`. The embedded arrays are not written — they are
+    // retired.
     const compactionUpdate: any = { updated: new Date() };
 
     const updatedConversation = await ReactorConversationModel.findOneAndUpdate(
@@ -2327,10 +2323,19 @@ export default class ReactorConversationService
       { new: true },
     ).exec();
 
-    // Order matters: archive first, so that the store's first active non-system row is the first
-    // message compaction kept — which is exactly where the summary has to be placed.
-    await this.mirrorArchivedMessages(conversationId, messagesToArchive, "compacted");
-    await this.mirrorCompactionSummary(conversationId, summaryMessage);
+    // Order matters, and it is summary first. Archiving first and then failing to write the
+    // summary left the displaced messages archived with nothing in their place: their content
+    // was gone from the model's context. Written first, the summary lands ahead of the oldest
+    // active message, which is ahead of everything kept; if the archive then fails, the model
+    // sees the summary and the messages it covers, which costs tokens but loses nothing.
+    const summaryWritten = await this.mirrorCompactionSummary(conversationId, summaryMessage);
+    if (!summaryWritten) {
+      this.sessionLog("error", "Compaction summary was not stored; nothing was archived", {
+        conversationId, messagesToArchive: messagesToArchive.length,
+      }, conversationId);
+      return { success: false, messagesArchived: 0, tokensBefore: currentTokens, tokensAfter: currentTokens, usedFallback: false };
+    }
+    await this.mirrorArchivedMessages(conversationId, [...messagesToArchive, ...previousSummaryMessages], "compacted");
 
     // Recalculate token count with forceReset=true so the reduced history is reflected
     const tokensAfter = await this.updateConversationTokenCount(conversationId, undefined, true);
@@ -4676,19 +4681,20 @@ export default class ReactorConversationService
   }
 
   /**
-   * Place the compaction summary immediately before the messages compaction kept.
+   * Place the compaction summary ahead of the oldest active message, and so ahead of everything
+   * compaction keeps. Called before the displaced messages are archived.
    *
    * Without this the summary would either be lost or land at the end of the transcript, where it
    * would "summarise" history the model can already see — worse than not compacting, because it
-   * spends tokens to say nothing. Fail-open, but loud: a compaction whose summary went missing
-   * silently rewrites the model's context, which is the class of failure this migration keeps
-   * finding.
+   * spends tokens to say nothing. Returns whether the summary was stored: the caller archives
+   * nothing when it was not, because archiving without a summary rewrites the model's context
+   * silently, which is the class of failure this migration keeps finding.
    */
   private async mirrorCompactionSummary(
     conversationId: string,
     summaryMessage: any
-  ): Promise<void> {
-    if (!conversationId || !summaryMessage) return;
+  ): Promise<boolean> {
+    if (!conversationId || !summaryMessage) return false;
 
     const store = this.getMessageStore();
     if (!store) {
@@ -4698,7 +4704,7 @@ export default class ReactorConversationService
         { conversationId },
         conversationId
       );
-      return;
+      return false;
     }
 
     try {
@@ -4711,14 +4717,15 @@ export default class ReactorConversationService
           { conversationId },
           conversationId
         );
-        return;
+        return false;
       }
       this.sessionLog(
         "info",
-        "Phase3 write-path: compaction summary inserted ahead of the kept messages",
+        "Phase3 write-path: compaction summary inserted ahead of the active messages",
         { conversationId, seq: inserted.seq, mongoId: inserted.id },
         conversationId
       );
+      return true;
     } catch (error: any) {
       this.sessionLog(
         "warn",
@@ -4726,6 +4733,7 @@ export default class ReactorConversationService
         { conversationId },
         conversationId
       );
+      return false;
     }
   }
 
@@ -8836,6 +8844,14 @@ export default class ReactorConversationService
         throw new Error(`Macro ${macro} returned no result`);
       }
 
+      // Redact and bound the result as every other tool path does (`ReactorMacroService.executeTool`):
+      // a result over the inline limit (REACTORY_TOOL_MAX_OUTPUT_SIZE, 40,000 characters) is saved
+      // to a file and replaced by a notice naming it. This path called the macro directly, so no
+      // credential redaction ran and a result of any size went into the transcript verbatim — a
+      // PNG read as text (580,000 characters) and then a state dump that repeated it (1.1M)
+      // filled a 1M-token window in two calls and forced the compaction that lost the session.
+      result = ToolResultProcessor.process(macro, args.args, result, conversation as any, this.context).result;
+
       // Token accounting for the result. Two *separate* questions used to be
       // conflated here and both reported as "Macro X result is too large":
       //   1. Is the result itself deliverable at all?   (a result-level budget)
@@ -8970,7 +8986,17 @@ export default class ReactorConversationService
         if (macroResultStore) {
           // The array is frozen, so `$push "history.$.tool_results"` would match nothing. The tool
           // call id is not a row key, so the owning row is found by JSONB containment.
-          await macroResultStore.appendToolResultToOwningMessage(chatSessionId, callId, macroResultEntry);
+          //
+          // The result row is already stored, so this copy is bookkeeping. A failure here used to
+          // reach the catch below, which reported a tool that had run as failed and appended a
+          // second, error, result row for the same call.
+          try {
+            await macroResultStore.appendToolResultToOwningMessage(chatSessionId, callId, macroResultEntry);
+          } catch (backfillError: any) {
+            this.sessionLog("warn", "Tool ran and its result was stored, but copying it onto the calling message failed", {
+              macro, chatSessionId, callId, error: backfillError?.message,
+            }, chatSessionId);
+          }
         } else {
           await ReactorConversationModel.findOneAndUpdate(
             {

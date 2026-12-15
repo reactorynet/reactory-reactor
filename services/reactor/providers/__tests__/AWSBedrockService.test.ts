@@ -130,6 +130,44 @@ describe("AWSBedrockService: transcript to Converse messages", () => {
     });
   });
 
+  it("REPRODUCTION: drops the results of a leading assistant turn it drops", () => {
+    // A session whose truncation archived every user turn: the transcript opened with an
+    // assistant turn and its three tool results. Dropping the turn left the results in
+    // messages[0], and Bedrock rejected every request ("Expected toolResult blocks at
+    // messages.0.content").
+    const svc = createService();
+    const messages = svc.convertHistoryToConverseFormat([
+      { role: "system", content: "sys" },
+      { role: "tool", tool_call_id: "lost", content: "orphan from an archived turn" },
+      {
+        role: "assistant",
+        content: "",
+        tool_calls: [
+          { id: "s1", type: "function", function: { name: "state", arguments: "{}" } },
+          { id: "s2", type: "function", function: { name: "todo", arguments: "{}" } },
+        ],
+      },
+      { role: "tool", tool_call_id: "s1", content: "state" },
+      { role: "tool", tool_call_id: "s2", content: "todo" },
+      { role: "user", content: "What is the status of your investigation" },
+    ]);
+    expect(messages).toEqual([{ role: "user", content: [{ text: "What is the status of your investigation" }] }]);
+  });
+
+  it("keeps the user text of an opening turn whose tool results it drops", () => {
+    const svc = createService();
+    const messages = svc.convertHistoryToConverseFormat([
+      { role: "assistant", content: "", tool_calls: [{ id: "s1", type: "function", function: { name: "state", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "s1", content: "state" },
+      { role: "user", content: "go on" },
+      { role: "assistant", content: "ok" },
+    ]);
+    expect(messages).toEqual([
+      { role: "user", content: [{ text: "go on" }] },
+      { role: "assistant", content: [{ text: "ok" }] },
+    ]);
+  });
+
   it("inlines data-URL images and describes images it cannot inline", () => {
     const svc = createService();
     const png = Buffer.from("png-bytes").toString("base64");
@@ -305,6 +343,23 @@ describe("AWSBedrockService: request", () => {
   it("passes raw provider config through as additional model request fields", () => {
     const input = createService().buildConverseInput(userTurn, persona, { raw: { top_k: 20 } });
     expect(input.additionalModelRequestFields).toEqual({ top_k: 20 });
+  });
+});
+
+describe("AWSBedrockService: compaction summaries", () => {
+  it("sends the transcript's compaction summaries in the system prompt", () => {
+    // Converse takes the system prompt as a request field and every system turn is dropped
+    // from the history, so a summary stored as a system turn never reached the model.
+    const svc = createService();
+    const summary = "[Conversation Compaction Summary - 2026-12-14T15:14:46Z]\n\nThe user is debugging the back button.";
+    svc.chatState.history = [
+      { role: "system", content: "persona prompt row" },
+      { role: "system", content: summary },
+      { role: "user", content: "status?" },
+    ];
+    const input = svc.buildConverseInput([{ role: "user", content: [{ text: "status?" }] }], persona);
+    expect(input.system).toEqual([{ text: `You are helpful.\n\n${summary}` }]);
+    expect(input.messages).toEqual([{ role: "user", content: [{ text: "status?" }] }]);
   });
 });
 
