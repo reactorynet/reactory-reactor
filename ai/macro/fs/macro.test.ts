@@ -66,6 +66,31 @@ describe('fs macros', () => {
       expect(result.error).toMatch(/File not found/);
     });
 
+    it('returns metadata, not bytes, for a binary file, and keeps the bytes out of chat state', async () => {
+      // A PNG read as UTF-8 became 580,000 characters of replacement and control characters in
+      // the transcript and in `vars.lastReadFile`, and its NUL bytes broke the Postgres writes.
+      const target = path.join(workDir, 'screenshot.png');
+      fs.writeFileSync(target, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]));
+
+      const result = await ReadFile({ path: target }, chatState);
+
+      expect(result.success).toBe(true);
+      expect(result.data?.content).toBe('');
+      expect(result.data?.codeBlock).toBe('');
+      expect(result.data?.metadata.binary).toBe(true);
+      expect(result.data?.metadata.size).toBe(16);
+      expect(result.instructions).toMatch(/binary file/);
+      expect(chatState.vars.lastReadFile).toMatchObject({ binary: true, size: 16 });
+      expect(chatState.vars.lastReadFile).not.toHaveProperty('content');
+    });
+
+    it('treats a file with NUL bytes as binary whatever its extension', async () => {
+      const target = path.join(workDir, 'data.txt');
+      fs.writeFileSync(target, Buffer.from('header\u0000\u0001\u0002body', 'utf8'));
+      const result = await ReadFile({ path: target }, chatState);
+      expect(result.data?.metadata.binary).toBe(true);
+    });
+
     it('refuses to read outside the home directory', async () => {
       const result = await ReadFile({ path: '/etc/hosts' }, chatState);
       expect(result.success).toBe(false);

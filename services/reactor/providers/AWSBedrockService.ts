@@ -66,6 +66,7 @@ import {
 import { StreamingSessionManager } from "../StreamingSessionManager";
 import { StreamingTransportManager } from "../StreamingTransportManager";
 import { StreamingEventFactory } from "../streaming/StreamingEventFactory";
+import { withCompactionSummaries } from "../compaction";
 import {
   resolveMaxToolIterations,
   TOOL_LOOP_TRUNCATED_FINISH_REASON,
@@ -525,8 +526,16 @@ class AWSBedrockService extends AIProviderBase {
     }
 
     const alternated = this.ensureMessageAlternation(messages);
-    const paired = this.sanitizeToolBlocks(alternated);
-    while (paired.length > 0 && paired[0].role !== "user") paired.shift();
+    let paired = this.sanitizeToolBlocks(alternated);
+    // Converse needs a user turn first. Dropping a leading assistant turn orphans the tool
+    // results that answered it, and Bedrock rejects the whole request for them ("Expected
+    // toolResult blocks at messages.0.content"), so pair again after every drop. A transcript
+    // that lost its opening turns (a bad truncation) otherwise fails on every message after it.
+    for (let guard = 0; guard < paired.length + 1; guard++) {
+      while (paired.length > 0 && paired[0].role !== "user") paired.shift();
+      if (paired.length === 0 || !(paired[0].content || []).some((block: any) => block?.toolResult)) break;
+      paired = this.sanitizeToolBlocks(paired);
+    }
     return paired;
   }
 
@@ -722,7 +731,9 @@ class AWSBedrockService extends AIProviderBase {
       ...(augmented.inferenceConfig.stopSequences ? { stopSequences: augmented.inferenceConfig.stopSequences } : {}),
     };
 
-    const systemText = this.createSystemPrompt(persona).content;
+    // Compaction summaries are `system` turns, which the history conversion drops because Converse
+    // takes the system prompt as a request field. Without this the model never saw a summary.
+    const systemText = withCompactionSummaries(this.createSystemPrompt(persona).content, this.chatState?.history);
     const additional = { ...(thinkingFields || {}), ...(augmented.additionalModelRequestFields || {}) };
 
     return {

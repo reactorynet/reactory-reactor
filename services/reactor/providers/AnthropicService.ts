@@ -49,6 +49,7 @@ import { CompletionStreamingEvent, ErrorStreamingEvent, ReasoningStreamingEvent,
 import { StreamingSessionManager } from "../StreamingSessionManager";
 import { StreamingTransportManager } from "../StreamingTransportManager";
 import { StreamingEventFactory } from "../streaming/StreamingEventFactory";
+import { withCompactionSummaries } from "../compaction";
 import {
   resolveMaxToolIterations,
   TOOL_LOOP_TRUNCATED_FINISH_REASON,
@@ -1097,7 +1098,9 @@ class AnthropicService extends AIProviderBase {
       // Replayed reasoning blocks are only legal when this request enables
       // thinking; with thinking off they are a 400, so drop them here.
       messages: enableThinking ? messages : this.stripThinkingBlocks(messages),
-      system: this.createSystemPrompt(persona).content,
+      // Compaction summaries are `system` turns, which the history conversion skips because the
+      // Messages API takes the system prompt as a parameter. Without this the model never saw one.
+      system: withCompactionSummaries(this.createSystemPrompt(persona).content, this.chatState?.history),
     };
 
     if (enableThinking && thinkingSupport.mode === "adaptive") {

@@ -6,6 +6,27 @@ import { ChatState, Macro, MacroComponentDefinition } from '@reactory/server-mod
 import { ReadFileProps, ReadFileResult } from '../types';
 import { MacroErrorCode } from '../../errors';
 
+/** Extensions that are always binary, whatever their first bytes look like. */
+const BINARY_EXTENSIONS = new Set([
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'tif', 'tiff', 'heic', 'avif',
+  'pdf', 'zip', 'gz', 'tgz', 'bz2', 'xz', '7z', 'rar', 'jar', 'war',
+  'woff', 'woff2', 'ttf', 'otf', 'eot',
+  'mp3', 'mp4', 'm4a', 'mov', 'avi', 'mkv', 'wav', 'ogg', 'webm', 'flac',
+  'exe', 'dll', 'so', 'dylib', 'bin', 'o', 'a', 'class', 'wasm', 'pyc',
+  'sqlite', 'db', 'parquet', 'xlsx', 'docx', 'pptx',
+]);
+
+/**
+ * Is this file binary? By extension, or by a NUL byte in its first 8,000 bytes, which is the
+ * test git uses. UTF-16 text also has NUL bytes and is treated as binary; it is rare here and
+ * decoding it as UTF-8 would not have worked either.
+ */
+export function isBinaryFile(bytes: Buffer, filePath: string): boolean {
+  const extension = pathModule.extname(filePath).slice(1).toLowerCase();
+  if (BINARY_EXTENSIONS.has(extension)) return true;
+  return bytes.subarray(0, 8000).includes(0);
+}
+
 export const ReadFile: Macro<ReadFileResult, ReadFileProps> = async (
   props: ReadFileProps,
   state: ChatState): Promise<ReadFileResult> => {
@@ -93,8 +114,47 @@ export const ReadFile: Macro<ReadFileResult, ReadFileProps> = async (
     }
 
     // Read file content
-    const data = (await fs.readFile(targetPath, 'utf-8')).toString();
+    const bytes = await fs.readFile(targetPath);
     const mime = targetPath.split('.').pop() || 'txt';
+
+    // A binary file decoded as UTF-8 is replacement characters and control characters: no use
+    // to a model, about one token a character, and its NUL bytes cannot be stored in Postgres.
+    // One PNG read this way filled half a 1M-token window and broke the session that read it.
+    // Return what the file is and leave its bytes out of the result and out of chat state.
+    if (isBinaryFile(bytes, targetPath)) {
+      if (!state.vars) {
+        state.vars = {};
+      }
+      state.vars.lastReadFile = {
+        path: targetPath,
+        size: stats.size,
+        mimeType: mime,
+        binary: true,
+        lastModified: stats.mtime
+      };
+      logger.info(`ReadFile macro skipped binary content: ${targetPath} by user: ${state.user?.id || 'unknown'}`);
+      return {
+        success: true,
+        data: {
+          content: '',
+          codeBlock: '',
+          metadata: {
+            path: targetPath,
+            size: stats.size,
+            sizeFormatted: `${(stats.size / 1024).toFixed(2)}KB`,
+            mimeType: mime,
+            lastModified: stats.mtime,
+            created: stats.birthtime,
+            binary: true
+          }
+        },
+        tool: 'readFile',
+        params: props,
+        instructions: `${targetPath} is a binary file (${mime}, ${stats.size} bytes), so its contents are not returned as text. Tell the user if they expected to read it, or use a tool that understands this format.`
+      };
+    }
+
+    const data = bytes.toString('utf-8');
     const idAttribute = id ? ` id="${id}"` : '';
     
     // Create markdown code block

@@ -66,6 +66,7 @@ import resolveImageUrls from "@reactory/server-modules/reactory-reactor/utils/re
 import { TokenPacer } from "../streaming/TokenPacer";
 import { StreamingSessionManager } from "../StreamingSessionManager";
 import { StreamingTransportManager } from "../StreamingTransportManager";
+import { isCompactionSummary, withCompactionSummaries } from "../compaction";
 import { IReactorProviderService } from "../../../types/service.types";
 
 /**
@@ -979,8 +980,13 @@ class GoogleAIService extends AIProviderBase {
 
       // Convert history to Google AI format
       // get the system instruction from the first message if it exists
-      let systemInstruction =
-        history.find((msg) => msg?.role === "system")?.content ?? "";
+      // The persona's prompt is the first system turn that is not a compaction summary. Gemini
+      // takes the system prompt as `systemInstruction` and every system turn is dropped from the
+      // history, so compaction summaries are appended here or the model never sees them.
+      let systemInstruction = withCompactionSummaries(
+        (history.find((msg) => msg?.role === "system" && !isCompactionSummary(msg))?.content ?? "") as string,
+        history,
+      );
 
       const googleHistory: any[] = [];
       // add the system instruction to the history as a user message
