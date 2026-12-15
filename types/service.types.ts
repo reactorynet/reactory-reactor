@@ -2005,6 +2005,12 @@ export interface ReactorProviderAuthStatus {
   signedInAs?: string | null;
   /** OAUTH_DEVICE: when the stored sign-in ends, if the IdP said. */
   sessionExpiresAt?: Date | null;
+  /**
+   * A sign-in can be started (`startProviderSignIn`): always for OAUTH_DEVICE, and for an
+   * AWS_SIGV4 provider whose profile uses AWS SSO. For AWS_SIGV4, `signedIn` then says
+   * whether the server holds a usable SSO sign-in.
+   */
+  signInSupported: boolean;
 }
 
 /** A started device sign-in (`ReactorProviderSignInChallenge`). Never carries the device code. */

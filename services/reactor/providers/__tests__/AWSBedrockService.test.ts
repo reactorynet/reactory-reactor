@@ -726,6 +726,36 @@ describe("AWSBedrockService: chat retries and errors", () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it("names the provider to sign in to when its SSO session has expired", async () => {
+    // The chat offers an in-app AWS sign-in from this. Without an SSO profile there is
+    // nothing to sign in to, so no hint.
+    const awsDir = path.join(tempHome, ".aws");
+    fs.mkdirSync(awsDir);
+    fs.writeFileSync(
+      path.join(awsDir, "config"),
+      "[profile bedrock]\nsso_session = corp\n[sso-session corp]\nsso_start_url = https://corp.awsapps.com/start\nsso_region = eu-central-1\n",
+    );
+    try {
+      const expired = () => Object.assign(new Error("Token is expired."), { name: "CredentialsProviderError" });
+      const svc = prepared();
+      svc.providerId = "bedrock-eu";
+      svc.connectionSettings = { region: "eu-central-1", profile: "bedrock" };
+      sendWith(svc, expired());
+      const error = await svc.chat({ personaId: "p1", chatSessionId: svc.chatState.id, message: "hi" }).catch((e: any) => e);
+      expect(error.meta).toEqual({ signIn: { providerId: "bedrock-eu", method: "AWS_SSO" } });
+      expect(error.message).toMatch(/sign in to AWS again from Reactory/);
+
+      const keys = prepared();
+      keys.providerId = "bedrock-eu";
+      keys.connectionSettings = { region: "eu-central-1", profile: "static-keys" };
+      sendWith(keys, expired());
+      const plain = await keys.chat({ personaId: "p1", chatSessionId: keys.chatState.id, message: "hi" }).catch((e: any) => e);
+      expect(plain.meta).toEqual({});
+    } finally {
+      fs.rmSync(awsDir, { recursive: true, force: true });
+    }
+  });
+
   it("does not retry a validation error", async () => {
     const svc = prepared();
     const send = sendWith(svc, Object.assign(new Error("model id is invalid"), { name: "ValidationException", $metadata: { httpStatusCode: 400 } }));

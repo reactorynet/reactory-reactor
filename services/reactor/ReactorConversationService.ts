@@ -8115,10 +8115,13 @@ export default class ReactorConversationService
       try {
         const sseSessionId = this.streamingSessionManager.getSessionId(chatSessionId);
         if (sseSessionId) {
+          // `signIn` names the provider to sign in to when signing in again fixes the failure
+          // (an expired AWS SSO session), so the client can offer it in the error card.
+          const signIn = lastError?.meta?.signIn;
           const errorEvent = StreamingEventFactory.createErrorEvent(
             ReactorErrorCode.MESSAGE_ERROR,
             lastError?.message || "Error sending message after multiple attempts",
-            { conversationId: chatSessionId, recoverable: true },
+            { conversationId: chatSessionId, recoverable: true, ...(signIn ? { signIn } : {}) },
             { sessionId: sseSessionId, conversationId: chatSessionId },
           );
           await this.streamingTransportManager.sendEventToSession(

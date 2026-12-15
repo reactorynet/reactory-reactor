@@ -85,6 +85,15 @@ export function createBedrockCredentialProvider(settings: BedrockConnectionSetti
 
 const clientCache = new Map<string, BedrockRuntimeClient>();
 
+/**
+ * Drops every cached client, so the next request resolves credentials again. Called after
+ * an AWS sign-in: a client's credential provider keeps what it last resolved, which may be
+ * the expired session the sign-in replaced.
+ */
+export function clearBedrockRuntimeClients(): void {
+  clientCache.clear();
+}
+
 function cacheKey(settings: BedrockConnectionSettings): string {
   return JSON.stringify([
     settings.region,
@@ -145,7 +154,7 @@ export function describeBedrockError(
   const detail = `${error?.name && error.name !== "Error" ? `${error.name}: ` : ""}${error?.message ?? String(error)}`;
   if (isAwsCredentialError(error)) {
     const profileHint = settings?.profile
-      ? ` If profile '${settings.profile}' (or its source profile) uses AWS SSO, run aws sso login for it on the server.`
+      ? ` If profile '${settings.profile}' (or its source profile) uses AWS SSO, an administrator can sign in to AWS again from Reactory, or run aws sso login for it on the server.`
       : "";
     return `Could not load AWS credentials for Amazon Bedrock${where}: ${detail}.${profileHint}`;
   }
