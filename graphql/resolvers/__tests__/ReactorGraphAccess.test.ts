@@ -9,6 +9,7 @@ import ReactorSystemGraph from '../ReactorSystemGraph';
 import ReactorPersonaResolver from '../ReactorPersona';
 import ReactorGraphPerspectiveResolver from '../ReactorGraphPerspective';
 import ReactorSystemPlatformResolver from '../Platform/ReactorSystem';
+import ReactorProjectDataResolver from '../ReactorProjectData';
 
 // Perspective resolvers query their model directly; fail fast instead of
 // buffering for a connection this suite never opens.
@@ -45,6 +46,7 @@ const ADMIN_ONLY = [
   'ReactorRemoveExternalSource',
   'ReactorSyncExternalSources',
   'ReactorLinkTicketMentions',
+  'ReactorReportProjectData',
 ];
 
 type Root = { Query: Record<string, Function>; Mutation: Record<string, Function> };
@@ -53,10 +55,11 @@ const roots: Array<[string, Root]> = [
   ['ReactorPersona', (ReactorPersonaResolver as any).prototype.resolver],
   ['ReactorGraphPerspective', (ReactorGraphPerspectiveResolver as any).prototype.resolver],
   ['ReactorSystemPlatform', platformRoot],
+  ['ReactorProjectData', (ReactorProjectDataResolver as any).prototype.resolver],
 ];
 
 /** Roots whose operations resolve a service as their first step after the gate. */
-const SERVICE_BACKED = ['ReactorSystemGraph', 'ReactorPersona'];
+const SERVICE_BACKED = ['ReactorSystemGraph', 'ReactorPersona', 'ReactorProjectData'];
 
 /**
  * Declared in queries.graphql with no resolver anywhere: the field resolves to
@@ -188,6 +191,33 @@ describe('reactor graph access', () => {
       expect(String((err as Error).message)).not.toMatch(/Authentication required|has no role|administrative role/);
     }
     if (SERVICE_BACKED.includes(rootName)) expect(context.getService).toHaveBeenCalled();
+  });
+});
+
+describe('reporting project activity', () => {
+  const report = (roles: string[], project: any = { _id: '64d000000000000000000009' }) => {
+    const ingest = jest.fn(async (..._args: any[]) => ({ created: 1 }) as any);
+    const getProject = jest.fn(async (..._args: any[]) => project);
+    const context = contextFor(signedIn(), roles, {
+      'reactor.ReactorProjectService@1.0.0': { getProject },
+      'reactor.ReactorProjectRecordService@1.0.0': { ingest },
+    });
+    const fn = (ReactorProjectDataResolver as any).prototype.resolver.Mutation.ReactorReportProjectData;
+    return { run: () => fn({}, { project: 'p1', report: { source: 'ci' } }, context), ingest, getProject };
+  };
+
+  it('is open to a reporter account that is no administrator', async () => {
+    const { run, ingest, getProject } = report(['PROJECT_REPORTER']);
+    await expect(run()).resolves.toEqual({ created: 1 });
+    expect(ingest).toHaveBeenCalledWith({ _id: '64d000000000000000000009' }, { source: 'ci' });
+    // Looked up within the caller's tenant.
+    expect(getProject.mock.calls[0][1]).not.toBeNull();
+  });
+
+  it('stores nothing for a project the caller cannot see', async () => {
+    const { run, ingest } = report(['ADMIN'], null);
+    await expect(run()).rejects.toThrow(/Project not found/);
+    expect(ingest).not.toHaveBeenCalled();
   });
 });
 

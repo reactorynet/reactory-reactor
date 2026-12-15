@@ -1,238 +1,104 @@
+import { ago, grid, link, list, namedCard, personCard, stat, when, width } from '../projectPanels/ui';
+
+const readOnly = { 'ui:readonly': true };
+
 const uiSchema: Reactory.Schema.IFormUISchema = {
-  "ui:ai": {
-    title: "Project Overview",
-    personaId: "ReactorAIPersona",
+  'ui:ai': {
+    title: 'Project Overview',
+    personaId: 'ReactorAIPersona',
     props: {},
     propsMap: {
-      "formContext.props.serviceId": "projectId",
-      "formContext.formData": "projectData",
+      'formContext.props.serviceId': 'projectId',
+      'formContext.formData': 'projectData',
     },
-    display: "button",
+    display: 'button',
   },
-  "ui:field": "GridLayout",
-  "ui:form": {
+  'ui:form': {
     showSubmit: true,
     showRefresh: true,
-    componentType: "div",
-    style: {
-      display: "flex",
-      flexDirection: "column",
-    },
+    componentType: 'div',
+    style: { display: 'flex', flexDirection: 'column' },
   },
-  "ui:grid-options": {
-    container: "Paper",
-    containerProps: {
-      elevation: 0,
-      square: true,
-      variant: "outlined",
-      sx: {
-        border: "none",
-        padding: 0,
-        marginTop: 0,
-        marginBottom: 0,
-        minHeight: "100%",
-        display: "flex",
-        flexDirection: "column",
-      },
-    },
+  ...grid({
+    status: width(12),
+    basicInfo: width(8),
+    links: width(4),
+    owner: width(4),
+    ownerTeam: width(4),
+    businessUnit: width(4),
+    notes: width(12),
+  }),
+  status: {
+    ...grid({
+      activeIncidents: width(3, 6),
+      openPullRequests: width(3, 6),
+      activeTasks: width(3, 6),
+      commits: width(3, 6),
+      lastDeployment: width(6),
+      lastCommit: width(6),
+    }),
+    activeIncidents: stat('warning', '${typeof formData === "number" ? formData : "None reported"}'),
+    openPullRequests: stat('merge_type'),
+    activeTasks: stat('assignment'),
+    commits: stat('commit'),
+    lastDeployment: list({
+      primary: '${item.version} → ${item.environment && item.environment.name}',
+      secondary: `\${[item.status, ${ago('item.startedAt')}].join(" · ")}`,
+      empty: 'None reported',
+      href: '${item.url || ""}',
+    }),
+    lastCommit: list({
+      primary: '${item.message}',
+      secondary: `\${[item.author && item.author.name, ${ago('item.committedAt')}].filter(Boolean).join(" · ")}`,
+      empty: 'None known',
+      icon: 'commit',
+      href: '${item.url || ""}',
+    }),
   },
-  "ui:grid-layout": [
-    {
-      basicInfo: { xs: 12, sm: 12, md: 8, lg: 8, xl: 8 },
-      owner: { xs: 12, sm: 12, md: 4, lg: 4, xl: 4 },
-      secondaryInfo: { xs: 12, sm: 12, md: 12, lg: 12, xl: 12 },
-    },
-  ],
   basicInfo: {
-    "ui:field": "GridLayout",
-    "ui:grid-layout": [
-      {
-        name: { xs: 12, sm: 12, md: 6, lg: 6, xl: 6 },
-        nameSpace: { xs: 12, sm: 12, md: 6, lg: 6, xl: 6 },
-        version: { xs: 12, sm: 12, md: 6, lg: 6, xl: 6 },
-        description: { xs: 12, sm: 12, md: 12, lg: 12, xl: 12 },
-        projectStatus: { xs: 12, sm: 12, md: 6, lg: 6, xl: 6 },
-        incidentActive: { xs: 12, sm: 12, md: 6, lg: 6, xl: 6 },
-        businessUnit: { xs: 12, sm: 12, md: 6, lg: 6, xl: 6 },
-        ownerTeam: { xs: 12, sm: 12, md: 6, lg: 6, xl: 6 },
-      },
-    ],
-    "ui:grid-options": {
-      container: "Paper",
-      containerProps: {
-        elevation: 0,
-        square: true,
-        variant: "outlined",
-        sx: {
-          border: "none",
-        },
-      },
-    },
+    ...grid({
+      name: width(6, 6),
+      nameSpace: width(6, 6),
+      version: width(6, 6),
+      projectStatus: width(6, 6),
+      description: width(12),
+      projectTypes: width(12),
+    }),
+    name: readOnly,
+    nameSpace: readOnly,
+    version: readOnly,
     projectStatus: {
-      "ui:widget": "SelectWidget",
-      "ui:options": {
-        placeholder: "Select a status",
+      'ui:widget': 'SelectWidget',
+      'ui:options': {
         selectOptions: [
-          { value: "active", label: "Active" },
-          { value: "archived", label: "Archived" },
-          { value: "completed", label: "Completed" },
-          { value: "on_hold", label: "On Hold" },
-          { value: "cancelled", label: "Cancelled" },
-        ],
-        remoteData: false,
-      },
-    },
-    businessUnit: {
-      "ui:widget": "CardWidget",
-      "ui:options": {
-        title: '${formData?.name || "No business unit assigned"}',
-        description: '${formData?.description || "No description available"}',
-        avatar: "${formData?.avatar}",
-        headerOptions: {
-          sx: {
-            display: "flex",
-            flexDirection: "column",
-            alignItems: "center",
-            justifyContent: "center",
-            textAlign: "center",
-          },
-        },
-        actions: [
-          {
-            icon: "navigate_next",
-            onClick:
-              "window.open('/reactor/businessUnit/${item?.toLowerCase() || \"business unit missing\"}', '_blank')",
-          },
+          { key: 'ACTIVE', value: 'ACTIVE', label: 'Active' },
+          { key: 'INACTIVE', value: 'INACTIVE', label: 'Inactive' },
+          { key: 'ARCHIVED', value: 'ARCHIVED', label: 'Archived' },
+          { key: 'DEPRECATED', value: 'DEPRECATED', label: 'Deprecated' },
         ],
       },
     },
-    ownerTeam: {
-      "ui:widget": "CardWidget",
-      "ui:options": {
-        title: '${formData?.name || "No team assigned"}',
-        description: '${formData?.description || "No description available"}',
-        avatar: "${formData?.avatar}",
-        headerOptions: {
-          sx: {
-            display: "flex",
-            flexDirection: "column",
-            alignItems: "center",
-            justifyContent: "center",
-            textAlign: "center",
-          },
-        },
-        actions: [
-          {
-            icon: "navigate_next",
-            onClick:
-              "window.open('/reactor/ownerTeam/${item?.toLowerCase() || \"owner team missing\"}', '_blank')",
-          },
-        ],
-      },
-    },
-    incidentActive: {
-      "ui:widget": "LabelWidget",
-      "ui:options": {
-        showLabel: true,
-        format:
-          "${formData === true ? 'Incident is active!' : 'No Incident Active'}",
-      },
+    projectTypes: {
+      'ui:widget': 'LabelWidget',
+      'ui:options': { variant: 'body1', format: '${(formData || []).join(", ") || "Not detected yet"}' },
     },
   },
-  secondaryInfo: {
-    "ui:field": "GridLayout",
-    "ui:grid-layout": [
-      {
-        repoUrl: { xs: 12, sm: 12, md: 6, lg: 6, xl: 6 },
-        tasksUrl: { xs: 12, sm: 12, md: 6, lg: 6, xl: 6 },
-        lastSync: { xs: 12, sm: 12, md: 6, lg: 6, xl: 6 },
-      },
-    ],
-    "ui:grid-options": {
-      container: "Paper",
-      containerProps: {
-        elevation: 0,
-        square: true,
-        variant: "outlined",
-        sx: {
-          border: "none",
-        },
-      },
-    },
-    repoUrl: {
-      "ui:widget": "LinkFieldWidget",
-      "ui:options": {
-        userouter: false,
-        format: '${formData || "repo missing"}',
-        title: "Repository",
-        openInNewWindow: true,
-        sx: {
-          textTransform: "none",
-          textAlign: "left",
-          marginTop: "16px",
-          marginBottom: "16px",
-        },
-      },
-    },
-    tasksUrl: {
-      "ui:widget": "LinkFieldWidget",
-      "ui:options": {
-        userouter: false,
-        format: '${formData || "tasks missing"}',
-        title: "Tasks",
-        openInNewWindow: true,
-        sx: {
-          textTransform: "none",
-          textAlign: "left",
-          marginTop: "16px",
-          marginBottom: "16px",
-        },
-      },
-    },
-    lastSync: {
-      "ui:widget": "LabelWidget",
-      "ui:options": {
-        showLabel: true,
-        format:
-          "${reactory.utils.humanDate.relativeTime(reactory.utils.moment(formData))}",
-      },
-    },
+  links: {
+    ...grid({ repoUrl: width(12), tasksUrl: width(12), activeBranch: width(12), lastSync: width(12) }),
+    repoUrl: link('code', 'Open repository', 'Not known'),
+    tasksUrl: link('assignment', 'Open tasks', 'Not set'),
+    activeBranch: stat('call_split'),
+    lastSync: when('sync', 'Never'),
   },
-  owner: {
-    "ui:widget": "CardWidget",
-    "ui:options": {
-      title: '${formData?.firstName || "No "} ${formData?.lastName || "Owner"}',
-      description: '${formData?.email || "Email Missing"}',
-      avatar: '${formData?.avatar || "No Avatar"}',
-      headerOptions: {
-        sx: {
-          display: "flex",
-          flexDirection: "column",
-          alignItems: "center",
-          justifyContent: "center",
-          textAlign: "center",
-          marginTop: "16px",
-          marginBottom: "16px",
-        },
-      },
-      imageOptions: {
-        sx: {
-          width: 220,
-          height: 220,
-          borderRadius: "50%",
-          border: "2px solid #000",
-          boxShadow: "0 0 10px 0 rgba(0, 0, 0, 0.5)",
-        },
-      },
-      actions: [
-        {
-          icon: "navigate_next",
-          onClick:
-            "window.open('/reactor/user/${item?.toLowerCase() || \"team member missing\"}', '_blank')",
-        },
-      ],
-    },
-  },
-};
+  owner: personCard('Owner'),
+  ownerTeam: namedCard('Owner team'),
+  businessUnit: namedCard('Business unit'),
+  notes: list({
+    primary: '${item.title || "Note"}',
+    secondary: `\${[item.content, item.createdBy && item.createdBy.firstName, item.created && ${ago('item.created')}].filter(Boolean).join(" · ")}`,
+    empty: 'No notes',
+    icon: 'sticky_note_2',
+  }),
+} as any;
 
 export default uiSchema;

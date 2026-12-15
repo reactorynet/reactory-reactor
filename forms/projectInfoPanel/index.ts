@@ -1,6 +1,6 @@
-import projectSchemaBase from './schema';
-import uiSchema from './uiSchema';
-import graphql from './graphql';
+import projectSchemaBase from '../projectMetrics/schema';
+import uiSchema from '../projectMetrics/uiSchema';
+import graphql from '../projectMetrics/graphql';
 //import modules from './modules';
 
 const ReactorProjectsInfoPanel: Reactory.Forms.IReactoryForm = {

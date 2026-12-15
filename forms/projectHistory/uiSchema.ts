@@ -40,7 +40,7 @@ const HistoryTableUIOptions: Reactory.Client.Components.IMaterialTableWidgetOpti
           'ui:options': {
             variant: 'body2',
             format: '${rowData.type}',
-            icon: '${rowData.type === "INCIDENT" ? "warning" : rowData.type === "DEPLOYMENT" ? "cloud_upload" : rowData.type === "TASK" ? "assignment" : rowData.type === "NOTE" ? "note" : rowData.type === "DOCUMENTATION" ? "description" : rowData.type === "SECURITY" ? "security" : rowData.type === "TEAM" ? "people" : rowData.type === "METRICS" ? "bar_chart" : rowData.type === "INFO" ? "info" : rowData.type === "WARNING" ? "warning" : rowData.type === "ERROR" ? "error" : rowData.type === "CRITICAL" ? "error" : rowData.type === "SUCCESS" ? "check_circle" : rowData.type === "ROLLBACK" ? "undo" : "history"}',
+            icon: '${rowData.type === "INCIDENT" ? "warning" : rowData.type === "ALERT" ? "notifications" : rowData.type === "COMMIT" ? "commit" : rowData.type === "PULL_REQUEST" ? "merge_type" : rowData.type === "DEPLOYMENT" ? "cloud_upload" : rowData.type === "TASK" ? "assignment" : rowData.type === "NOTE" ? "note" : rowData.type === "DOCUMENTATION" ? "description" : rowData.type === "SECURITY" ? "security" : rowData.type === "TEAM" ? "people" : rowData.type === "METRICS" ? "bar_chart" : rowData.type === "INFO" ? "info" : rowData.type === "WARNING" ? "warning" : rowData.type === "ERROR" ? "error" : rowData.type === "CRITICAL" ? "error" : rowData.type === "SUCCESS" ? "check_circle" : rowData.type === "ROLLBACK" ? "undo" : "history"}',
             color: '${rowData.type === "INCIDENT" ? "error" : rowData.type === "DEPLOYMENT" ? "primary" : rowData.type === "TASK" ? "info" : rowData.type === "NOTE" ? "default" : rowData.type === "DOCUMENTATION" ? "primary" : rowData.type === "SECURITY" ? "warning" : rowData.type === "TEAM" ? "info" : rowData.type === "METRICS" ? "primary" : rowData.type === "INFO" ? "info" : rowData.type === "WARNING" ? "warning" : rowData.type === "ERROR" ? "error" : rowData.type === "CRITICAL" ? "error" : rowData.type === "SUCCESS" ? "success" : rowData.type === "ROLLBACK" ? "warning" : "default"}',
           },
         },
@@ -49,18 +49,12 @@ const HistoryTableUIOptions: Reactory.Client.Components.IMaterialTableWidgetOpti
     {
       title: 'Title',
       field: 'title',
-      component: 'LinkFieldWidget',
+      component: 'core.LabelComponent@1.0.0',
       props: {
         uiSchema: {
           'ui:options': {
-            format: '${rowData.url || "#"}',
-            title: '${rowData.title || "No Title"}',
-            icon: 'navigate_next',
-            showLabel: false,
-            sx: {
-              textTransform: 'none',
-              textAlign: 'left',
-            }
+            variant: 'body2',
+            format: '${rowData.title}',
           },
         },
       },
@@ -73,9 +67,7 @@ const HistoryTableUIOptions: Reactory.Client.Components.IMaterialTableWidgetOpti
         uiSchema: {
           'ui:options': {
             variant: 'body2',
-            format: '${rowData.description || "No description"}',
-            maxLength: 100,
-            truncate: true,
+            format: '${(rowData.description || "").slice(0, 140)}',
           },
         },
       },
@@ -95,28 +87,27 @@ const HistoryTableUIOptions: Reactory.Client.Components.IMaterialTableWidgetOpti
       },
     },
     {
-      title: 'Created By',
+      title: 'Reported By',
       field: 'createdBy',
       component: 'core.LabelComponent@1.0.0',
       props: {
         uiSchema: {
           'ui:options': {
             variant: 'body2',
-            format: '${rowData.createdBy?.firstName || ""} ${rowData.createdBy?.lastName || ""}',
-            avatar: '${rowData.createdBy?.avatar}',
+            format: '${[rowData.createdBy?.firstName, rowData.createdBy?.lastName].filter(Boolean).join(" ") || rowData.source || ""}',
           },
         },
       },
     },
     {
-      title: 'Created',
+      title: 'When',
       field: 'created',
       component: 'core.LabelComponent@1.0.0',
       props: {
         uiSchema: {
           'ui:options': {
             variant: 'body2',
-            format: '${reactory.utils.humanDate.relativeTime(rowData.created)}',
+            format: '${reactory.utils.moment(rowData.created).format("D MMM YYYY HH:mm")}',
           },
         },
       },
@@ -133,15 +124,14 @@ const HistoryTableUIOptions: Reactory.Client.Components.IMaterialTableWidgetOpti
     sortFields: [{ field: 'created', direction: 'desc' }],
   },
   resultMap: {
-    'paging.page': 'paging.page',
-    'paging.total': 'paging.total',
-    'paging.pageSize': 'paging.pageSize',
-    'history': 'data',
+    'history.paging.page': 'paging.page',
+    'history.paging.total': 'paging.total',
+    'history.paging.pageSize': 'paging.pageSize',
+    'history.history': 'data',
   },
   variables: {
+    'formContext.props.serviceId': 'name',
     'query.search': 'filter.search',
-    'query.page': 'filter.paging.page',
-    'query.pageSize': 'filter.paging.pageSize',
     'formContext.formData.filters.type': 'filter.type',
     'formContext.formData.filters.status': 'filter.status',
     'formContext.formData.filters.createdBy': 'filter.createdBy',
@@ -202,6 +192,9 @@ const BaseUISchema: Reactory.Schema.IFormUISchema = {
         selectOptions: [
           { value: 'INCIDENT', label: 'Incident' },
           { value: 'DEPLOYMENT', label: 'Deployment' },
+          { value: 'ALERT', label: 'Alert' },
+          { value: 'COMMIT', label: 'Commit' },
+          { value: 'PULL_REQUEST', label: 'Pull request' },
           { value: 'TASK', label: 'Task' },
           { value: 'NOTE', label: 'Note' },
           { value: 'DOCUMENTATION', label: 'Documentation' },

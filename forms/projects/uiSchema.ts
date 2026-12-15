@@ -1,106 +1,5 @@
 import Reactory from '@reactorynet/reactory-core';
-import metricsGraphql from './graphql';
-
-const SystemSelectQuery: Reactory.Forms.IReactoryFormQuery = { 
-  name: "ReactorSystems",
-  text: `query ReactorSystems($paging: PagingRequest, $filter: ReactorSystemFilter) { 
-    ReactorSystems(paging: $paging, filter: $filter) { 
-      systems {
-        id
-        nameSpace
-        name
-        version
-        description
-      },
-    	paging {
-        page
-        pageSize
-        total
-        hasNext
-      }
-    }
-  }`,
-  props: {
-    paging: {
-      page: 1,
-      pageSize: 100,
-    },
-    filter: {
-      searchString: '',
-    },
-  },
-  variables: {
-    'paging.page': 'paging.page',
-    'paging.pageSize': 'paging.pageSize',
-    'filter.searchString': 'filter.searchString',    
-  },
-  resultMap: {
-    'systems[].id': ['[].key', '[].id'],
-    'systems[].nameSpace': '[].nameSpace',
-    'systems[].name': ['[].label', '[].name'],
-    'systems[].version': '[].version',
-  },
-};
-
-const DomainSelectQuery: Reactory.Forms.IReactoryFormQuery = {
-  name: "ReactoryBusinessUnits",
-  text: `query ReactoryBusinessUnits($paging: PagingRequest, $filter: ReactoryBusinessUnitFilter) { 
-    ReactoryBusinessUnits(query: { paging: $paging, filter: $filter }) {
-      ...on ReactoryPagedBusinessUnits {
-        businessUnits {
-          id
-          name
-          description
-        }
-        paging {
-          page
-          pageSize
-          total
-          hasNext
-        }
-      }
-      ...on ReactoryBusinessUnitsQueryFailed {
-        code
-        message
-      }
-    }
-  }`,
-  responseHandlers: {
-    ReactoryPagedBusinessUnits: {
-      resultMap: {
-        'businessUnits[].id': ['[].key', '[].id', '[].value'],
-        'businessUnits[].name': ['[].label', '[].name'],
-        'businessUnits[].description': '[].description',
-      },
-    },
-    ReactoryBusinessUnitsQueryFailed: { 
-      notification: {
-        type: 'error',        
-        title: `reactor:project-grid.domain-select-query.error.title`,
-        props: {
-          message: `reactor:project-grid.domain-select-query.error.message`,
-        },
-      }
-    },
-  },
-  resultMap: {
-    'businessUnits[].id': ['[].key', '[].id', '[].value'],
-    'businessUnits[].name': ['[].label', '[].name'],
-    'businessUnits[].description': '[].description',
-  },
-  props: {
-    paging: {
-      page: 1,
-      pageSize: 100,
-    },
-    filter: {},
-  },
-  variables: {
-    'paging.page': 'paging.page',
-    'paging.pageSize': 'paging.pageSize',
-    'filter.searchString': 'filter.searchString',
-  },
-};
+import { stat } from '../projectPanels/ui';
 
 const TeamSelectQuery: Reactory.Forms.IReactoryFormQuery = {
   name: 'ReactoryTeams',
@@ -223,72 +122,19 @@ const BaseUISchema: Reactory.Schema.IFormUISchema = {
   'ui:field': 'GridLayout',
   'ui:grid-layout': [
     {
-      headerImage: { size: { xs: 12, sm: 12, md: 12, lg: 12, xl: 12 } },
-      welcome: { size: { xs: 12, sm: 12, md: 12, lg: 12, xl: 12 } },
-      metrics: { size: { xs: 12, sm: 12, md: 12, lg: 12, xl: 12 } },
-      filters: { size: { xs: 12, sm: 12, md: 3, lg: 3, xl: 3 } },
-      projects: { size: { xs: 12, sm: 12, md: 9, lg: 9, xl: 9 } },
+      filters: { xs: 12, sm: 12, md: 3, lg: 3, xl: 3 },
+      projects: { xs: 12, sm: 12, md: 9, lg: 9, xl: 9 },
     },
   ],
-  headerImage: {
-    "ui:widget": "ImageWidget",
-    "ui:options": {
-      showLabel: false,
-      variant: "img",
-      src: `${process.env.CDN_ROOT}images/default/project-header.png`,
-      alt: "Project Header Image",
-    },
-  },
-  welcome: {
-    "ui:widget": "StaticContentWidget",
-    "ui:options": {
-      showLabel: false,
-      defaultContent: "Welcome to the Reactory Projects Portal!",
-    },
-  },
   filters: {
     "ui:field": "GridLayout",
     "ui:grid-layout": [
-      {        
-        system: { size: { xs: 12, sm: 12, md: 12, lg: 12, xl: 12 } },
-        domain: { size: { xs: 12, sm: 12, md: 12, lg: 12, xl: 12 } },
-        ownerTeam: { size: { xs: 12, sm: 12, md: 12, lg: 12, xl: 12 } },
-        owner: { size: { xs: 12, sm: 12, md: 12, lg: 12, xl: 12 } },
-        incidentsActive: { size: { xs: 12, sm: 12, md: 12, lg: 12, xl: 12 } },
-        status: { size: { xs: 12, sm: 12, md: 12, lg: 12, xl: 12 } },
-        sx: {
-          padding: 2,
-          marginTop: 2,
-          marginBottom: 2,
-          minHeight: '100%',
-          display: 'flex',
-          flexDirection: 'column',
-        }
-      },      
+      {
+        ownerTeam: { xs: 12, sm: 12, md: 12, lg: 12, xl: 12 },
+        owner: { xs: 12, sm: 12, md: 12, lg: 12, xl: 12 },
+        status: { xs: 12, sm: 12, md: 12, lg: 12, xl: 12 },
+      },
     ],
-    system: {
-        "ui:widget": "SelectWithDataWidget",      
-        "ui:graphql": SystemSelectQuery,        
-        "ui:options": {
-          placeholder: 'Select a system',
-          remoteData: true,          
-          query: 'ReactorSystems',                    
-          labelFormat: '${option.nameSpace}.${option.name}@${option.version}',
-          valueKey: 'id',          
-        },
-    },
-    domain: {
-      "ui:widget": "SelectWithDataWidget",
-      "ui:graphql": DomainSelectQuery,
-      "ui:options": {
-        placeholder: 'Select a domain',
-        remoteData: true,
-        query: 'ReactorDomains',
-        labelFormat: '${option.name}',
-        valueKey: 'id',
-        labelKey: 'name',
-      }
-    },
     ownerTeam: {
       "ui:widget": "SelectWithDataWidget",
       "ui:graphql": TeamSelectQuery,
@@ -318,11 +164,10 @@ const BaseUISchema: Reactory.Schema.IFormUISchema = {
       "ui:options": {
         placeholder: 'Select a status',
         selectOptions: [
-          { value: 'active', label: 'Active' },
-          { value: 'archived', label: 'Archived' },
-          { value: 'completed', label: 'Completed' },
-          { value: 'on_hold', label: 'On Hold' },
-          { value: 'cancelled', label: 'Cancelled' },
+          { value: 'ACTIVE', label: 'Active' },
+          { value: 'INACTIVE', label: 'Inactive' },
+          { value: 'ARCHIVED', label: 'Archived' },
+          { value: 'DEPRECATED', label: 'Deprecated' },
         ],
         remoteData: false,
       }
@@ -356,7 +201,7 @@ export const ProjectTableUIOptions: Reactory.Client.Components.IMaterialTableWid
           uiSchema: {
             "ui:options": {
               format:
-                "/reactor/project/${rowData?.name?.toLowerCase()}?tab=overview",
+                "/reactor/project/${rowData?.name}?tab=overview",
               title: "${rowData.name}",
               icon: "navigate_next",
               sx: {
@@ -381,34 +226,14 @@ export const ProjectTableUIOptions: Reactory.Client.Components.IMaterialTableWid
         },
       },
       {
-        title: "System",
-        field: "System",
-        component: "LinkFieldWidget",
-        props: {
-          uiSchema: {
-            "ui:options": {
-              format:
-                "/reactor/system/${rowData?.system?.name?.toLowerCase()}?tab=overview",
-              title:
-                '${rowData?.system?.name || "System Not Set"}',
-              icon: "navigate_next",
-              sx: {
-                textTransform: "none",
-                textAlign: "left",
-              },
-            },
-          },
-        },
-      },
-      {
         title: "Status",
-        field: "status",
+        field: "projectStatus",
         component: "core.LabelComponent@1.0.0",
         props: {
           uiSchema: {
             "ui:options": {
               variant: "body2",
-              format: '${rowData.status || "Unknown"}',
+              format: '${(rowData.projectStatus || "ACTIVE").toLowerCase()}',
             },
           },
         },
@@ -421,7 +246,7 @@ export const ProjectTableUIOptions: Reactory.Client.Components.IMaterialTableWid
           uiSchema: {
             "ui:options": {
               format:
-                "/reactor/service/${rowData?.name?.toLowerCase()}?tab=team&action=setOwnerTeam",
+                "/reactor/project/${rowData?.name}?tab=team",
               title:
                 '${rowData?.ownerTeam?.name || "Team Not Set"}',
               icon: "navigate_next",
@@ -508,7 +333,7 @@ export const ProjectTableUIOptions: Reactory.Client.Components.IMaterialTableWid
       useCase: "grid",
     },
     detailPanelPropsMap: {
-      "props.rowData.name": "serviceName",
+      "props.rowData.name": "serviceId",
     },
     resultMap: {
       "paging.page": "paging.page",
@@ -520,7 +345,6 @@ export const ProjectTableUIOptions: Reactory.Client.Components.IMaterialTableWid
       "query.search": "filter.search",
       "query.page": "filter.paging.page",
       "query.pageSize": "filter.paging.pageSize",
-      "formContext.formData.projects.filters.system": "filter.system",
       "formContext.props.domainId": "filter.businessUnit",
       "formContext.formData.projects.filters.ownerTeam": "filter.ownerTeam",
       "formContext.formData.projects.filters.status": "filter.status",
@@ -582,41 +406,17 @@ const uiSchema = {
   },
   "ui:grid-layout": [
     {
-      headerImage: { size: { xs: 12, sm: 12, md: 12, lg: 12, xl: 12 } },
-      welcome: { size: { xs: 12, sm: 12, md: 12, lg: 12, xl: 12 } },
-      metrics: { size: { xs: 12, sm: 12, md: 6, lg: 8, xl: 10 } },
-      domainInfo: { size: { xs: 12, sm: 12, md: 6, lg: 4, xl: 2 } },
-      projects: { size: { xs: 12, sm: 12, md: 12, lg: 12, xl: 12 } },
+      welcome: { xs: 12, sm: 12, md: 12, lg: 12, xl: 12 },
+      metrics: { xs: 12, sm: 12, md: 6, lg: 8, xl: 10 },
+      domainInfo: { xs: 12, sm: 12, md: 6, lg: 4, xl: 2 },
+      projects: { xs: 12, sm: 12, md: 12, lg: 12, xl: 12 },
     },
   ],
-  headerImage: {
-    "ui:widget": "ImageWidget",
-    "ui:options": {
-      showLabel: false,
-      variant: "img",
-      src: `${process.env.CDN_ROOT}images/default/project-header.png`,
-      alt: "Project Header Image",
-      style: {
-        width: "102%",
-        height: "120px",
-        maxWidth: "102%",
-        left: "-1%",
-        maxHeight: "180px",
-        objectFit: "cover",
-        objectPosition: "center",
-        overflow: "hidden",
-        // fade from left to right
-        background:
-          "linear-gradient(to right, rgba(0, 0, 0, 0.5), rgba(0, 0, 0, 0.5)),",
-      },
-    },
-  },
   avatar: {
     "ui:widget": "HiddenWidget",
   },
   metrics: {
     "ui:field": "GridLayout",
-    "ui:graphql": metricsGraphql,
     "ui:options": {
       container: "div",
       constainerStyles: {
@@ -641,89 +441,20 @@ const uiSchema = {
     },
     "ui:grid-layout": [
       {
-        openPullRequests: {
-          size: { xs: 12, sm: 6, md: 4, lg: 4, xl: 4 },
-          sx: {
-            minHeight: "120px",
-          },
-        },
-        closedPullRequests: {
-          size: { xs: 12, sm: 6, md: 4, lg: 4, xl: 4 },
-          sx: {
-            minHeight: "120px",
-          },
-        },
-        activeProjects: {
-          size: { xs: 12, sm: 6, md: 4, lg: 4, xl: 4 },
-          sx: {
-            minHeight: "120px",
-          },
-        },
-        archivedProjects: {
-          size: { xs: 12, sm: 6, md: 4, lg: 4, xl: 4 },
-          sx: {
-            minHeight: "120px",
-          },
-        },
-        incidentFreeDays: {
-          size: { xs: 12, sm: 6, md: 4, lg: 4, xl: 4 },
-          sx: {
-            minHeight: "120px",
-          },
-        },
+        activeProjects: { xs: 12, sm: 6, md: 4, lg: 4, xl: 2 },
+        archivedProjects: { xs: 12, sm: 6, md: 4, lg: 4, xl: 2 },
+        openPullRequests: { xs: 12, sm: 6, md: 4, lg: 4, xl: 2 },
+        closedPullRequests: { xs: 12, sm: 6, md: 4, lg: 4, xl: 2 },
+        activeIncidents: { xs: 12, sm: 6, md: 4, lg: 4, xl: 2 },
+        incidentFreeDays: { xs: 12, sm: 6, md: 4, lg: 4, xl: 2 },
       },
     ],
-    openPullRequests: {
-      "ui:widget": "LabelWidget",
-      "ui:title": "Open Pull Requests",
-      "ui:options": {
-        showLabel: true,
-        showUnit: false,
-        containerProps: {
-          styles: {
-            // backgroundColor: '#fff',
-            borderRadius: 2,
-            boxShadow:
-              "0px 1px 3px rgba(0,0,0,0.2), 0px 1px 1px rgba(0,0,0,0.14), 0px 2px 1px rgba(0,0,0,0.12)",
-            padding: 16,
-            margin: 8,
-            border: "1px solid #e0e0e0",
-          },
-        },
-      },
-    },
-    closedPullRequests: {
-      "ui:widget": "LabelWidget",
-      "ui:title": "Closed Pull Requests",
-      "ui:options": {
-        showLabel: true,
-        showUnit: false,
-      },
-    },
-    activeProjects: {
-      "ui:widget": "LabelWidget",
-      "ui:title": "Active Projects",
-      "ui:options": {
-        showLabel: true,
-        showUnit: false,
-      },
-    },
-    archivedProjects: {
-      "ui:widget": "LabelWidget",
-      "ui:title": "Archived Projects",
-      "ui:options": {
-        showLabel: true,
-        showUnit: false,
-      },
-    },
-    incidentFreeDays: {
-      "ui:widget": "LabelWidget",
-      "ui:title": "Incident Free Days",
-      "ui:options": {
-        showLabel: true,
-        showUnit: false,
-      },
-    },
+    activeProjects: stat("folder"),
+    archivedProjects: stat("archive"),
+    openPullRequests: stat("merge_type"),
+    closedPullRequests: stat("done_all"),
+    activeIncidents: stat("warning"),
+    incidentFreeDays: stat("event_available"),
   },
   welcome: {
     "ui:widget": "StaticContentWidget",

@@ -5,6 +5,7 @@ import ReactorMacro from './ReactorMacro';
 import ReactorTool from './ReactorTool';
 import ReactorSystemGraph from './ReactorSystemGraph';
 import ReactorGraphPerspective from './ReactorGraphPerspective';
+import ReactorProjectData from './ReactorProjectData';
 import ReactorSystem from './Platform/ReactorSystem';
 import ReactorProviders from './ReactorProviders';
 import MCPRegistryResolvers from '../mcp/resolvers';
@@ -16,6 +17,7 @@ import ReactorProgramme from './ReactorProgramme';
 export default mergeGraphResolver([
   ReactorChat,
   ReactorSystemGraph,
+  ReactorProjectData,
   ReactorGraphPerspective,
   ReactorPersona,
   ReactorMacro,

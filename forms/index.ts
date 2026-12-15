@@ -13,6 +13,7 @@ import ReactorProjectHistoryForm from "./projectHistory";
 import ReactorProjectIncidentsForm from "./projectIncidents";
 import ReactorProjectTeamForm from "./projectTeamPanel";
 import ReactorProjectDeploymentsForm from "./projectDeployments";
+import ReactorProjectActivityForm from "./projectActivity";
 import ProviderConfigForm from "./providerConfig";
 import AiProvidersGridForm from "./aiProviders";
 import AiProviderEditForm from "./aiProviders/edit";
@@ -40,6 +41,7 @@ export default [
   ReactorProjectIncidentsForm,
   ReactorProjectTeamForm,
   ReactorProjectDeploymentsForm,
+  ReactorProjectActivityForm,
   ProviderConfigForm,
   AiProvidersGridForm,
   AiProviderEditForm,

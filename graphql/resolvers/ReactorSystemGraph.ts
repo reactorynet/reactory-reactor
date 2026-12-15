@@ -1,3 +1,4 @@
+import type ReactorProjectRecordService from "../../services/ReactorProjectRecordService";
 import {
   mutation,
   query,
@@ -150,6 +151,23 @@ const relatedNodes = async (
   );
   const unique = Array.from(new Set(ids));
   return graphSvc.getNodes(unique);
+};
+
+/** Notes a change in the project's history. Optional: the change itself is already made. */
+const recordChange = async (
+  context: Reactory.Server.IReactoryContext,
+  project: Partial<IReactorProject>,
+  type: string,
+  title: string,
+  description?: string
+): Promise<void> => {
+  try {
+    await context
+      .getService<ReactorProjectRecordService>("reactor.ReactorProjectRecordService@1.0.0")
+      ?.recordEvent(project, { type, title, description });
+  } catch (error) {
+    context.warn(`Could not record "${title}" for project ${project?.name}: ${(error as Error).message}`);
+  }
 };
 
 /**
@@ -458,24 +476,15 @@ class ReactorSystemGraph {
   }
 
   @property("ReactorProject", "repoUrl")
-  getProjectRepoUrl(project: IReactorProject, args: any, context: Reactory.Server.IReactoryContext): string {
-    if (project.repoUrl) {
-      return project.repoUrl;
-    }
-    const DEFAULT_URL = `https://github.com/${project.nameSpace}/${project.name}.git`
-    const projectSvc = context.getService<ReactorProjectService>(
-      "reactor.ReactorProjectService@1.0.0"
-    );
-    
-    return projectSvc?.getRepoUrl(project) || DEFAULT_URL;    
+  getProjectRepoUrl(project: IReactorProject, args: any, context: Reactory.Server.IReactoryContext): Promise<string | null> {
+    return context
+      .getService<ReactorProjectService>("reactor.ReactorProjectService@1.0.0")
+      .resolveRepoUrl(project);
   }
 
   @property("ReactorProject", "tasksUrl")
-  getProjectTasksUrl(project: IReactorProject, args: any, context: Reactory.Server.IReactoryContext): string {
-    if (project.tasksUrl) {
-      return project.tasksUrl;
-    }
-    return process.env.DEFAULT_TASKS_URL || `/reactor/service/${project.name}?tab=tasks&action=setUrl`;
+  getProjectTasksUrl(project: IReactorProject): string | null {
+    return project.tasksUrl || process.env.DEFAULT_TASKS_URL || null;
   }
 
   @property("ReactorProject", "primaryDocumentation")
@@ -518,13 +527,13 @@ class ReactorSystemGraph {
   @property("ReactorProject", "projectMetrics")
   async getProjectMetrics(
     project: Partial<IReactorProject>,
-    args: { startDate?: Date; endDate?: Date },
+    args: { startDate?: Date; endDate?: Date; interval?: "WINDOW" | "DAY" },
     context: Reactory.Server.IReactoryContext
   ): Promise<IReactorProjectMetrics[]> {
     const projectSvc = context.getService<ReactorProjectService>(
       "reactor.ReactorProjectService@1.0.0"
     );
-    return projectSvc.getProjectMetrics(project, args.startDate, args.endDate);
+    return projectSvc.getProjectMetrics(project, args.startDate, args.endDate, args.interval);
   }
 
   @query("ReactorCatalogNodes")
@@ -1016,8 +1025,11 @@ class ReactorSystemGraph {
         error: "Project not found"
       };
     }
-    const result = await projectSvc.updateProject(String(visible._id || args.projectId), args.updates);
-    if(result) {
+    const updated = await projectSvc.updateProject(String(visible._id || args.projectId), args.updates);
+    if(updated) {
+      await recordChange(context, updated, "INFO", "Project details updated", `Changed: ${Object.keys(args.updates ?? {}).join(", ")}`);
+      // The update returns ids where the response selects documents.
+      const result = (await projectSvc.getProject(String(updated._id), projectScopeFilter(context))) ?? updated;
       return {
         __typename: "ReactorProjectUpdateSuccess",
         id: result._id.toString(),
@@ -1063,11 +1075,19 @@ class ReactorSystemGraph {
       }
 
       // Update the project with new additional documentation
+      // Documents with a path are read from the repository each time; storing a
+      // copy would show them twice and let the copy go stale.
+      const documents = (args.additionalDocumentation ?? []).filter((doc) => !doc?.path);
       const updatedProject = await projectSvc.updateProject(String(project._id || args.projectId), {
-        secondaryDocumentation: args.additionalDocumentation
+        secondaryDocumentation: documents.map((doc) => ({
+          ...doc,
+          createdBy: doc.createdBy || context.user?._id,
+          updated: new Date(),
+        })),
       });
 
       if (updatedProject) {
+        await recordChange(context, updatedProject, "DOCUMENTATION", "Project documentation updated");
         return {
           __typename: "ReactorProjectDocumentationUpdateSuccess",
           project: updatedProject,

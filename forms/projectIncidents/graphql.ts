@@ -1,64 +1,14 @@
+import { projectQuery, same } from '../projectPanels/ui';
+
 const graphql: Reactory.Forms.IFormGraphDefinition = {
-  query: {
-    name: "ReactorProjectByName",
-    text: `
-      query ReactorProject($name: String!) {
-        ReactorProjectByName(name: $name) {
-          id
-          name
-          nameSpace
-          version
-          incidentActive
-          incidentCount
-          errors {
-            message
-            stack
-            provider
-            link
-            created
-            updated
-          }
-          alerts {
-            id
-            alertType
-            message
-            severity
-            priority
-            source
-            status
-            createdBy {
-              id
-              firstName
-              lastName
-              avatar
-            }
-            created
-            updated
-          }
-          projectMetrics {
-            date
-            incidents
-            errors
-            activeDeployments
-          }
-        }
-      }`,
-    variables: {
-      "props.serviceId": "name",
-    },
-    resultType: "object",
-    resultMap: {
-      id: "id",
-      name: "name",
-      nameSpace: "nameSpace",
-      version: "version",
-      incidentActive: "incidentActive",
-      incidentCount: "incidentCount",
-      errors: "errors",
-      alerts: "alerts",
-      projectMetrics: "projectMetrics",
-    },
-  },
+  query: projectQuery(
+    `incidentActive
+      incidentStats { total active lastIncidentAt trend mttrHours mttaHours }
+      incidents(limit: 25) { id source title status severity environment url startedAt resolvedAt assignee { name } }
+      alerts(limit: 25) { id alertType message status severity source environment url created }
+      errors(limit: 25) { id message status provider environment occurrences link created }`,
+    { ...same('incidentActive', 'incidents', 'alerts', 'errors'), incidentStats: 'stats' },
+  ),
 };
 
 export default graphql;

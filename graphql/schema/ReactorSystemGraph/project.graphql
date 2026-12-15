@@ -15,6 +15,13 @@ type ReactorProjectFileSpec {
 }
 
 type ReactorProjectError {
+  id: String
+  "OPEN or RESOLVED."
+  status: String
+  severity: String
+  environment: String
+  "How many times it was seen, when the source counts."
+  occurrences: Int
   message: String
   stack: String
   provider: String
@@ -32,7 +39,16 @@ enum ReactorProjectDeploymentStatus {
 }
 
 type ReactorProjectDeployment {
-  id: Int!
+  id: String!
+  "The system that reported it, and its id there."
+  source: String
+  externalId: String
+  deployedBy: ReactorProjectPerson
+  "When it started."
+  startedAt: Date
+  "When it finished; null while it runs."
+  deployedAt: Date
+  durationMinutes: Float
   status: ReactorProjectDeploymentStatus!
   environment: ReactorProjectEnvironment
   name: String
@@ -84,7 +100,7 @@ type ReactoryProjectSlack {
 }
 
 type ReactorProjectNote {
-  id: Int!
+  id: String
   title: String
   content: String!
   format: String
@@ -172,11 +188,14 @@ type ReactorSlackChannel {
 }
 
 type ReactorProjectAlerts {
-  id: Int!
-  project: ReactorProject!
-  alertType: String!
+  id: String!
+  project: ReactorProject
+  alertType: String
   message: String!
-  severity: String! 
+  severity: String
+  environment: String
+  url: String
+  resolvedAt: Date
   priority: String
   source: String
   status: String
@@ -186,8 +205,14 @@ type ReactorProjectAlerts {
 }
 
 type ReactorProjectTask {
-  id: Int!
+  id: String!
   reference: String
+  url: String
+  source: String
+  "The assignee as the tracker names them; they need not be a Reactory user."
+  assignee: ReactorProjectPerson
+  openedAt: Date
+  closedAt: Date
   title: String!
   description: String
   status: String!
@@ -201,8 +226,9 @@ type ReactorProjectTask {
 
 """
 A project's measurements over a window. Null means "not measured": incidents,
-errors, deployments, pull requests and tasks have no source yet. Branch and
-commit figures come from the project's git checkout and are null without one.
+errors, deployments, pull requests and tasks are null until something reports
+one for the project (ReactorReportProjectData). Branch and commit figures come
+from the project's git checkout and are null without one.
 """
 type ReactorProjectMetrics {
   "The project the row is for."
@@ -355,6 +381,9 @@ type ReactorProjectScoreCard {
 }
 
 enum ReactorProjectHistoryItemType {
+  ALERT
+  COMMIT
+  PULL_REQUEST
   INCIDENT
   DEPLOYMENT
   TASK
@@ -381,8 +410,10 @@ enum ReactorProjectHistoryItemStatus {
 }
 
 type ReactorProjectHistoryItem {
-  id: Int!
-  project: ReactorProject!
+  id: String!
+  "The system that reported it."
+  source: String
+  project: ReactorProject
   type: ReactorProjectHistoryItemType!
   title: String
   description: String
@@ -421,12 +452,20 @@ type ReactorProject {
   environments: [ReactorProjectEnvironment]  
   apis: [ReactorProjectApi]
   apiConnections: [ReactorProjectApiConnection]
-  tasks: [ReactorProjectTask]
+  "Newest first."
+  tasks(limit: Int = 25, open: Boolean): [ReactorProjectTask]
+  "Newest first."
+  pullRequests(limit: Int = 25, open: Boolean): [ReactorProjectPullRequest]
+  """
+  The newest commits on any branch: the reported ones, or the project's git
+  checkout when none were reported. Null when there is neither.
+  """
+  commits(limit: Int = 25, skip: Int = 0): [ReactorProjectCommit]
   """
   Metrics from endDate (default now) back to startDate (default 30 days
-  earlier); at most a year.
+  earlier); at most a year. One row for the window, or one for each UTC day.
   """
-  projectMetrics(startDate: Date, endDate: Date): [ReactorProjectMetrics]
+  projectMetrics(startDate: Date, endDate: Date, interval: ReactorMetricsInterval = WINDOW): [ReactorProjectMetrics]
   primaryDocumentation: ReactorProjectDocumentation
   additionalDocumentation: [ReactorProjectDocumentation]
   primarySlack: ReactoryProjectSlack
@@ -435,9 +474,18 @@ type ReactorProject {
   pathSpecs: [ReactorProjectPathSpec]
   files: [ReactorProjectFileSpec]
   activeDeployment: ReactorProjectDeployment
-  deployments: [ReactorProjectDeployment]
+  "Newest first."
+  deployments(limit: Int = 25, environment: String): [ReactorProjectDeployment]
+  """
+  Deployments by day. Empty when none were ever reported.
+  """
+  deploymentMetrics(startDate: Date, endDate: Date): [ReactorProjectDeploymentMetrics!]
+  "The CI pipelines that deployed the project in the last 90 days."
+  deploymentPipelines: [ReactorProjectDeploymentPipeline!]
+  deploymentConfig: ReactorProjectDeploymentConfig
   dashboards: [ReactorProjectDashboard]
-  alerts: [ReactorProjectAlerts]
+  "Newest first."
+  alerts(limit: Int = 25, open: Boolean): [ReactorProjectAlerts]
   processorConfigs: [ReactorProjectProcessingConfig]
   resources: [ReactoryProjectResource]  
   owner: User
@@ -445,22 +493,157 @@ type ReactorProject {
   teams: [Team]
   engineers: [User]
   activeBranch: String
-  mainBranch: String!
+  mainBranch: String
   branches: [String!]
   tags: [String!]
   created: Date
   updated: Date
   incidentActive: Boolean
   incidentCount: Int
-  errors: [ReactorProjectError]
+  "Null until an incident is reported."
+  incidentStats: ReactorProjectIncidentStats
+  "Newest first."
+  incidents(limit: Int = 25, open: Boolean): [ReactorProjectIncident]
+  "Newest first."
+  errors(limit: Int = 25, open: Boolean): [ReactorProjectError]
   notes: [ReactorProjectNote]
   projectStatus: ReactorProjectStatus!
   processingHistory: [ReactorProjectProcessingEntry]
   security: ReactorProjectSecurity
-  history: [ReactorProjectHistoryItem]
+  history(paging: PagingRequest, filter: ReactorProjectHistoryFilter): ReactorPagedProjectHistory
 }
 
 type ReactorPagedProjects {
   projects: [ReactorProject]
   paging: PagingResult
+}
+
+enum ReactorMetricsInterval {
+  WINDOW
+  DAY
+}
+
+"""
+Someone named by the system that reported a record. They need not be a user here.
+"""
+type ReactorProjectPerson {
+  name: String
+  email: String
+  avatar: String
+}
+
+type ReactorProjectIncident {
+  id: String!
+  source: String
+  externalId: String
+  title: String!
+  description: String
+  url: String
+  "OPEN, ACKNOWLEDGED or RESOLVED."
+  status: String
+  severity: String
+  priority: String
+  environment: String
+  assignee: ReactorProjectPerson
+  startedAt: Date
+  acknowledgedAt: Date
+  resolvedAt: Date
+}
+
+type ReactorProjectIncidentStats {
+  total: Int!
+  active: Int!
+  lastIncidentAt: Date
+  "The last 30 days against the 30 before: INCREASING, STABLE or DECREASING."
+  trend: String
+  "Mean hours from start to resolution."
+  mttrHours: Float
+  "Mean hours from start to acknowledgement."
+  mttaHours: Float
+}
+
+type ReactorProjectCommit {
+  id: String!
+  hash: String!
+  shortHash: String!
+  message: String
+  branch: String
+  url: String
+  author: ReactorProjectPerson
+  committedAt: Date
+}
+
+type ReactorProjectPullRequest {
+  id: String!
+  source: String
+  number: Int
+  title: String!
+  url: String
+  "DRAFT, OPEN, MERGED or CLOSED."
+  status: String
+  branch: String
+  targetBranch: String
+  author: ReactorProjectPerson
+  openedAt: Date
+  closedAt: Date
+}
+
+type ReactorProjectDeploymentMetrics {
+  date: Date!
+  totalDeployments: Int!
+  successfulDeployments: Int!
+  "Failed and rolled back."
+  failedDeployments: Int!
+  averageDeploymentMinutes: Float
+}
+
+type ReactorProjectDeploymentPipeline {
+  id: String!
+  name: String!
+  provider: String
+  lastRun: Date
+  lastStatus: String
+  runs: Int!
+  "Percent of finished runs that succeeded."
+  successRate: Int
+}
+
+type ReactorProjectDeploymentConfig {
+  autoDeploy: Boolean
+  deploymentStrategy: String
+  rollbackEnabled: Boolean
+  healthCheckUrl: String
+  deploymentTimeoutMinutes: Int
+  minReplicas: Int
+  maxReplicas: Int
+}
+
+input ReactorProjectHistoryFilter {
+  search: String
+  type: ReactorProjectHistoryItemType
+  status: ReactorProjectHistoryItemStatus
+  "The id of the user who reported it."
+  createdBy: String
+  startDate: Date
+  endDate: Date
+}
+
+type ReactorPagedProjectHistory {
+  history: [ReactorProjectHistoryItem!]!
+  paging: PagingResult
+}
+
+"""
+Figures over every project the caller may see. A count is null when nothing
+has reported that kind for any of them.
+"""
+type ReactorProjectsSummary {
+  activeProjects: Int!
+  archivedProjects: Int!
+  openPullRequests: Int
+  "Pull requests closed or merged in the last 30 days."
+  closedPullRequests: Int
+  activeIncidents: Int
+  "Whole days since the newest incident began; 0 while one is active."
+  incidentFreeDays: Int
 }
