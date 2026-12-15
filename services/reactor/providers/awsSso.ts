@@ -7,7 +7,7 @@
  * on the machine running the server. This module does the same sign-in with the OAuth
  * device flow, so the chat can show the link and code instead:
  *
- *   start -> RegisterClient (reused while it is valid), StartDeviceAuthorization
+ *   start -> RegisterClient (kept in memory while it is valid), StartDeviceAuthorization
  *   poll  -> CreateToken (device-code grant) until the user approves
  *   store -> the token cache file the AWS CLI and SDK read, so both see the new sign-in
  *
@@ -19,6 +19,13 @@
  * server its own AWS identity (no `profile`), so there is no SSO session to sign in to.
  *
  * The device code and tokens never leave the server and are never logged.
+ *
+ * What crosses between the file system and the network is kept narrow on purpose. The only
+ * values read from files that are sent anywhere are the config's start URL, region and
+ * scopes, each validated, and they go only to `oidc.<region>.amazonaws.com`. No secret is
+ * read from a file and sent: the CLI's cached client registration is not reused. The only
+ * network data written to a file is the token AWS issues, checked for the shape of a token,
+ * to a path derived from the config, never from the response.
  */
 import { createHash, randomBytes } from "crypto";
 import { promises as fsp, readFileSync } from "fs";
@@ -44,6 +51,26 @@ const REGISTRATION_MIN_REMAINING_MS = 24 * 60 * 60 * 1000;
 const ACCESS_TOKEN_MIN_REMAINING_MS = 60_000;
 const MAX_SOURCE_PROFILE_HOPS = 10;
 const REGION_PATTERN = /^[a-z]{2}(-[a-z]+)+-\d+$/;
+/** An OAuth scope as Identity Center names them, e.g. `sso:account:access`. */
+const SCOPE_PATTERN = /^[A-Za-z0-9:._\/-]{1,256}$/;
+/** Access and refresh tokens: opaque, printable, no whitespace or quotes. */
+const TOKEN_PATTERN = /^[A-Za-z0-9._~+\/=:-]{1,16384}$/;
+const MAX_TOKEN_LIFETIME_SECONDS = 7 * 24 * 60 * 60;
+
+/** An https start URL without credentials in it, or null. */
+function validStartUrl(value: string | undefined): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function validRegion(value: string | undefined): string | null {
+  return value && REGION_PATTERN.test(value) ? value : null;
+}
 
 /** The SSO sign-in behind an AWS profile. */
 export interface AwsSsoSession {
@@ -186,24 +213,31 @@ export function resolveAwsSsoSession(profile: string | undefined, config: IniSec
     const section = profileSection(config, name);
     if (!section) return null;
 
+    // Each value that is later sent to AWS is validated here; a profile with a value that does
+    // not pass is treated as one there is nothing to sign in to.
     if (section.sso_session) {
       const session = config[`sso-session ${section.sso_session}`];
-      if (!session?.sso_start_url || !session.sso_region) return null;
+      const startUrl = validStartUrl(session?.sso_start_url);
+      const region = validRegion(session?.sso_region);
+      if (!startUrl || !region) return null;
       const scopes = (session.sso_registration_scopes || "")
         .split(",")
         .map((scope) => scope.trim())
         .filter(Boolean);
+      if (!scopes.every((scope) => SCOPE_PATTERN.test(scope))) return null;
       return {
         profile,
         sessionName: section.sso_session,
-        startUrl: session.sso_start_url,
-        region: session.sso_region,
+        startUrl,
+        region,
         scopes: scopes.length > 0 ? scopes : DEFAULT_REGISTRATION_SCOPES,
       };
     }
     if (section.sso_start_url) {
-      if (!section.sso_region) return null;
-      return { profile, startUrl: section.sso_start_url, region: section.sso_region, scopes: [] };
+      const startUrl = validStartUrl(section.sso_start_url);
+      const region = validRegion(section.sso_region);
+      if (!startUrl || !region) return null;
+      return { profile, startUrl, region, scopes: [] };
     }
     if (!section.source_profile) return null;
     name = section.source_profile;
@@ -341,25 +375,14 @@ function registrationKey(session: AwsSsoSession): string {
 }
 
 /**
- * A client registration for the session: the one in memory, then the one the AWS CLI
- * cached with its token, then a new one. Registrations last about 90 days.
+ * A client registration for the session: the one this process made, while it lasts (about
+ * 90 days), else a new one. The registration the AWS CLI cached with its token is not reused:
+ * that would send a secret read from a file over the network, and registering costs one call.
  */
 async function clientRegistration(session: AwsSsoSession, now: number): Promise<ClientRegistration> {
   const key = registrationKey(session);
   const known = registrations.get(key);
   if (known && known.expiresAt - now > REGISTRATION_MIN_REMAINING_MS) return known;
-
-  const cached = readCachedToken(session);
-  const cachedExpiry = parseTime(cached?.registrationExpiresAt);
-  if (
-    session.sessionName &&
-    cached?.clientId && cached.clientSecret &&
-    cachedExpiry !== undefined && cachedExpiry - now > REGISTRATION_MIN_REMAINING_MS
-  ) {
-    const reused = { clientId: cached.clientId, clientSecret: cached.clientSecret, expiresAt: cachedExpiry };
-    registrations.set(key, reused);
-    return reused;
-  }
 
   const response = await postJson(oidcUrl(session.region, "/client/register"), {
     clientName: `reactory-${randomBytes(4).toString("hex")}`,
@@ -371,6 +394,10 @@ async function clientRegistration(session: AwsSsoSession, now: number): Promise<
   const expiresAtSeconds = numberField(response.body, "clientSecretExpiresAt");
   if (!response.ok || !clientId || !clientSecret) {
     throw new Error(`AWS did not register the sign-in client: ${describeError(response)}`);
+  }
+  // Both are written to the token cache with the token, so they are held to the same shape.
+  if (!TOKEN_PATTERN.test(clientId) || !TOKEN_PATTERN.test(clientSecret)) {
+    throw new Error("AWS returned a sign-in client in a form the server does not recognise");
   }
   const registration = {
     clientId,
@@ -521,8 +548,13 @@ export async function pollAwsSsoSignIn(args: {
   }
   pendingSignIns.delete(key);
 
-  const lifetimeSeconds = numberField(response.body, "expiresIn") ?? 3600;
+  // Only a value with the shape of a token is written: the file's path comes from the config,
+  // and its content is these checked fields, never the response as given.
+  const lifetimeSeconds = Math.min(numberField(response.body, "expiresIn") ?? 3600, MAX_TOKEN_LIFETIME_SECONDS);
   const refreshToken = stringField(response.body, "refreshToken");
+  if (!TOKEN_PATTERN.test(accessToken) || (refreshToken !== undefined && !TOKEN_PATTERN.test(refreshToken))) {
+    return { state: "ERROR", message: `AWS returned a sign-in for ${providerName} in a form the server does not recognise. Try again.` };
+  }
   try {
     await writeCachedToken(pending.session, {
       startUrl: pending.session.startUrl,

@@ -153,6 +153,18 @@ describe("AWS config", () => {
     expect(resolveAwsSsoSession(undefined)).toBeNull();
   });
 
+  it("treats a start URL, region or scope that is not well formed as nothing to sign in to", () => {
+    const withSession = (session: string) =>
+      parseAwsConfig(`[profile p]\nsso_session = s\n[sso-session s]\n${session}\n`);
+    const ok = "sso_start_url = https://corp.awsapps.com/start\nsso_region = eu-central-1";
+    expect(resolveAwsSsoSession("p", withSession(ok))).not.toBeNull();
+    expect(resolveAwsSsoSession("p", withSession("sso_start_url = http://corp.awsapps.com/start\nsso_region = eu-central-1"))).toBeNull();
+    expect(resolveAwsSsoSession("p", withSession("sso_start_url = https://user:pw@corp.awsapps.com/start\nsso_region = eu-central-1"))).toBeNull();
+    expect(resolveAwsSsoSession("p", withSession("sso_start_url = https://corp.awsapps.com/start\nsso_region = evil.example.com/x"))).toBeNull();
+    expect(resolveAwsSsoSession("p", withSession(`${ok}\nsso_registration_scopes = sso:account:access, "quoted"`))).toBeNull();
+    expect(resolveAwsSsoSession("p", parseAwsConfig("[profile p]\nsso_start_url = not a url\nsso_region = eu-central-1\n"))).toBeNull();
+  });
+
   it("reads AWS_CONFIG_FILE when it is set", () => {
     const other = path.join(home, "other-config");
     fs.writeFileSync(other, "[profile x]\nsso_session = s\n[sso-session s]\nsso_start_url = https://x/start\nsso_region = eu-west-1\n");
@@ -233,7 +245,8 @@ describe("device sign-in", () => {
     expect(calls[1].body).toEqual({ clientId: "client-1", clientSecret: "secret-1", startUrl: "https://corp.awsapps.com/start" });
   });
 
-  it("reuses the client registration the CLI cached with its token", async () => {
+  it("registers its own client rather than send the client secret the CLI cached", async () => {
+    // A secret read from a file is never sent over the network.
     const file = ssoTokenCachePath(session());
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, JSON.stringify({
@@ -243,9 +256,15 @@ describe("device sign-in", () => {
     }));
 
     await start();
+    await start();
 
-    expect(calls.map((c) => new URL(c.url).pathname)).toEqual(["/device_authorization"]);
-    expect(calls[0].body.clientId).toBe("cli-client");
+    expect(calls.map((c) => new URL(c.url).pathname)).toEqual([
+      "/client/register",
+      "/device_authorization",
+      "/device_authorization",
+    ]);
+    expect(JSON.stringify(calls)).not.toContain("cli-secret");
+    expect(calls[2].body.clientId).toBe("client-1");
   });
 
   it("checks AWS no sooner than the interval allows", async () => {
@@ -306,6 +325,22 @@ describe("device sign-in", () => {
     await start();
     skipInterval();
     expect((await poll()).state).toBe("EXPIRED");
+  });
+
+  it("writes nothing when AWS returns something that is not a token", async () => {
+    routes["/token"] = () => ({ body: { accessToken: 'a"\n{"evil": true}', expiresIn: 3600 } });
+    await start();
+    skipInterval();
+
+    const outcome = await poll();
+
+    expect(outcome.state).toBe("ERROR");
+    expect(fs.existsSync(ssoTokenCachePath(session()))).toBe(false);
+  });
+
+  it("refuses a client registration that is not well formed", async () => {
+    routes["/client/register"] = () => ({ body: { clientId: "c d", clientSecret: "s", clientSecretExpiresAt: 0 } });
+    await expect(start()).rejects.toThrow(/form the server does not recognise/);
   });
 
   it("keeps waiting through a network failure", async () => {
