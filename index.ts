@@ -8,6 +8,7 @@ import Forms from './forms';
 import Middlewares from './middleware';
 import ReactorSkills from './ai/skills';
 import { mcpOAuthPassportProvider } from './ai/macro/mcp/oauth/routes';
+import env from './env';
 
 const ClientCertificate = require.resolve('./certs/reactory-web-client.cert');
 const {
@@ -22,6 +23,7 @@ const ReactorModule: Reactory.Server.IReactoryModule = {
   name: 'Reactor',
   dependencies: ['speech.SpeechService@1.0.0'],
   priority: 1,
+  env,
   graphDefinitions: ReactorGraphql,
   workflows: Workflows,
   workflowSteps,
