@@ -38,6 +38,7 @@ import AIPersonaProvider from "../AIPersonaProvider";
 import AIProviderBase from "./AIProviderBase";
 import { AIProviderError } from "./AIProviderError";
 import { findRegistryProvider } from "./registryEndpoint";
+import { orderToolResultsAfterCalls } from "./toolResultOrder";
 import { BedrockTextSplitter, writesInlineThinkingTags } from "./bedrockTextSplitter";
 import {
   describeBedrockError,
@@ -420,49 +421,8 @@ class AWSBedrockService extends AIProviderBase {
    *   and leading assistant turns are dropped: Converse requires the
    *   conversation to start with a user turn and to alternate.
    */
-  /**
-   * Moves a tool result that was stored BEFORE the assistant turn that asked for
-   * it to just after that turn. The client stores results as it runs tools,
-   * while the conversation service stores the asking turn when the stream ends;
-   * if a result ever lands first, pairing by id keeps it instead of dropping it
-   * as an orphan.
-   */
-  private orderToolResultsAfterCalls(history: ReactorConversationHistoryItem[]): ReactorConversationHistoryItem[] {
-    const owner = new Map<string, number>();
-    history.forEach((item: any, index) => {
-      if (item?.role !== "assistant") return;
-      for (const call of item.tool_calls || []) {
-        const id = call?.id || call?.tool_call_id;
-        if (id) owner.set(id, index);
-      }
-    });
-    const resultIds = (item: any): string[] =>
-      [...(item?.tool_results || []).map((r: any) => r?.tool_call_id || r?.id), item?.tool_call_id].filter(Boolean);
-
-    const deferred = new Map<number, ReactorConversationHistoryItem[]>();
-    const kept: Array<{ item: ReactorConversationHistoryItem; index: number }> = [];
-    history.forEach((item: any, index) => {
-      if (item?.role === "tool") {
-        const owners = resultIds(item).map((id) => owner.get(id)).filter((i): i is number => i !== undefined);
-        const target = owners.length > 0 ? Math.max(...owners) : undefined;
-        if (target !== undefined && target > index) {
-          deferred.set(target, [...(deferred.get(target) || []), item]);
-          return;
-        }
-      }
-      kept.push({ item, index });
-    });
-    if (deferred.size === 0) return history;
-    const ordered: ReactorConversationHistoryItem[] = [];
-    for (const { item, index } of kept) {
-      ordered.push(item);
-      ordered.push(...(deferred.get(index) || []));
-    }
-    return ordered;
-  }
-
   private convertHistoryToConverseFormat(history: ReactorConversationHistoryItem[]): Message[] {
-    history = this.orderToolResultsAfterCalls(history);
+    history = orderToolResultsAfterCalls(history);
     const messages: Message[] = [];
     const seenToolResultIds = new Set<string>();
     const lastUserMsgIdx = history.map((m) => m?.role).lastIndexOf("user");

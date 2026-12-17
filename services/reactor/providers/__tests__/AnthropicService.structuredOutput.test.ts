@@ -341,6 +341,20 @@ describe("AnthropicService — providerConfig / structured output", () => {
       expect(assistant.content[2]).toMatchObject({ type: "tool_use", id: "t1", name: "get_weather" });
     });
 
+    it("pairs a tool result saved before the turn that asked for it", () => {
+      // A quick browser tool: its result was stored before the asking turn was. The result
+      // and its call used to be dropped, and the model could run the tool again.
+      const svc = createService();
+      const [question, asking, result] = historyWithThinking;
+      expect(svc.convertHistoryToAnthropicFormat([question, result, asking])).toEqual(
+        svc.convertHistoryToAnthropicFormat([question, asking, result]),
+      );
+
+      const messages = svc.convertHistoryToAnthropicFormat([question, result, asking]);
+      expect(messages.map((m: any) => m.role)).toEqual(["user", "assistant", "user"]);
+      expect(messages[2].content).toEqual([expect.objectContaining({ type: "tool_result", tool_use_id: "t1", content: "sunny" })]);
+    });
+
     it("drops unsigned thinking blocks, which the API would reject", () => {
       const svc = createService();
       const messages = svc.convertHistoryToAnthropicFormat([
