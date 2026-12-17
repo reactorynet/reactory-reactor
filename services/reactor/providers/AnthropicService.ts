@@ -50,6 +50,7 @@ import { StreamingSessionManager } from "../StreamingSessionManager";
 import { StreamingTransportManager } from "../StreamingTransportManager";
 import { StreamingEventFactory } from "../streaming/StreamingEventFactory";
 import { withCompactionSummaries } from "../compaction";
+import { orderToolResultsAfterCalls } from "./toolResultOrder";
 import {
   resolveMaxToolIterations,
   TOOL_LOOP_TRUNCATED_FINISH_REASON,
@@ -382,6 +383,7 @@ class AnthropicService extends AIProviderBase {
   }
 
   private convertHistoryToAnthropicFormat(history: ReactorConversationHistoryItem[]): Anthropic.Messages.MessageParam[] {
+    history = orderToolResultsAfterCalls(history);
     const messages: Anthropic.Messages.MessageParam[] = [];
 
     // Track tool_use_ids that already have a tool_result so we never

@@ -132,3 +132,42 @@ describe("GoogleAIService.createChatSession — providerConfig / structured outp
     }
   });
 });
+
+describe("GoogleAIService — a tool result saved before the turn that asked for it", () => {
+  const question = { role: "user", content: "what is the weather?" };
+  const asking = {
+    role: "assistant",
+    content: "",
+    tool_calls: [{ id: "t1", type: "function", function: { name: "get_weather", arguments: "{}" } }],
+  };
+  const result = { role: "tool", tool_call_id: "t1", tool_name: "get_weather", content: "sunny" };
+  const sent = { functionResponse: { name: "get_weather", response: { result: "sunny" } } };
+
+  beforeEach(() => jest.clearAllMocks());
+
+  it.each<[string, any[]]>([
+    ["in order", [question, asking, result]],
+    ["result first", [question, result, asking]],
+  ])("sends the result when the turn continues (%s)", async (_order, history) => {
+    const svc = createService();
+    const sendMessage = jest.fn(async () => ({ candidates: [{ content: { parts: [{ text: "It is sunny." }] } }] }));
+    (createMock as any).mockReturnValue({ sendMessage });
+    svc.chatState = { ...svc.chatState, persona: { id: "p1" }, history };
+
+    await svc.getAIResponse("", "tool");
+
+    expect((sendMessage.mock.calls[0] as any[])[0].message).toEqual([sent]);
+    const session = (createMock.mock.calls[createMock.mock.calls.length - 1] as any[])[0].history;
+    expect(session.map((turn: any) => turn.role)).toEqual(["user", "model"]);
+  });
+
+  it("keeps the call before its result in later turns", async () => {
+    const svc = createService();
+    const answer = { role: "assistant", content: "It is sunny." };
+    await svc.createChatSession([question, result, asking, answer]);
+
+    const session = (createMock.mock.calls[0] as any[])[0].history;
+    expect(session.map((turn: any) => turn.role)).toEqual(["user", "model", "user", "model"]);
+    expect(session[2].parts).toEqual([sent]);
+  });
+});

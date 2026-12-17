@@ -67,6 +67,7 @@ import { TokenPacer } from "../streaming/TokenPacer";
 import { StreamingSessionManager } from "../StreamingSessionManager";
 import { StreamingTransportManager } from "../StreamingTransportManager";
 import { isCompactionSummary, withCompactionSummaries } from "../compaction";
+import { orderToolResultsAfterCalls } from "./toolResultOrder";
 import { IReactorProviderService } from "../../../types/service.types";
 
 /**
@@ -977,6 +978,7 @@ class GoogleAIService extends AIProviderBase {
         );
         history = [];
       }
+      history = orderToolResultsAfterCalls(history);
 
       // Convert history to Google AI format
       // get the system instruction from the first message if it exists
@@ -1653,15 +1655,17 @@ class GoogleAIService extends AIProviderBase {
         const historyForSession: ReactorConversationHistoryItem[] = [];
         const pendingToolResults: any[] = [];
 
-        // Walk backwards from the end to collect trailing tool messages
-        let i = this.chatState.history.length - 1;
-        while (i >= 0 && this.chatState.history[i]?.role === "tool") {
-          pendingToolResults.unshift(this.chatState.history[i]);
+        // Walk backwards from the end to collect trailing tool messages. A result stored
+        // before the call it answers is not at the end, so put it back first.
+        const turns = orderToolResultsAfterCalls(this.chatState.history);
+        let i = turns.length - 1;
+        while (i >= 0 && turns[i]?.role === "tool") {
+          pendingToolResults.unshift(turns[i]);
           i--;
         }
         // Everything before the trailing tool messages is session history
         for (let j = 0; j <= i; j++) {
-          historyForSession.push(this.chatState.history[j]);
+          historyForSession.push(turns[j]);
         }
 
         const chat = await this.createChatSession(historyForSession, providerConfig);
