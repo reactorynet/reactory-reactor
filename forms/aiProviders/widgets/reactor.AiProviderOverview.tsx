@@ -45,6 +45,8 @@ const AiProviderOverview = (props: AiProviderOverviewProps) => {
 
   const rateLimits = provider.rateLimits || {};
   const models = Array.isArray(provider.models) ? provider.models : [];
+  // `USER` is the default and limits nothing.
+  const limitingRoles = (Array.isArray(provider.roles) ? provider.roles : []).filter((role: string) => role !== 'USER');
 
   return (
     <Box sx={{ p: 2, display: 'flex', flexDirection: 'column', gap: 2 }}>
@@ -91,7 +93,7 @@ const AiProviderOverview = (props: AiProviderOverviewProps) => {
         <Divider sx={{ mb: 1 }} />
         <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2 }}>
           <Field label="Capabilities" value={provider.capabilities} />
-          <Field label="Roles" value={provider.roles} />
+          <Field label="Who can use it" value={limitingRoles.length > 0 ? limitingRoles : 'Everyone'} />
           <Field label="Credential Requirements" value={provider.credentialRequirements} />
           <Field label="Models" value={`${models.length} configured`} />
         </Box>

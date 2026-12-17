@@ -203,6 +203,7 @@ describe("ReactorConversationService - provider resolution", () => {
 
     it("sends a provider whose type is anthropic to AnthropicService", async () => {
       service.providerService = {
+        assertModelAccess: jest.fn(async () => undefined),
         resolveServiceType: jest.fn(async (id: string) => (id === "claude-gateway" ? "anthropic" : id)),
       };
       const persona = { id: "p1", providerId: "claude-gateway", modelId: "claude-haiku-5-5", config: {} };
@@ -218,8 +219,45 @@ describe("ReactorConversationService - provider resolution", () => {
       expect(service.openaiService.chat).not.toHaveBeenCalled();
     });
 
+    it("calls no provider when the user may not use the model", async () => {
+      const refusal = new Error("You do not have access to Claude Gateway.");
+      service.providerService = {
+        assertModelAccess: jest.fn(async () => { throw refusal; }),
+        resolveServiceType: jest.fn(async () => "anthropic"),
+      };
+      const persona = { id: "p1", providerId: "claude-gateway", modelId: "claude-haiku-5-5", config: {} };
+
+      await expect(
+        service.executeProviderChat("claude-gateway", undefined, persona, { personaId: "p1", message: "hi" }),
+      ).rejects.toBe(refusal);
+
+      expect(service.providerService.assertModelAccess).toHaveBeenCalledWith("claude-gateway", "claude-haiku-5-5");
+      for (const name of ["anthropicService", "openaiService", "googleAIService", "ollamaService"]) {
+        expect(service[name].initialize).not.toHaveBeenCalled();
+        expect(service[name].chat).not.toHaveBeenCalled();
+      }
+    });
+
+    it("also checks the model the service loaded from the chat", async () => {
+      // OpenAIService sends the chat's stored model, so naming an allowed one is not enough.
+      const refusal = new Error("You do not have access to Limited.");
+      service.providerService = {
+        assertModelAccess: jest.fn(async (_provider: string, model: string) => {
+          if (model === "limited-model") throw refusal;
+        }),
+      };
+      service.openaiService = { ...fakeService("openai"), chatState: { modelId: "limited-model" } };
+      const persona = { id: "p1", providerId: "gateway", modelId: "allowed-model", config: {} };
+
+      await expect(
+        service.executeProviderChat("gateway", "c1", persona, { personaId: "p1", message: "hi" }),
+      ).rejects.toBe(refusal);
+
+      expect(service.openaiService.chat).not.toHaveBeenCalled();
+    });
+
     it("falls back to routing by id when the provider service cannot resolve a type", async () => {
-      service.providerService = {};
+      service.providerService = { assertModelAccess: jest.fn(async () => undefined) };
       const persona = { id: "p1", providerId: "gateway", modelId: "gpt-oss-120b", config: {} };
 
       const result = await service.executeProviderChat("gateway", undefined, persona, { personaId: "p1", message: "hi" });

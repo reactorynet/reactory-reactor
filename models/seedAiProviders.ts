@@ -1,6 +1,7 @@
 import { DataSource } from 'typeorm';
 import { loadProviders, ProviderConfig, ProviderModelConfig } from '../ai/providers/provider-loader';
 import { normalizeAuthMethod, normalizeAwsConfig, normalizeOAuthConfig } from '../ai/providers/provider-auth';
+import { normalizeAccessRoles, OPEN_ROLE } from '../services/reactor/providerAccess';
 import ReactoryAiProvider from './ReactoryAiProvider';
 import ReactoryAiModel from './ReactoryAiModel';
 
@@ -20,6 +21,25 @@ const isUniqueViolation = (err: unknown): boolean =>
   (err as { code?: string; driverError?: { code?: string } })?.code === '23505' ||
   (err as { driverError?: { code?: string } })?.driverError?.code === '23505';
 
+/**
+ * Roles from YAML, cleaned. A name that is not a role name is kept as written: no user can
+ * hold it, so a typo keeps the provider closed instead of opening it to everyone.
+ */
+function rolesFromYaml(roles: string[] | undefined, fallback: string[]): string[] {
+  if (!Array.isArray(roles) || roles.length === 0) return fallback;
+  try {
+    return normalizeAccessRoles(roles);
+  } catch {
+    return roles.map((role) => `${role}`);
+  }
+}
+
+/** Who may use a new provider. Only for a row being inserted; see `seedAiProviders`. */
+function applyProviderAccess(provider: ReactoryAiProvider, p: ProviderConfig): void {
+  provider.roles = rolesFromYaml(p.roles, [OPEN_ROLE]);
+  provider.isEnabled = true;
+}
+
 function applyProviderFields(provider: ReactoryAiProvider, p: ProviderConfig): void {
   provider.name = p.name;
   provider.description = `${p.name} AI Provider`;
@@ -34,7 +54,6 @@ function applyProviderFields(provider: ReactoryAiProvider, p: ProviderConfig): v
   provider.oauthConfig = normalizeOAuthConfig(p.oauth) ?? null;
   provider.awsConfig = normalizeAwsConfig(p.aws) ?? null;
   provider.capabilities = p.capabilities || [];
-  provider.roles = p.roles || ['USER'];
   provider.rateLimits = p.rateLimits;
   provider.status = p.status || {
     available: false,
@@ -42,7 +61,6 @@ function applyProviderFields(provider: ReactoryAiProvider, p: ProviderConfig): v
     responseTime: 350,
     errorRate: 0.1,
   };
-  provider.isEnabled = true;
   provider.isSystem = true;
 }
 
@@ -63,7 +81,6 @@ function applyModelFields(model: ReactoryAiModel, m: ProviderModelConfig, sortOr
   model.maxParallelRequests = m.maxParallelRequests ?? undefined;
   model.samplingConfig = m.sampling;
   model.thinkingConfig = m.thinking;
-  model.isEnabled = true;
   model.sortOrder = sortOrder;
 }
 
@@ -72,6 +89,8 @@ function newModel(providerId: string, m: ProviderModelConfig, sortOrder: number)
   model.providerId = providerId;
   model.modelKey = m.id;
   applyModelFields(model, m, sortOrder);
+  model.roles = rolesFromYaml(m.roles, []);
+  model.isEnabled = true;
   return model;
 }
 
@@ -86,7 +105,10 @@ function newModel(providerId: string, m: ProviderModelConfig, sortOrder: number)
  * next start; disable it instead to keep it out of use.
  *
  * overwrite = true (the admin "Sync YAML" action) upserts every provider and
- * model in the YAML, replacing the stored fields with the YAML values.
+ * model in the YAML, replacing the stored fields with the YAML values, except who may
+ * use them: `isEnabled` and `roles` of an existing row are an administrator's decision and
+ * are never changed here. The sync used to reset both, which turned a disabled provider
+ * back on and opened a limited one to everyone. YAML roles apply when a row is inserted.
  */
 export async function seedAiProviders(
   dataSource: DataSource,
@@ -127,6 +149,7 @@ async function addMissingFromYaml(
       const provider = new ReactoryAiProvider();
       provider.id = p.id;
       applyProviderFields(provider, p);
+      applyProviderAccess(provider, p);
       try {
         await providerRepo.save(provider);
         providerIds.add(p.id);
@@ -176,6 +199,7 @@ async function overwriteFromYaml(
     if (!provider) {
       provider = new ReactoryAiProvider();
       provider.id = p.id;
+      applyProviderAccess(provider, p);
       providersAdded++;
     }
     applyProviderFields(provider, p);

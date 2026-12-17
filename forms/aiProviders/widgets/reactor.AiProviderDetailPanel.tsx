@@ -9,8 +9,8 @@ import Reactory from '@reactorynet/reactory-core';
  *
  * Tabs: Overview (reactor.AiProviderOverview), Models
  * (reactor.AiProviderModelsPanel) and Status (reactor.AiProviderStatusPanel).
- * Header actions: Edit (opens the modal editor via the workflow), Test
- * Connection and Delete.
+ * Header actions: Test Connection, Disable / Enable (stops everyone from using the
+ * provider), Edit (opens the modal editor via the workflow) and Delete.
  *
  * Editing uses the modal pattern (FullScreenModal + ReactoryForm) hosted by
  * reactor.AiProvidersToolbar@1.0.0 - the panel raises
@@ -93,6 +93,29 @@ const AiProviderDetailPanel = (props: AiProviderDetailPanelProps) => {
     if (workflow?.testConnection) workflow.testConnection({ provider });
   };
 
+  const [toggling, setToggling] = React.useState<boolean>(false);
+
+  const handleToggleEnabled = async () => {
+    if (!workflow?.setEnabled) return;
+    const turnOff = provider.isEnabled !== false;
+    // Turning a provider off stops every chat that uses it, so it asks first.
+    if (
+      turnOff &&
+      // eslint-disable-next-line no-alert
+      !window.confirm(
+        `Turn off "${provider.name || provider.id}"? Nobody will be able to use it, including in existing chats, until it is turned on again.`
+      )
+    ) {
+      return;
+    }
+    setToggling(true);
+    try {
+      await workflow.setEnabled({ provider, isEnabled: !turnOff });
+    } finally {
+      setToggling(false);
+    }
+  };
+
   const handleDelete = () => {
     // eslint-disable-next-line no-alert
     if (workflow?.delete && window.confirm(`Delete provider "${provider.name || provider.id}"?`)) {
@@ -147,6 +170,14 @@ const AiProviderDetailPanel = (props: AiProviderDetailPanelProps) => {
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
           <Button size="small" startIcon={<Icon>network_check</Icon>} onClick={handleTest}>
             Test
+          </Button>
+          <Button
+            size="small"
+            startIcon={<Icon>{isEnabled ? 'block' : 'check_circle'}</Icon>}
+            onClick={handleToggleEnabled}
+            disabled={toggling}
+          >
+            {isEnabled ? 'Disable' : 'Enable'}
           </Button>
           <Button size="small" variant="contained" startIcon={<Icon>edit</Icon>} onClick={handleEdit}>
             Edit

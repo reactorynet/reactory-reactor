@@ -28,7 +28,7 @@ const AiModelCreateForm: Reactory.Forms.IReactoryForm = {
   uiSchema,
   graphql,
   backButton: false,
-  roles: ['USER'],
+  roles: ['ADMIN'],
 };
 
 export default AiModelCreateForm;

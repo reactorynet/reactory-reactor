@@ -55,6 +55,10 @@ const AiModelOverview = (props: AiModelOverviewProps) => {
           <Field label="Provider" value={model.providerId} />
           <Field label="Version" value={model.version} />
           <Field label="Enabled" value={model.isEnabled === false ? 'Disabled' : 'Enabled'} />
+          <Field
+            label="Who can use it"
+            value={Array.isArray(model.roles) && model.roles.length > 0 ? model.roles : 'Everyone who can use the provider'}
+          />
           <Field label="Sort Order" value={model.sortOrder} />
         </Box>
       </Box>

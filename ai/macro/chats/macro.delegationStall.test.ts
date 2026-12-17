@@ -82,7 +82,7 @@ describe('ChatsMacro - stalled delegations are not reported as results', () => {
         if (id.startsWith('reactor.ReactorConversationService')) return { sendMessage: mockSendMessage };
         if (id.startsWith('reactor.ReactorProviderService')) {
           return {
-            getProviders: jest.fn().mockResolvedValue([
+            getUsableProviders: jest.fn().mockResolvedValue([
               { id: 'openai', name: 'OpenAI', models: [{ id: 'gpt-4o', name: 'GPT-4o' }] },
             ]),
           };

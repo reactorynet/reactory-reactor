@@ -104,6 +104,15 @@ export default class ReactoryAiModel {
   @Column({ type: 'jsonb', nullable: true })
   thinkingConfig?: ModelThinkingSupportJson;
 
+  /**
+   * Who may use the model, on top of the provider's own roles: a user holding any one of
+   * these. Empty means no further limit. See `services/reactor/providerAccess.ts`.
+   * Added by migration AddModelRoles20261217120000.
+   */
+  @Column('text', { array: true, default: '{}' })
+  roles: string[];
+
+  /** False: nobody may use the model, administrators included. */
   @Column({ type: 'boolean', default: true })
   isEnabled: boolean;
 

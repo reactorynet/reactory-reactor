@@ -25,6 +25,10 @@ describe('ReactorProvidersResolver CRUD & Admin Queries/Mutations', () => {
   beforeEach(() => {
     mockProviderService = {
       getProviders: jest.fn().mockResolvedValue(sampleProviders),
+      // What a signed-in user may use: the enabled one.
+      getUsableProviders: jest.fn().mockResolvedValue([sampleProviders[0]]),
+      assertProviderAccess: jest.fn().mockResolvedValue(undefined),
+      assertModelAccess: jest.fn().mockResolvedValue(undefined),
       getProvider: jest.fn().mockImplementation((id: string) =>
         Promise.resolve(sampleProviders.find((p) => p.id === id))
       ),
@@ -44,6 +48,7 @@ describe('ReactorProvidersResolver CRUD & Admin Queries/Mutations', () => {
 
     mockContext = {
       user: { _id: 'admin-user-id', roles: ['ADMIN'] },
+      hasRole: (role: string) => role === 'ADMIN',
       getService: jest.fn().mockReturnValue(mockProviderService),
     };
 
@@ -276,6 +281,51 @@ describe('ReactorProvidersResolver CRUD & Admin Queries/Mutations', () => {
       expect(mockProviderService.createProvider).toHaveBeenCalledWith(input);
       await resolver.ReactorUpdateAiProvider({}, { id: 'gateway', input: { authMethod: 'API_KEY' } }, mockContext);
       expect(mockProviderService.updateProvider).toHaveBeenCalledWith('gateway', { authMethod: 'API_KEY' });
+    });
+  });
+
+  describe('who may see and change providers', () => {
+    const as = (...roles: string[]) =>
+      ({ ...mockContext, user: { _id: 'user-1', roles }, hasRole: (role: string) => roles.includes(role) }) as any;
+
+    it('lists only what the user may use, for administrators too', async () => {
+      expect(await resolver.ReactorProviders({}, {}, as('USER'))).toEqual([sampleProviders[0]]);
+      expect(await resolver.ReactorProviders({}, {}, as('USER', 'ADMIN'))).toEqual([sampleProviders[0]]);
+      expect(mockProviderService.getProviders).not.toHaveBeenCalled();
+    });
+
+    it('shows the whole registry in the administration queries only to an administrator', async () => {
+      expect((await resolver.ReactorAiProvidersAdmin({}, {}, as('ADMIN'))).providers).toHaveLength(2);
+      expect((await resolver.ReactorAiProvidersAdmin({}, {}, as('USER'))).providers).toHaveLength(1);
+      expect((await resolver.ReactorAiModelsAdmin({}, {}, as('USER'))).models).toHaveLength(1);
+      expect(await resolver.ReactorAiProviderAdmin({}, { id: 'ollama' }, as('USER'))).toBeNull();
+      expect(await resolver.ReactorAiProviderAdmin({}, { id: 'ollama' }, as('ADMIN'))).toMatchObject({ id: 'ollama' });
+    });
+
+    it.each([
+      ['ReactorCreateAiProvider', { input: { id: 'x', name: 'X' } }, 'createProvider'],
+      ['ReactorUpdateAiProvider', { id: 'openai', input: { roles: [] } }, 'updateProvider'],
+      ['ReactorDeleteAiProvider', { id: 'openai' }, 'deleteProvider'],
+      ['ReactorCreateAiModel', { input: { providerId: 'openai', modelKey: 'm', name: 'M' } }, 'createModel'],
+      ['ReactorUpdateAiModel', { id: 'gpt-4o', input: { roles: [] } }, 'updateModel'],
+      ['ReactorDeleteAiModel', { id: 'gpt-4o' }, 'deleteModel'],
+      ['ReactorSyncAiProvidersFromYaml', {}, 'syncFromYaml'],
+    ])('%s needs the ADMIN role', async (operation, args, method) => {
+      // Any signed-in user could call these, and so could lift a role limit and then use the provider.
+      await expect((resolver as any)[operation]({}, args, as('USER'))).rejects.toThrow(/needs the ADMIN role/);
+      await expect((resolver as any)[operation]({}, args, as('USER', 'DEVELOPER'))).rejects.toThrow(/needs the ADMIN role/);
+      await expect((resolver as any)[operation]({}, args, { ...mockContext, user: null })).rejects.toThrow(/Authentication required/);
+      expect(mockProviderService[method]).not.toHaveBeenCalled();
+      await (resolver as any)[operation]({}, args, as('ADMIN'));
+      expect(mockProviderService[method]).toHaveBeenCalledTimes(1);
+    });
+
+    it('lets a user test only what they may use, and an administrator test anything', async () => {
+      mockProviderService.assertProviderAccess.mockRejectedValue(new Error('You do not have access to Ollama Local.'));
+      await expect(resolver.ReactorTestAiProvider({}, { id: 'ollama' }, as('USER'))).rejects.toThrow(/do not have access/);
+      expect(mockProviderService.testProviderConnection).not.toHaveBeenCalled();
+      await resolver.ReactorTestAiProvider({}, { id: 'ollama' }, as('ADMIN'));
+      expect(mockProviderService.testProviderConnection).toHaveBeenCalledTimes(1);
     });
   });
 });

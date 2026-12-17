@@ -64,6 +64,8 @@ export interface IAiProviderWorkflowModule {
   editProvider(args: { provider?: any; rowData?: any }): void;
   /** Create or update. `values` is the submitted formData from the edit form. */
   saveProvider(args: { mode: 'create' | 'edit'; values: any; provider?: any }): Promise<any | null>;
+  /** Turns a provider off for everyone, or back on, without opening the editor. */
+  setEnabled(args: { provider?: any; rowData?: any; isEnabled: boolean }): Promise<any | null>;
   /** Bulk (toolbar) and single (row action) delete. */
   delete(args: any): Promise<void>;
   /** Alias used by row actions that call `deleteProvider`. */
@@ -230,6 +232,7 @@ const AiProviderWorkflow = (props: IAiProviderWorkflowProps): IAiProviderWorkflo
               apiVersion
               defaultModel
               authComponentFqn
+              roles
               isEnabled
             }
           }`,
@@ -257,6 +260,7 @@ const AiProviderWorkflow = (props: IAiProviderWorkflowProps): IAiProviderWorkflo
               apiVersion
               defaultModel
               authComponentFqn
+              roles
               isEnabled
             }
           }`,
@@ -279,6 +283,47 @@ const AiProviderWorkflow = (props: IAiProviderWorkflowProps): IAiProviderWorkflo
         { type: 'error' }
       );
       reactory.log('AiProviderWorkflow: saveProvider failed', { error }, 'error');
+      return null;
+    }
+  };
+
+  /**
+   * Sends only `isEnabled`, so nothing else about the provider changes: the row this comes
+   * from may be older than the stored record.
+   */
+  const setEnabled = async (args: { provider?: any; rowData?: any; isEnabled: boolean }) => {
+    const provider = args.provider || args.rowData;
+    const id = `${provider?.id ?? ''}`;
+    if (!id) {
+      reactory.createNotification('Cannot change provider: no provider id', { type: 'error' });
+      return null;
+    }
+    const name = provider?.name || id;
+    try {
+      const result = await reactory.graphqlMutation<any, any>(
+        `mutation ReactorUpdateAiProvider($id: String!, $input: ReactorUpdateAiProviderInput!) {
+          ReactorUpdateAiProvider(id: $id, input: $input) {
+            id
+            name
+            isEnabled
+          }
+        }`,
+        { id, input: { isEnabled: args.isEnabled } }
+      );
+      const saved = result?.data?.ReactorUpdateAiProvider;
+      if (saved) {
+        reactory.createNotification(
+          args.isEnabled ? `${name} is on` : `${name} is off. Nobody can use it until it is turned on again.`,
+          { type: 'success' }
+        );
+        emitProviderChange('updated', { provider: saved, providerId: saved.id, changes: { isEnabled: saved.isEnabled } });
+        return saved;
+      }
+      reactory.createNotification(result?.errors?.[0]?.message || `Could not change ${name}`, { type: 'error' });
+      return null;
+    } catch (error) {
+      reactory.createNotification(`Could not change ${name}`, { type: 'error' });
+      reactory.log('AiProviderWorkflow: setEnabled failed', { id, error }, 'error');
       return null;
     }
   };
@@ -391,6 +436,7 @@ const AiProviderWorkflow = (props: IAiProviderWorkflowProps): IAiProviderWorkflo
     addNew: () => requestEdit({ mode: 'create' }),
     editProvider: (args) => requestEdit({ mode: 'edit', provider: args?.provider || args?.rowData }),
     saveProvider,
+    setEnabled,
     delete: removeProviders,
     deleteProvider: removeProviders,
     testConnection,

@@ -116,6 +116,7 @@ describe("ReactorConversationService - SSE transport gate", () => {
     service.beginTurnInterruptEpoch = jest.fn(() => 1);
     service.resolveConversationProvider = jest.fn(async () => "deepseek");
     service.enforceUsageBudget = jest.fn(async () => null);
+    service.providerService = { assertModelAccess: jest.fn(async () => undefined) };
     // A non-retryable classification keeps the sentinel from being retried three
     // times with exponential backoff.
     service.isRetryableError = jest.fn(() => false);

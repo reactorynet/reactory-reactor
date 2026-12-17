@@ -69,6 +69,11 @@ export interface ProviderModelConfig {
   supportsStreaming?: boolean;
   supportedTools?: string[];
   supportedMediaTypes?: string[];
+  /**
+   * Who may use the model, on top of the provider's `roles`: a user holding any one of
+   * these. Absent or empty adds no limit.
+   */
+  roles?: string[];
   /** Persisted enable flag. Only present for DB-backed providers. */
   isEnabled?: boolean;
   /** Display/sort ordering within a provider. Only present for DB-backed providers. */
@@ -114,6 +119,7 @@ export interface ProviderConfig {
   credentialRequirements?: string[];
   credentialEnvVars?: Record<string, string>;
   authComponentFqn?: string;
+  /** Who may use the provider: a user holding any one of these. `USER` means no limit. */
   roles?: string[];
   /** Persisted enable flag. Only present for DB-backed providers. */
   isEnabled?: boolean;

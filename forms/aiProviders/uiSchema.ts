@@ -126,6 +126,20 @@ export const ProviderTableUIOptions: Reactory.Client.Components.IMaterialTableWi
       },
     },
     {
+      title: 'Access',
+      field: 'roles',
+      width: '160px',
+      component: 'core.LabelComponent@1.0.0',
+      props: {
+        uiSchema: {
+          'ui:options': {
+            variant: 'caption',
+            format: '${(rowData.roles || []).filter((r) => r !== "USER").join(", ") || "Everyone"}',
+          },
+        },
+      },
+    },
+    {
       title: 'Active',
       field: 'isEnabled',
       width: '80px',

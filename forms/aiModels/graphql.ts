@@ -30,6 +30,7 @@ const modelsQuery: Reactory.Forms.IReactoryFormQuery = {
         supportsStreaming
         supportedTools
         supportedMediaTypes
+        roles
         isEnabled
         sortOrder
         sampling {

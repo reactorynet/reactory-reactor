@@ -22,6 +22,7 @@ import ReactorConversationModel, {
 } from "@reactory/server-modules/reactory-reactor/models/ReactorChatState";
 import AIPersonaProvider from "./AIPersonaProvider";
 import { toRequestPersona, withResolvedCredentials } from "./requestPersona";
+import { isProviderAccessError } from "./providerAccess";
 import ToolResultProcessor from "../../ai/macro/runtime/ToolResultProcessor";
 import {
   buildCompactionTranscript,
@@ -3767,6 +3768,12 @@ export default class ReactorConversationService
       }
     }
 
+    // Outside the lookup's try: a refusal is an answer, not a failed lookup.
+    if (effectiveProviderId && this.providerService) {
+      if (modelId) await this.providerService.assertModelAccess(effectiveProviderId, modelId);
+      else await this.providerService.assertProviderAccess(effectiveProviderId);
+    }
+
     const update: Record<string, any> = { updated: new Date() };
     if (modelId) update.modelId = modelId;
     if (effectiveProviderId) update.providerId = effectiveProviderId;
@@ -5704,6 +5711,22 @@ export default class ReactorConversationService
     return adapted;
   }
 
+  /**
+   * Checks the model a service loaded from the conversation, when it is not the one already
+   * checked. OpenAIService and OllamaAIService send the conversation's stored model, which a
+   * per-request model does not always replace: a chat left on a limited model could
+   * otherwise keep using it while naming an allowed one.
+   */
+  private async assertLoadedModelAccess(
+    provider: string,
+    checkedModelId: string | undefined,
+    service: unknown,
+  ): Promise<void> {
+    const loaded = (service as { chatState?: { modelId?: string } | null } | null)?.chatState?.modelId;
+    if (!loaded || loaded === checkedModelId) return;
+    await this.providerService.assertModelAccess(provider, loaded);
+  }
+
   private async executeProviderChat(
     provider: string,
     chatSessionId: string | undefined,
@@ -5727,6 +5750,11 @@ export default class ReactorConversationService
       responseLanguageState?: import('./language/responseLanguage').ResponseLanguageState;
     }
   ): Promise<any> {
+    // Access gate. Every chat request in this service goes through here: user turns, tool
+    // continuations, delegated agents, workflows and compaction summaries. Hiding a model
+    // from a list does not stop a request that names it; this does.
+    await this.providerService.assertModelAccess(provider, persona?.modelId);
+
     // Capability gate: fail fast (and clearly) when structured output is requested
     // on a provider/model that cannot honour it, instead of an opaque SDK 400.
     if (chatArgs.providerConfig?.structuredOutput) {
@@ -5767,6 +5795,7 @@ export default class ReactorConversationService
         case "ollama":
           // Ollama uses the native Ollama Node SDK via OllamaAIService
           await this.ollamaService.initialize(chatSessionId, routedPersona, chatArgs.responseLanguageState);
+          await this.assertLoadedModelAccess(provider, persona?.modelId, this.ollamaService);
           this.ollamaService.excludeInFlightTurn(chatArgs.currentTurnMessageId);
           return await this.ollamaService.chat({
             ...chatArgs,
@@ -5803,6 +5832,7 @@ export default class ReactorConversationService
         default:
           // x-ai, openai, copilot, and azure-openai use the same OpenAI-compatible service
           await this.openaiService.initialize(chatSessionId, routedPersona, chatArgs.responseLanguageState);
+          await this.assertLoadedModelAccess(provider, persona?.modelId, this.openaiService);
           this.openaiService.excludeInFlightTurn(chatArgs.currentTurnMessageId);
           return await this.openaiService.chat({
             ...chatArgs,
@@ -6500,6 +6530,11 @@ export default class ReactorConversationService
         // With a model / provider override the persona's config is dropped, since
         // it holds settings for the persona's own model and provider.
         let effectivePersona = toRequestPersona(persona, { modelId: effectiveModelId, providerId: provider });
+
+        // Refuse a provider or model the user may not use before the message is saved, so a
+        // refused message does not stay in the transcript. `executeProviderChat` checks
+        // again for every request; this is only the earlier answer.
+        await this.providerService.assertModelAccess(provider, effectiveModelId);
 
         // Save message to conversation history
         let conversation;
@@ -8108,6 +8143,8 @@ export default class ReactorConversationService
       );
     }
 
+    const failureCode = isProviderAccessError(lastError) ? ReactorErrorCode.FORBIDDEN : ReactorErrorCode.MESSAGE_ERROR;
+
     // When in SSE mode, send an error event so the client can exit the
     // "thinking" state. Without this the client waits for an SSE COMPLETE
     // event that never arrives.
@@ -8119,7 +8156,7 @@ export default class ReactorConversationService
           // (an expired AWS SSO session), so the client can offer it in the error card.
           const signIn = lastError?.meta?.signIn;
           const errorEvent = StreamingEventFactory.createErrorEvent(
-            ReactorErrorCode.MESSAGE_ERROR,
+            failureCode,
             lastError?.message || "Error sending message after multiple attempts",
             { conversationId: chatSessionId, recoverable: true, ...(signIn ? { signIn } : {}) },
             { sessionId: sseSessionId, conversationId: chatSessionId },
@@ -8139,7 +8176,7 @@ export default class ReactorConversationService
     }
 
     return this.createErrorResponse(
-      ReactorErrorCode.MESSAGE_ERROR,
+      failureCode,
       lastError?.message || "Error sending message after multiple attempts",
       {
         details: lastError,
@@ -9718,6 +9755,8 @@ export default class ReactorConversationService
       // Process image with AI if supported
       let response;
       if (provider === "openai" && persona.modelId === "gpt-4-vision-preview") {
+        // This call goes to the service directly, not through executeProviderChat.
+        await this.providerService.assertModelAccess(provider, persona.modelId);
         // @ts-ignore
         response = await this.openaiService.chat({
           personaId,
@@ -12445,6 +12484,7 @@ export default class ReactorConversationService
    */
   private classifyProviderError(error: any): string {
     if (!error) return "UNKNOWN";
+    if (isProviderAccessError(error)) return "ACCESS_DENIED";
 
     const message = String(error.message ?? "").toLowerCase();
     const code = String(error.code ?? error.status ?? "").toLowerCase();
@@ -12465,6 +12505,9 @@ export default class ReactorConversationService
 
   private isRetryableError(error: any): boolean {
     if (!error) return false;
+    // Who may use a model does not change between attempts, and a provider's name in the
+    // message could match one of the patterns below.
+    if (isProviderAccessError(error)) return false;
 
     // Gather the FULL error surface: message + top-level code/errno, plus every
     // nested `cause`. Node/undici and the OpenAI SDK frequently wrap transport

@@ -9,12 +9,16 @@ import Middlewares from './middleware';
 import ReactorSkills from './ai/skills';
 import { mcpOAuthPassportProvider } from './ai/macro/mcp/oauth/routes';
 import env from './env';
+import { registerProviderRoleSource } from './services/reactor/providerRoleSource';
 
 const ClientCertificate = require.resolve('./certs/reactory-web-client.cert');
 const {
   API_URI_ROOT,
   NODE_ENV
 } = process.env as Reactory.Server.ReactoryEnvironment;
+
+// Roles set on AI providers and models join the server's role catalogue, so they can be given to users.
+registerProviderRoleSource();
 
 const ReactorModule: Reactory.Server.IReactoryModule = {
   id: 'reactory-reactor',

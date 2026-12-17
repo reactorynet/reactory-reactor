@@ -65,7 +65,7 @@ describe('ChatsMacro - delegation lifecycle', () => {
         if (id.startsWith('reactor.ReactorConversationService')) {
           return { sendMessage: mockSendMessage, resolveConversationBudget: mockResolveBudget };
         }
-        if (id.startsWith('reactor.ReactorProviderService')) return { getProviders: mockGetProviders };
+        if (id.startsWith('reactor.ReactorProviderService')) return { getUsableProviders: mockGetProviders };
         return null;
       }),
       hasAnyRole: jest.fn().mockReturnValue(true),

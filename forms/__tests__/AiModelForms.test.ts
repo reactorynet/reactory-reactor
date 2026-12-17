@@ -86,6 +86,7 @@ describe('AI model forms', () => {
     expect(ui['ui:field']).toBe('TabbedLayout');
     expect(layout.map((tab) => tab.title)).toEqual([
       'Identity',
+      'Access',
       'Limits',
       'Capabilities',
       'Cost',
@@ -116,8 +117,26 @@ describe('AI model forms', () => {
     const rowFor = (field: string) => rows.find((row) => Object.prototype.hasOwnProperty.call(row, field));
 
     expect(rowFor('providerId')).toBe(rowFor('modelKey'));
-    expect(rowFor('supportsStreaming')).toBe(rowFor('isEnabled'));
+    expect(rowFor('supportsStreaming')).toBe(rowFor('sortOrder'));
+    expect(rowFor('roles')).toBe(rowFor('isEnabled'));
     expect(rowFor('inputCostPerTokenUsdCents')).toBe(rowFor('outputCostPerTokenUsdCents'));
+  });
+
+  it('lets an administrator type any role, and sends it with the model', () => {
+    const roles = (AiModelEditForm.schema as any).properties.roles;
+    expect(roles).toMatchObject({ type: 'array', items: { type: 'string' } });
+    expect(roles.items.enum).toBeUndefined();
+    expect((AiModelEditForm.uiSchema as any).roles['ui:widget']).toBe('ChipArrayWidget');
+    const { new: create, edit } = (AiModelEditForm.graphql as any).mutation;
+    expect(create.variables['formData.roles']).toBe('input.roles');
+    expect(edit.variables['formData.roles']).toBe('input.roles');
+    // The grid must load them too, or saving the editor would send an empty list.
+    expect((AiModelsGridForm.graphql as any).query.text).toMatch(/\n\s+roles\n/);
+  });
+
+  it('is for administrators', () => {
+    expect(AiModelEditForm.roles).toEqual(['ADMIN']);
+    expect(AiModelCreateForm.roles).toEqual(['ADMIN']);
   });
 
   it('locks the model identity in edit mode and requires it when creating', () => {

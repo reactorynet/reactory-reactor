@@ -88,7 +88,7 @@ class ReactorCapabilityService implements IReactorCapabilityService {
       return Array.from(this.capabilities.values());
     }
 
-    const providers = await providerSvc.getProviders();
+    const providers = await providerSvc.getUsableProviders();
     const capMap = new Map<string, { id: string; name: string; description: string; providers: Set<string>; models: Set<string>; parameters: any[] }>();
 
     for (const provider of providers) {
@@ -149,7 +149,7 @@ class ReactorCapabilityService implements IReactorCapabilityService {
       return [];
     }
 
-    const providers = await this.providerService.getProviders();
+    const providers = await this.providerService.getUsableProviders();
     return providers.filter(provider => 
       capability.providers.includes(provider.id)
     );
@@ -160,8 +160,8 @@ class ReactorCapabilityService implements IReactorCapabilityService {
     
     // If preferred provider is specified and supports all required capabilities, use it
     if (preferredProvider) {
-      const provider = await this.providerService.getProvider(preferredProvider);
-      const hasAllCapabilities = requiredCapabilities.every((cap: string) => 
+      const provider = (await this.providerService.getUsableProviders()).find((p) => p.id === preferredProvider);
+      const hasAllCapabilities = !!provider && requiredCapabilities.every((cap: string) => 
         provider.capabilities.includes(cap)
       );
       
@@ -171,7 +171,7 @@ class ReactorCapabilityService implements IReactorCapabilityService {
     }
     
     // Find providers that support all required capabilities
-    const providers = await this.providerService.getProviders();
+    const providers = await this.providerService.getUsableProviders();
     const eligibleProviders = providers.filter(provider => 
       provider.status.available && 
       requiredCapabilities.every((cap: string) => provider.capabilities.includes(cap))

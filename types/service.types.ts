@@ -1834,6 +1834,14 @@ export interface IReactorProviderService extends Reactory.Service.IReactoryServi
    * Get compatible models for a persona based on its capabilities.
    */
   getModelsForPersona(personaCapabilities?: string[]): Promise<{ provider: any; model: any }[]>;
+  /** The providers and models the current user may use: enabled, and within their roles. */
+  getUsableProviders(): Promise<any[]>;
+  /** Throws a `ProviderAccessError` when the current user may not use the provider. */
+  assertProviderAccess(providerId: string): Promise<void>;
+  /** Throws a `ProviderAccessError` when the current user may not use the model. */
+  assertModelAccess(providerId: string, modelId?: string | null): Promise<void>;
+  /** Every role that limits a provider or model. */
+  getAccessRoles(): Promise<string[]>;
 
   /**
    * Returns the authentication status for each provider for the current user,

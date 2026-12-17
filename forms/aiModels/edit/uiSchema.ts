@@ -35,13 +35,17 @@ const uiSchema: Reactory.Schema.IFormUISchema = {
       fields: ['providerId', 'modelKey', 'name', 'version'],
     },
     {
+      title: 'Access',
+      icon: 'lock',
+      fields: ['roles', 'isEnabled'],
+    },
+    {
       title: 'Limits',
       icon: 'speed',
       fields: [
         'contextLength',
         'maxOutputTokens',
         'supportsStreaming',
-        'isEnabled',
         'sortOrder',
         'rpm',
         'itpm',
@@ -73,6 +77,11 @@ const uiSchema: Reactory.Schema.IFormUISchema = {
       name: { xs: 12, sm: 12, md: 4, lg: 4 },
     },
     { version: { xs: 12, sm: 6, md: 4, lg: 4 } },
+    // Access
+    {
+      roles: { xs: 12, sm: 12, md: 8, lg: 8 },
+      isEnabled: { xs: 12, sm: 12, md: 4, lg: 4 },
+    },
     // Limits
     {
       contextLength: { xs: 12, sm: 4, md: 4, lg: 4 },
@@ -81,7 +90,6 @@ const uiSchema: Reactory.Schema.IFormUISchema = {
     },
     {
       supportsStreaming: { xs: 12, sm: 4, md: 4, lg: 4 },
-      isEnabled: { xs: 12, sm: 4, md: 4, lg: 4 },
       sortOrder: { xs: 12, sm: 4, md: 4, lg: 4 },
     },
     {
@@ -128,6 +136,15 @@ const uiSchema: Reactory.Schema.IFormUISchema = {
   },
   supportsStreaming: {
     'ui:widget': 'checkbox',
+  },
+  roles: {
+    'ui:widget': 'ChipArrayWidget',
+    // The form already shows the title, so the widget must not repeat it.
+    'ui:options': {
+      placeholder: 'Add a role and press Enter, e.g. GOOGLE_GEMINI_NEON',
+      allowAdd: true,
+      allowDelete: true,
+    },
   },
   isEnabled: {
     'ui:widget': 'checkbox',

@@ -82,6 +82,10 @@ export default class ReactoryAiProvider {
   @Column('text', { array: true, default: '{}' })
   capabilities: string[];
 
+  /**
+   * Who may use the provider: a user holding any one of these roles. `USER` is the default
+   * and means no limit. See `services/reactor/providerAccess.ts`.
+   */
   @Column('text', { array: true, default: '{USER}' })
   roles: string[];
 
@@ -91,6 +95,7 @@ export default class ReactoryAiProvider {
   @Column({ type: 'jsonb', default: () => "'{}'" })
   status: ProviderStatusJson;
 
+  /** False: nobody may use the provider, administrators included. */
   @Column({ type: 'boolean', default: true })
   isEnabled: boolean;
 

@@ -42,6 +42,9 @@ type ReactorModelDefinition {
   supportedMediaTypes: [String]
   sampling: ReactorModelSamplingSupport
   thinking: ReactorModelThinkingSupport
+  "Who may use the model, on top of the provider's roles: a user holding any one of these. Empty adds no limit."
+  roles: [String!]
+  "False: nobody may use the model, administrators included."
   isEnabled: Boolean
   sortOrder: Int
 }
@@ -124,10 +127,12 @@ type ReactorProviderConfig {
   defaultModel: String
   status: ReactorProviderStatus!
   capabilities: [String!]!
+  "Who may use the provider: a user holding any one of these. USER alone means no limit."
   roles: [String!]
   rateLimits: ReactorProviderRateLimits
   credentialRequirements: [String]
   authComponentFqn: String
+  "False: nobody may use the provider, administrators included."
   isEnabled: Boolean
   "How users authenticate. Defaults to API_KEY."
   authMethod: ReactorProviderAuthMethod!
@@ -423,6 +428,8 @@ input ReactorCreateAiModelInput {
   maxParallelRequests: Int
   sampling: ReactorModelSamplingSupportInput
   thinking: ReactorModelThinkingSupportInput
+  "Who may use the model, on top of the provider's roles. Empty adds no limit."
+  roles: [String!]
   isEnabled: Boolean
   sortOrder: Int
 }
@@ -445,6 +452,8 @@ input ReactorUpdateAiModelInput {
   maxParallelRequests: Int
   sampling: ReactorModelSamplingSupportInput
   thinking: ReactorModelThinkingSupportInput
+  "Who may use the model, on top of the provider's roles. Empty adds no limit."
+  roles: [String!]
   isEnabled: Boolean
   sortOrder: Int
 }

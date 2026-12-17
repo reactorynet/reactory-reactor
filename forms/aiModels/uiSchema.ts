@@ -153,6 +153,20 @@ export const ModelTableUIOptions: Reactory.Client.Components.IMaterialTableWidge
       },
     },
     {
+      title: 'Access',
+      field: 'roles',
+      width: '160px',
+      component: 'core.LabelComponent@1.0.0',
+      props: {
+        uiSchema: {
+          'ui:options': {
+            variant: 'caption',
+            format: '${(rowData.roles || []).join(", ") || "As provider"}',
+          },
+        },
+      },
+    },
+    {
       title: 'Enabled',
       field: 'isEnabled',
       width: '90px',

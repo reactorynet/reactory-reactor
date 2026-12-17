@@ -281,10 +281,13 @@ describe('ReactoryAiProvider and ReactoryAiModel Entities & Seeder', () => {
       expect(mockModelRepo.save).toHaveBeenCalledTimes(2);
     });
 
-    it('overwrites existing rows with YAML values when overwrite is true', async () => {
-      const existingProvider = Object.assign(new ReactoryAiProvider(), { id: 'openai', name: 'Edited', isEnabled: false });
+    it('overwrites existing rows with YAML values, but never who may use them', async () => {
+      // "Sync YAML" used to turn a disabled provider back on and open a limited one to everyone.
+      const existingProvider = Object.assign(new ReactoryAiProvider(), {
+        id: 'openai', name: 'Edited', isEnabled: false, roles: ['OPENAI'],
+      });
       const existingModel = Object.assign(new ReactoryAiModel(), {
-        id: 'uuid-1', providerId: 'openai', modelKey: 'gpt-4o', name: 'Edited', isEnabled: false, sortOrder: 9,
+        id: 'uuid-1', providerId: 'openai', modelKey: 'gpt-4o', name: 'Edited', isEnabled: false, roles: ['OPENAI_4O'], sortOrder: 9,
       });
       mockProviderRepo.findOne.mockImplementation(async ({ where }: any) =>
         where.id === 'openai' ? existingProvider : null
@@ -296,8 +299,13 @@ describe('ReactoryAiProvider and ReactoryAiModel Entities & Seeder', () => {
       const result = await seedAiProviders(mockDataSource, true);
 
       expect(result).toEqual({ providersCount: 2, modelsCount: 2, providersAdded: 1, modelsAdded: 1 });
-      expect(existingProvider).toMatchObject({ name: 'OpenAI', isEnabled: true });
-      expect(existingModel).toMatchObject({ id: 'uuid-1', name: 'GPT-4o', isEnabled: true, sortOrder: 0 });
+      expect(existingProvider).toMatchObject({ name: 'OpenAI', isEnabled: false, roles: ['OPENAI'] });
+      expect(existingModel).toMatchObject({
+        id: 'uuid-1', name: 'GPT-4o', isEnabled: false, roles: ['OPENAI_4O'], sortOrder: 0,
+      });
+      // The rows it inserts are open, as they always were.
+      const inserted = mockProviderRepo.save.mock.calls.map(([row]: any[]) => row).find((row: any) => row.id !== 'openai');
+      expect(inserted).toMatchObject({ isEnabled: true, roles: ['USER'] });
     });
   });
 
