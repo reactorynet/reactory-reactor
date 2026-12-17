@@ -564,6 +564,132 @@ ${routes.map(r => `- **${r.title || r.key}** → \`${r.path}\` (${r.public ? 'pu
   }
 };
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Tools: addApplicationRoute, removeApplicationRoute
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** The service that changes one route of an application. */
+interface RuntimeRouteService {
+  upsertRuntimeRoute(clientId: string, route: Record<string, unknown>): Promise<unknown>;
+  removeRuntimeRoute(clientId: string, key: string): Promise<boolean>;
+}
+
+type AddApplicationRouteParams = {
+  /** The application. Defaults to the one the agent works in. */
+  applicationKey?: string;
+  route: {
+    key: string;
+    path: string;
+    title?: string;
+    componentFqn: string;
+    componentProps?: Record<string, unknown>;
+    roles?: string[];
+    public?: boolean;
+  };
+};
+
+type RemoveApplicationRouteParams = { applicationKey?: string; key: string };
+
+const resolveApplicationId = async (
+  context: Reactory.Server.IReactoryContext,
+  applicationKey?: string,
+): Promise<string> => {
+  const partner = context.partner as any;
+  if (!applicationKey || applicationKey === partner?.key) return String(partner._id);
+  const client: any = await ReactoryClientModel.findOne({ key: applicationKey } as any);
+  if (!client) throw new Error(`Application "${applicationKey}" not found.`);
+  return String(client._id);
+};
+
+const mayChangeRoutes = (context: Reactory.Server.IReactoryContext): boolean => context.hasRole('ADMIN') === true;
+
+const ROUTES_DENIED = 'Only an administrator may change the routes of an application.';
+
+const routeService = (context: Reactory.Server.IReactoryContext): RuntimeRouteService =>
+  context.getService('core.SystemService@1.0.0') as unknown as RuntimeRouteService;
+
+const AddApplicationRoute: Macro<any, AddApplicationRouteParams> = async (params, chatState, context) => {
+  const runContext = (context || chatState.context) as Reactory.Server.IReactoryContext;
+  if (!mayChangeRoutes(runContext)) return { success: false, error: ROUTES_DENIED, tool: 'addApplicationRoute' };
+  try {
+    const route = typeof params?.route === 'string' ? JSON.parse(params.route) : params?.route;
+    if (!route) return { success: false, error: 'A route is required.', tool: 'addApplicationRoute' };
+    const clientId = await resolveApplicationId(runContext, params.applicationKey);
+    await routeService(runContext).upsertRuntimeRoute(clientId, route);
+    return {
+      success: true,
+      message: `The route "${route.key}" is at ${route.path}. Reload the application to use it. Other server processes can take up to five minutes.`,
+      tool: 'addApplicationRoute',
+    };
+  } catch (error: any) {
+    logger.error('Error in addApplicationRoute macro', { error });
+    return { success: false, error: error?.message || 'The route was not added.', tool: 'addApplicationRoute' };
+  }
+};
+
+const RemoveApplicationRoute: Macro<any, RemoveApplicationRouteParams> = async (params, chatState, context) => {
+  const runContext = (context || chatState.context) as Reactory.Server.IReactoryContext;
+  if (!mayChangeRoutes(runContext)) return { success: false, error: ROUTES_DENIED, tool: 'removeApplicationRoute' };
+  try {
+    const clientId = await resolveApplicationId(runContext, params?.applicationKey);
+    const removed = await routeService(runContext).removeRuntimeRoute(clientId, params.key);
+    return removed
+      ? { success: true, message: `Removed the route "${params.key}".`, tool: 'removeApplicationRoute' }
+      : { success: false, error: `There is no route with the key "${params.key}".`, tool: 'removeApplicationRoute' };
+  } catch (error: any) {
+    logger.error('Error in removeApplicationRoute macro', { error });
+    return { success: false, error: error?.message || 'The route was not removed.', tool: 'removeApplicationRoute' };
+  }
+};
+
+const addRouteTool: MacroToolDefinition = {
+  type: 'function',
+  roles: ['ADMIN'],
+  function: {
+    icon: 'add_road',
+    name: 'addApplicationRoute',
+    description: 'Adds one URL route to an application, or replaces a route that this tool added before. The other routes stay as they are, and the route survives a restart. To give an artifact a route, use publishArtifact with "route" instead.',
+    parameters: {
+      type: 'object',
+      properties: {
+        applicationKey: { type: 'string', description: 'The application. Default: the current one.' },
+        route: {
+          type: 'object',
+          description: 'The route.',
+          properties: {
+            key: { type: 'string', description: 'A unique name: letters, digits, "-" and "_".' },
+            path: { type: 'string', description: 'The path, such as "/reports/sales" or "/reports/:id".' },
+            title: { type: 'string', description: 'The title.' },
+            componentFqn: { type: 'string', description: 'The component to show, such as "core.ReactoryForm@1.0.0".' },
+            componentProps: { type: 'object', description: 'Props for the component, such as { "formId": "acme.Feedback@1.0.0", "mode": "new" }.' },
+            roles: { type: 'array', items: { type: 'string' }, description: 'Who may open it. Default ["USER"].' },
+            public: { type: 'boolean', description: 'Set true to allow people who are not signed in. Default false.' },
+          },
+          required: ['key', 'path', 'componentFqn'],
+        },
+      },
+      required: ['route'],
+    },
+  },
+};
+
+const removeRouteTool: MacroToolDefinition = {
+  type: 'function',
+  roles: ['ADMIN'],
+  function: {
+    icon: 'remove_road',
+    name: 'removeApplicationRoute',
+    description: 'Removes a route that addApplicationRoute added. A route from the configuration of the application cannot be removed.',
+    parameters: {
+      type: 'object',
+      properties: {
+        applicationKey: { type: 'string', description: 'The application. Default: the current one.' },
+        key: { type: 'string', description: 'The key of the route.' },
+      },
+      required: ['key'],
+    },
+  },
+};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Tool: updateApplicationSettings
@@ -1217,7 +1343,7 @@ const moduleTools: MacroToolDefinition[] = [
     function: {
       icon: 'route',
       name: 'updateApplicationRoutes',
-      description: 'Define or replace the URL routes for a Reactory application. Each route maps a URL path to a React component.',
+      description: 'Replaces ALL URL routes of a Reactory application with the given list. A route that is not in the list is removed. To add one route, use addApplicationRoute.',
       parameters: {
         type: 'object',
         properties: {
@@ -1236,6 +1362,7 @@ const moduleTools: MacroToolDefinition[] = [
                 exact: { type: 'boolean', description: 'Whether to match the path exactly.' },
                 componentFqn: { type: 'string', description: 'Fully qualified component name to render.' },
                 redirect: { type: 'string', description: 'Redirect target path if applicable.' },
+                componentProps: { type: 'object', description: 'Props for the component.' },
               },
             },
           },
@@ -1503,6 +1630,40 @@ const ApplicationManagerTools: MacroComponentDefinition<unknown>[] = [
     tags: ['application', 'routes', 'update', 'navigation'],
     runat: 'server',
     tools: [moduleTools[4]],
+  },
+  {
+    nameSpace: 'reactory-reactor',
+    name: 'addApplicationRoute',
+    version: '1.0.0',
+    component: AddApplicationRoute,
+    description: addRouteTool.function.description,
+    features: [
+      { feature: 'add', featureType: Reactory.FeatureType.function, action: ['add', 'create'], description: 'Adds one route to an application.', stem: 'add' },
+    ],
+    stem: 'application',
+    alias: 'addApplicationRoute',
+    roles: ['ADMIN'],
+    icon: 'add_road',
+    tags: ['application', 'routes', 'add', 'navigation'],
+    runat: 'server',
+    tools: [addRouteTool],
+  },
+  {
+    nameSpace: 'reactory-reactor',
+    name: 'removeApplicationRoute',
+    version: '1.0.0',
+    component: RemoveApplicationRoute,
+    description: removeRouteTool.function.description,
+    features: [
+      { feature: 'remove', featureType: Reactory.FeatureType.function, action: ['remove', 'delete'], description: 'Removes one route from an application.', stem: 'remove' },
+    ],
+    stem: 'application',
+    alias: 'removeApplicationRoute',
+    roles: ['ADMIN'],
+    icon: 'remove_road',
+    tags: ['application', 'routes', 'remove', 'navigation'],
+    runat: 'server',
+    tools: [removeRouteTool],
   },
   {
     nameSpace: 'reactory-reactor',

@@ -15,6 +15,7 @@ import DataMacros from './data';
 import ModuleMacros from './develop/module';
 import PlaywrightMacros from './playwright';
 import SkillsMacros from './skills';
+import ArtifactMacros from './artifacts';
 import SupportMacros, {
   GetSupportTicket,
   ListSupportTickets,
@@ -138,6 +139,7 @@ export const MacroRegistry: MacroComponentDefinition<unknown>[] = [
   ...ModuleMacros,
   ...PlaywrightMacros,
   ...SkillsMacros,
+  ...ArtifactMacros,
   ...SupportMacros,
 ];
 

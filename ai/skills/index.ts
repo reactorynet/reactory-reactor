@@ -2,6 +2,37 @@ import { ISkillDefinition } from '../openai/types/chat';
 
 export const ReactorSkills: ISkillDefinition[] = [
   {
+    id: 'reactory.buildingArtifacts@1.0.0',
+    name: 'buildingArtifacts',
+    nameSpace: 'reactory',
+    version: '1.0.0',
+    description:
+      'How to build and publish a page (an artifact) from content, forms and components: the page definition, layout, data binding, live data, filters, roles and routes, and which tools to call in which order. Read it before calling saveArtifact.',
+    filePath: require.resolve('./artifact-building/building-artifacts.md'),
+    tags: ['artifact', 'page', 'dashboard', 'report', 'layout', 'content', 'form', 'component', 'binding', 'route', 'publish', 'ui'],
+    roles: ['USER', 'DEVELOPER', 'ADMIN'],
+    examples: [
+      '@searchSkills(query: "artifact")',
+      '@searchSkills(query: "dashboard")',
+      '@readSkill(id: "reactory.buildingArtifacts@1.0.0")',
+    ],
+  },
+  {
+    id: 'reactory.buildingForms@1.0.0',
+    name: 'buildingForms',
+    nameSpace: 'reactory',
+    version: '1.0.0',
+    description:
+      'How to write a Reactory form as JSON: schema, uiSchema, grid and tab layouts, the widgets and their options, storing answers with or without a mutation, and how values bind. Read it before calling saveForm.',
+    filePath: require.resolve('./artifact-building/building-forms.md'),
+    tags: ['form', 'schema', 'uischema', 'widget', 'layout', 'graphql', 'submission', 'binding', 'ui'],
+    roles: ['USER', 'DEVELOPER', 'ADMIN'],
+    examples: [
+      '@searchSkills(query: "form")',
+      '@readSkill(id: "reactory.buildingForms@1.0.0")',
+    ],
+  },
+  {
     id: 'reactory.queryingDataAndVisualizing@1.0.0',
     name: 'queryingDataAndVisualizing',
     nameSpace: 'reactory',
