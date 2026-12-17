@@ -67,6 +67,7 @@ const providersQuery: Reactory.Forms.IReactoryFormQuery = {
           itpm
           otpm
           maxParallelRequests
+          roles
           isEnabled
           sortOrder
           sampling {

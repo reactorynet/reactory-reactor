@@ -49,7 +49,7 @@ async function resolveModelAndProvider(
 
   let resolvedProviderId = provider;
   if (provider) {
-    const providers = await providerService.getProviders();
+    const providers = await providerService.getUsableProviders();
     const exactProvider = providers.find((p: any) => p.id === provider);
     if (exactProvider) {
       resolvedProviderId = exactProvider.id;
@@ -63,7 +63,7 @@ async function resolveModelAndProvider(
 
   let resolvedModelId = model;
   if (model) {
-    const providers = await providerService.getProviders();
+    const providers = await providerService.getUsableProviders();
     let matchedModelId: string | undefined;
 
     for (const p of providers) {

@@ -37,6 +37,8 @@ export interface IAiModelWorkflowModule {
   addNew(args?: { providerId?: string }): void;
   editModel(args: { model?: any; rowData?: any }): void;
   saveModel(args: { mode: 'create' | 'edit'; values: any; model?: any }): Promise<any | null>;
+  /** Turns a model off for everyone, or back on, without opening the editor. */
+  setEnabled(args: { model?: any; rowData?: any; isEnabled: boolean }): Promise<any | null>;
   deleteModel(args: any): Promise<void>;
   /** Alias for the grid delete button handler. */
   delete(args: any): Promise<void>;
@@ -61,6 +63,7 @@ const MODEL_FIELDS = `
   itpm
   otpm
   maxParallelRequests
+  roles
   isEnabled
   sortOrder
 `;
@@ -138,6 +141,7 @@ const AiModelWorkflow = (props: IAiModelWorkflowProps): IAiModelWorkflowModule =
       'maxParallelRequests',
       'sampling',
       'thinking',
+      'roles',
       'isEnabled',
       'sortOrder',
     ];
@@ -275,11 +279,51 @@ const AiModelWorkflow = (props: IAiModelWorkflowProps): IAiModelWorkflowModule =
     }
   };
 
+  /** Sends only `isEnabled`, so nothing else about the model changes. */
+  const setEnabled = async (args: { model?: any; rowData?: any; isEnabled: boolean }) => {
+    const model = args.model || args.rowData;
+    const id = `${model?.id ?? ''}`;
+    if (!id) {
+      reactory.createNotification('Cannot change model: no model key', { type: 'error' });
+      return null;
+    }
+    const name = model?.name || id;
+    try {
+      const result = await reactory.graphqlMutation<any, any>(
+        `mutation ReactorUpdateAiModel($id: String!, $input: ReactorUpdateAiModelInput!, $providerId: String) {
+          ReactorUpdateAiModel(id: $id, input: $input, providerId: $providerId) {
+            id
+            providerId
+            name
+            isEnabled
+          }
+        }`,
+        { id, input: { isEnabled: args.isEnabled }, providerId: model?.providerId }
+      );
+      const saved = result?.data?.ReactorUpdateAiModel;
+      if (saved) {
+        reactory.createNotification(
+          args.isEnabled ? `${name} is on` : `${name} is off. Nobody can use it until it is turned on again.`,
+          { type: 'success' }
+        );
+        emitModelChange('updated', { model: saved, modelId: saved.id, changes: { isEnabled: saved.isEnabled } });
+        return saved;
+      }
+      reactory.createNotification(result?.errors?.[0]?.message || `Could not change ${name}`, { type: 'error' });
+      return null;
+    } catch (error) {
+      reactory.createNotification(`Could not change ${name}`, { type: 'error' });
+      reactory.log('AiModelWorkflow: setEnabled failed', { id, error }, 'error');
+      return null;
+    }
+  };
+
   return {
     notifyModelChange: emitModelChange,
     addNew: (args) => requestEdit({ mode: 'create', providerId: args?.providerId }),
     editModel: (args) => requestEdit({ mode: 'edit', model: args?.model || args?.rowData }),
     saveModel,
+    setEnabled,
     deleteModel: removeModels,
     delete: removeModels,
   };

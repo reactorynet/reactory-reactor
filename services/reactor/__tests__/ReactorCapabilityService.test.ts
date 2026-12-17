@@ -34,6 +34,7 @@ describe('ReactorCapabilityService', () => {
 
     const mockProviderService = {
       getProviders: jest.fn().mockResolvedValue(mockProviders),
+      getUsableProviders: jest.fn().mockResolvedValue(mockProviders),
       getProvider: jest.fn(),
     } as any;
 

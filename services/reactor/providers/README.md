@@ -203,6 +203,51 @@ Claude behind a sign-in gateway:
 Sign-ins are kept per provider id, so a user signs in to each gateway provider
 separately even when they share an OAuth client.
 
+### Who can use a provider or model
+
+Set on the AI Providers and AI Models admin screens (`/admin/ai/providers`,
+`/admin/ai/models`), and applied from the next request, without a restart:
+
+| Setting | Effect |
+|---------|--------|
+| Disable | Nobody can use it, administrators included. Open chats stop at their next message. It stays in the admin screens, where it can be enabled again. |
+| Who can use it (`roles`) | Only users with at least one of the listed roles can use it. `USER` (the default on a provider) and an empty list mean everyone. |
+
+A model's roles come on top of its provider's. With the provider limited to
+`GOOGLE_GEMINI` and one model limited to `GOOGLE_GEMINI_NEON`:
+
+| User's roles | Can use |
+|--------------|---------|
+| `USER` | nothing from this provider |
+| `USER`, `GOOGLE_GEMINI` | every model except the limited one |
+| `USER`, `GOOGLE_GEMINI`, `GOOGLE_GEMINI_NEON` | every model |
+| `USER`, `GOOGLE_GEMINI_NEON` | nothing: the provider's role is missing |
+
+To limit a provider, type a role name (it is saved in upper case with
+underscores), then give users that role in their profile's Memberships. The roles
+in use on providers and models are offered there by themselves
+(`providerRoleSource.ts`), so they do not have to be declared by a module.
+
+- **Administrators need the role too.** `ADMIN` can manage a limited provider, but
+  not chat with it. Creating, changing and deleting providers and models needs
+  `ADMIN` or `SUPERADMIN`.
+- **The check is on the request, not the list.** Hidden models are left out of the
+  model picker, but `ReactorConversationService.executeProviderChat` also refuses a
+  request that names one. That covers open chats, agents, workflows and compaction.
+  Refusals have the code `FORBIDDEN`, are not retried, and are not saved in the chat.
+- **Limits belong to one provider's entry.** The same model can be offered by several
+  providers, such as a Claude model by both Anthropic and Amazon Bedrock. Set the role on
+  each entry.
+- **Once one model of a provider is limited,** a model id that is not in the registry is
+  refused as well, so that an alias cannot get around the limit.
+- **Background work** that runs as the server itself (`SYSTEM`) passes role limits, but
+  not a disabled provider. Work done for a user has that user's roles.
+- **If the registry cannot be read,** access is refused rather than assumed.
+- **"Sync YAML" keeps `isEnabled` and `roles`** of existing providers and models. The
+  values in `providers.yaml` apply when a row is first added.
+
+The rules are in `services/reactor/providerAccess.ts`.
+
 ### Provider authentication methods
 
 Every provider has an `authMethod` (DB column `authMethod`, YAML `authMethod`,

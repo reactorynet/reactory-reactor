@@ -219,6 +219,7 @@ describe("ReactorConversationService - tool iteration truncation propagation", (
       service.executeMacro = jest.fn(async () => ({ content: "should not run" }));
 
     service.providerService = {
+      assertModelAccess: jest.fn(async () => undefined),
       getAdapter: jest.fn(async () => ({
         // Mirrors the real Anthropic adapter: a flat ReactorChatMessage is
         // passed through untouched, which is how the flags survive to callers.

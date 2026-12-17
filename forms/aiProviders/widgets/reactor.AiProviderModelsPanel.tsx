@@ -100,6 +100,14 @@ const AiProviderModelsPanel = (props: AiProviderModelsPanelProps) => {
             </Typography>
             <Typography variant="body2">{formatCost(model.outputCostPerTokenUsdCents)}</Typography>
           </Box>
+          <Box sx={{ flex: '0 1 180px' }}>
+            <Typography variant="caption" color="textSecondary">
+              Who can use it
+            </Typography>
+            <Typography variant="body2" sx={{ wordBreak: 'break-word' }}>
+              {Array.isArray(model.roles) && model.roles.length > 0 ? model.roles.join(', ') : 'As provider'}
+            </Typography>
+          </Box>
           <Box sx={{ flex: '0 1 110px' }}>
             <Typography variant="caption" color="textSecondary">
               Enabled

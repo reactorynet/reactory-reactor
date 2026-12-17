@@ -1,6 +1,8 @@
 import { query, mutation, resolver, property } from "@reactory/server-core/models/graphql/decorators/resolver";
 import { IReactorProviderService, IAIPersonaProviderService } from "@reactory/server-modules/reactory-reactor/types/service.types";
-import ApiError from "@reactory/server-core/exceptions";
+import ApiError, { InsufficientPermissions } from "@reactory/server-core/exceptions";
+import { hasAnyContextRole, requireSignedIn } from "@reactory/server-modules/reactory-reactor/services/reactor/access";
+import { hasAdministrativeRole } from "@reactory/server-modules/reactory-reactor/services/reactor/identity";
 import {
   deriveCredentialFields,
   normalizeAuthMethod,
@@ -18,6 +20,35 @@ interface ProviderAuthFieldsSource {
   endpointUrl?: string | null;
   credentialRequirements?: string[] | null;
   credentialEnvVars?: Record<string, string> | null;
+}
+
+/** Who may change providers and models, including who else may use them. */
+const PROVIDER_ADMIN_ROLES = ["ADMIN", "SUPERADMIN"];
+
+/**
+ * Refuses everyone but ADMIN and SUPERADMIN. These changes decide who may use a provider, so
+ * a developer's role is not enough: until this check, any signed-in user could have removed
+ * a provider's role limit and then used it.
+ */
+function requireProviderAdmin(context: Reactory.Server.IReactoryContext, operation: string): void {
+  const user = requireSignedIn(context, operation);
+  if (!hasAnyContextRole(context, PROVIDER_ADMIN_ROLES)) {
+    throw new InsufficientPermissions(
+      `User [${user._id}] needs the ADMIN role to use ${operation}.`,
+      { operation, allowedRoles: PROVIDER_ADMIN_ROLES },
+    );
+  }
+}
+
+/**
+ * The registry for the administration queries: all of it for an administrator, and for
+ * anyone else only what they may use, so these queries do not reveal what is limited.
+ */
+async function providersToManage(
+  context: Reactory.Server.IReactoryContext,
+  providerService: IReactorProviderService,
+): Promise<any[]> {
+  return hasAdministrativeRole(context) ? providerService.getProviders() : providerService.getUsableProviders();
 }
 
 @resolver
@@ -61,8 +92,9 @@ class ReactorProvidersResolver {
   @query("ReactorProviders")
   async ReactorProviders(_: any, args: any, context: Reactory.Server.IReactoryContext) {
     const providerService = context.getService<IReactorProviderService>("reactor.ReactorProviderService@1.0.0");
-    const providers = await providerService.getProviders();
-    return providers;
+    // What a user picks from: enabled, and within their roles. Administrators get no more
+    // here than they may chat with; the administration queries below show everything.
+    return await providerService.getUsableProviders();
   }
 
   @query("ReactorModelsForPersona")
@@ -99,7 +131,7 @@ class ReactorProvidersResolver {
     }
 
     const providerService = context.getService<IReactorProviderService>("reactor.ReactorProviderService@1.0.0");
-    let providers = await providerService.getProviders();
+    let providers = await providersToManage(context, providerService);
 
     if (args.filter) {
       const { isEnabled, searchString, providerType } = args.filter;
@@ -153,7 +185,7 @@ class ReactorProvidersResolver {
     }
 
     const providerService = context.getService<IReactorProviderService>("reactor.ReactorProviderService@1.0.0");
-    let providers = await providerService.getProviders();
+    let providers = await providersToManage(context, providerService);
 
     if (args.providerId) {
       providers = providers.filter((p: any) => p.id === args.providerId);
@@ -205,7 +237,8 @@ class ReactorProvidersResolver {
     }
 
     const providerService = context.getService<IReactorProviderService>("reactor.ReactorProviderService@1.0.0");
-    return await providerService.getProvider(args.id);
+    if (hasAdministrativeRole(context)) return await providerService.getProvider(args.id);
+    return (await providerService.getUsableProviders()).find((provider) => provider.id === args.id) ?? null;
   }
 
   @mutation("ReactorCreateAiProvider")
@@ -214,9 +247,7 @@ class ReactorProvidersResolver {
     args: { input: any },
     context: Reactory.Server.IReactoryContext
   ) {
-    if (!context.user) {
-      throw new ApiError("Authentication required", { code: "UNAUTHORIZED" });
-    }
+    requireProviderAdmin(context, "ReactorCreateAiProvider");
 
     const providerService = context.getService<IReactorProviderService>("reactor.ReactorProviderService@1.0.0");
     return await providerService.createProvider(args.input);
@@ -228,9 +259,7 @@ class ReactorProvidersResolver {
     args: { id: string; input: any },
     context: Reactory.Server.IReactoryContext
   ) {
-    if (!context.user) {
-      throw new ApiError("Authentication required", { code: "UNAUTHORIZED" });
-    }
+    requireProviderAdmin(context, "ReactorUpdateAiProvider");
 
     const providerService = context.getService<IReactorProviderService>("reactor.ReactorProviderService@1.0.0");
     return await providerService.updateProvider(args.id, args.input);
@@ -242,9 +271,7 @@ class ReactorProvidersResolver {
     args: { id: string },
     context: Reactory.Server.IReactoryContext
   ) {
-    if (!context.user) {
-      throw new ApiError("Authentication required", { code: "UNAUTHORIZED" });
-    }
+    requireProviderAdmin(context, "ReactorDeleteAiProvider");
 
     const providerService = context.getService<IReactorProviderService>("reactor.ReactorProviderService@1.0.0");
     return await providerService.deleteProvider(args.id);
@@ -256,9 +283,7 @@ class ReactorProvidersResolver {
     args: { input: any },
     context: Reactory.Server.IReactoryContext
   ) {
-    if (!context.user) {
-      throw new ApiError("Authentication required", { code: "UNAUTHORIZED" });
-    }
+    requireProviderAdmin(context, "ReactorCreateAiModel");
 
     const providerService = context.getService<IReactorProviderService>("reactor.ReactorProviderService@1.0.0");
     return await providerService.createModel(args.input);
@@ -270,9 +295,7 @@ class ReactorProvidersResolver {
     args: { id: string; input: any; providerId?: string },
     context: Reactory.Server.IReactoryContext
   ) {
-    if (!context.user) {
-      throw new ApiError("Authentication required", { code: "UNAUTHORIZED" });
-    }
+    requireProviderAdmin(context, "ReactorUpdateAiModel");
 
     const providerService = context.getService<IReactorProviderService>("reactor.ReactorProviderService@1.0.0");
     return await providerService.updateModel(args.id, { ...args.input, providerId: args.providerId });
@@ -284,9 +307,7 @@ class ReactorProvidersResolver {
     args: { id: string; providerId?: string },
     context: Reactory.Server.IReactoryContext
   ) {
-    if (!context.user) {
-      throw new ApiError("Authentication required", { code: "UNAUTHORIZED" });
-    }
+    requireProviderAdmin(context, "ReactorDeleteAiModel");
 
     const providerService = context.getService<IReactorProviderService>("reactor.ReactorProviderService@1.0.0");
     return await providerService.deleteModel(args.id, args.providerId);
@@ -303,6 +324,12 @@ class ReactorProvidersResolver {
     }
 
     const providerService = context.getService<IReactorProviderService>("reactor.ReactorProviderService@1.0.0");
+    // An administrator may test any provider, including a disabled one; anyone else only a
+    // provider they may use. The test runs with the server's credentials.
+    if (!hasAnyContextRole(context, PROVIDER_ADMIN_ROLES)) {
+      if (args.testModelId) await providerService.assertModelAccess(args.id, args.testModelId);
+      else await providerService.assertProviderAccess(args.id);
+    }
     return await providerService.testProviderConnection(args.id, args.testModelId);
   }
 
@@ -312,9 +339,7 @@ class ReactorProvidersResolver {
     args: { overwrite?: boolean },
     context: Reactory.Server.IReactoryContext
   ) {
-    if (!context.user) {
-      throw new ApiError("Authentication required", { code: "UNAUTHORIZED" });
-    }
+    requireProviderAdmin(context, "ReactorSyncAiProvidersFromYaml");
 
     const providerService = context.getService<IReactorProviderService>("reactor.ReactorProviderService@1.0.0");
     return await providerService.syncFromYaml(args.overwrite);

@@ -37,6 +37,16 @@ import {
   type AwsSsoSession,
 } from "./providers/awsSso";
 import { clearBedrockRuntimeClients } from "./providers/bedrockClient";
+import {
+  accessRolesOf,
+  denyModel,
+  denyProvider,
+  normalizeAccessRoles,
+  OPEN_ROLE,
+  ProviderAccessError,
+  usableProviders,
+  type ProviderAccessDenial,
+} from "./providerAccess";
 
 const AUTH_KEY_PREFIX = "ai-provider:";
 
@@ -170,6 +180,7 @@ function entityToProviderConfig(entity: ReactoryAiProvider): ProviderConfig {
     supportsStreaming: m.supportsStreaming,
     supportedTools: m.supportedTools,
     supportedMediaTypes: m.supportedMediaTypes,
+    roles: m.roles || [],
     isEnabled: m.isEnabled,
     sortOrder: m.sortOrder,
     sampling: m.samplingConfig,
@@ -204,6 +215,17 @@ function entityToProviderConfig(entity: ReactoryAiProvider): ProviderConfig {
       quotaRemaining: entity.status?.quotaRemaining,
     },
   };
+}
+
+/** A provider's roles for storage; none means the default, which limits nothing. */
+function providerRoles(roles: unknown): string[] {
+  const cleaned = normalizeAccessRoles(roles);
+  return cleaned.length > 0 ? cleaned : [OPEN_ROLE];
+}
+
+/** A model's roles for storage; `USER` alone adds no limit, so it is stored as none. */
+function modelRoles(roles: unknown): string[] {
+  return normalizeAccessRoles(roles).filter((role) => role !== OPEN_ROLE);
 }
 
 /**
@@ -246,6 +268,11 @@ class ReactorProviderService implements IReactorProviderService {
   private adapters: Map<string, any> = new Map();
   private openaiCompatibleAdapterFactory?: (providerName: string, streamEndpoint: string) => unknown;
   private dbLoaded: boolean = false;
+  /**
+   * The last read of the provider tables failed, so the registry in memory may be the YAML
+   * one, which does not know who may use what. Access checks refuse until a read succeeds.
+   */
+  private registryReadFailed: boolean = false;
   private loadPromise: Promise<void> | null = null;
 
   constructor(props: Reactory.Service.IReactoryServiceProps, 
@@ -305,6 +332,7 @@ class ReactorProviderService implements IReactorProviderService {
             }
             this.providers = newMap;
             this.dbLoaded = true;
+            this.registryReadFailed = false;
             return;
           }
         }
@@ -312,6 +340,7 @@ class ReactorProviderService implements IReactorProviderService {
         this.context?.warn?.(
           `[ReactorProviderService] Could not load from PostgreSQL, maintaining in-memory cache: ${(err as Error)?.message}`
         );
+        this.registryReadFailed = true;
       }
 
       // Fallback: if not loaded from DB, ensure YAML providers exist in memory
@@ -598,13 +627,14 @@ class ReactorProviderService implements IReactorProviderService {
   }
 
   /**
-   * Returns compatible models for a persona based on its capabilities.
+   * Returns compatible models for a persona based on its capabilities, from the
+   * providers and models the current user may use.
    * If no persona capabilities are specified, returns all available models.
    */
   async getModelsForPersona(
     personaCapabilities?: string[]
   ): Promise<{ provider: ProviderConfig; model: ProviderModelConfig }[]> {
-    const allProviders = Array.from(this.providers.values());
+    const allProviders = await this.getUsableProviders();
     if (!personaCapabilities || personaCapabilities.length === 0) {
       // Return all models from all available providers
       const results: { provider: ProviderConfig; model: ProviderModelConfig }[] = [];
@@ -628,6 +658,73 @@ class ReactorProviderService implements IReactorProviderService {
     await this.ensureLoaded();
     const normalized = providerId?.toLowerCase();
     return this.providers.get(providerId) ?? this.providers.get(normalized);
+  }
+
+  /**
+   * The providers and models the current user may use: enabled, and within their roles.
+   * For anything a user picks from. `getProviders` is the whole registry, for routing,
+   * pricing and administration.
+   */
+  async getUsableProviders(): Promise<ProviderConfig[]> {
+    await this.ensureLoaded();
+    if (this.registryReadFailed) return [];
+    return usableProviders(this.context, Array.from(this.providers.values()));
+  }
+
+  /** The registry entry for an id in any letter case: conversations carry ids lowercased. */
+  private findProvider(providerId: string): ProviderConfig | undefined {
+    const id = `${providerId ?? ""}`.trim();
+    const exact = this.providers.get(id) ?? this.providers.get(id.toLowerCase());
+    if (exact) return exact;
+    for (const [key, provider] of this.providers) {
+      if (key.toLowerCase() === id.toLowerCase()) return provider;
+    }
+    return undefined;
+  }
+
+  private registryUnavailable(providerId: string): ProviderAccessDenial {
+    return {
+      reason: "PROVIDER_UNKNOWN",
+      providerId,
+      message: "The server could not check which AI models you may use. Try again in a moment.",
+    };
+  }
+
+  private refuse(denial: ProviderAccessDenial): never {
+    this.context?.warn?.(`[ReactorProviderService] AI provider access refused: ${denial.reason}`, {
+      providerId: denial.providerId,
+      modelId: denial.modelId ?? null,
+      requiredRoles: denial.requiredRoles ?? null,
+      userId: this.currentUserId(),
+    });
+    throw new ProviderAccessError(denial);
+  }
+
+  /** Throws a `ProviderAccessError` when the current user may not use the provider. */
+  async assertProviderAccess(providerId: string): Promise<void> {
+    await this.ensureLoaded();
+    const denial = this.registryReadFailed
+      ? this.registryUnavailable(providerId)
+      : denyProvider(this.context, this.findProvider(providerId), providerId);
+    if (denial) this.refuse(denial);
+  }
+
+  /**
+   * Throws a `ProviderAccessError` when the current user may not use this model on this
+   * provider. Called for every chat request before it is sent.
+   */
+  async assertModelAccess(providerId: string, modelId?: string | null): Promise<void> {
+    await this.ensureLoaded();
+    const denial = this.registryReadFailed
+      ? this.registryUnavailable(providerId)
+      : denyModel(this.context, this.findProvider(providerId), modelId, providerId);
+    if (denial) this.refuse(denial);
+  }
+
+  /** Every role that limits a provider or model, for the server's role catalogue. */
+  async getAccessRoles(): Promise<string[]> {
+    await this.ensureLoaded();
+    return accessRolesOf(Array.from(this.providers.values()));
   }
 
   async registerProvider(providerConfig: ProviderConfig): Promise<ProviderConfig> {
@@ -723,7 +820,7 @@ class ReactorProviderService implements IReactorProviderService {
       entity.credentialRequirements = input.credentialRequirements || [];
       entity.credentialEnvVars = input.credentialEnvVars || {};
       entity.capabilities = input.capabilities || [];
-      entity.roles = input.roles || ['USER'];
+      entity.roles = providerRoles(input.roles);
       entity.rateLimits = input.rateLimits;
       entity.authMethod = authMethod;
       entity.oauthConfig = auth.oauth ?? null;
@@ -756,7 +853,7 @@ class ReactorProviderService implements IReactorProviderService {
       capabilities: input.capabilities || [],
       credentialRequirements: input.credentialRequirements || [],
       credentialEnvVars: input.credentialEnvVars || {},
-      roles: input.roles || ['USER'],
+      roles: providerRoles(input.roles),
       rateLimits: input.rateLimits,
       isEnabled: input.isEnabled !== false,
       authMethod,
@@ -802,7 +899,7 @@ class ReactorProviderService implements IReactorProviderService {
       if (input.credentialRequirements !== undefined) entity.credentialRequirements = input.credentialRequirements;
       if (input.credentialEnvVars !== undefined) entity.credentialEnvVars = input.credentialEnvVars;
       if (input.capabilities !== undefined) entity.capabilities = input.capabilities;
-      if (input.roles !== undefined) entity.roles = input.roles;
+      if (input.roles !== undefined) entity.roles = providerRoles(input.roles);
       if (input.rateLimits !== undefined) entity.rateLimits = input.rateLimits;
       if (input.status !== undefined) entity.status = { ...entity.status, ...input.status };
       if (input.isEnabled !== undefined) entity.isEnabled = input.isEnabled;
@@ -829,7 +926,7 @@ class ReactorProviderService implements IReactorProviderService {
     if (input.authComponentFqn !== undefined) provider.authComponentFqn = input.authComponentFqn;
     if (input.defaultModelId !== undefined) provider.defaultModel = input.defaultModelId;
     if (input.capabilities !== undefined) provider.capabilities = input.capabilities;
-    if (input.roles !== undefined) provider.roles = input.roles;
+    if (input.roles !== undefined) provider.roles = providerRoles(input.roles);
     if (input.rateLimits !== undefined) provider.rateLimits = input.rateLimits;
     return provider;
   }
@@ -887,6 +984,7 @@ class ReactorProviderService implements IReactorProviderService {
       model.thinkingConfig = input.thinking;
       model.cacheHitCostPerTokenUsdCents = input.cacheHitCostPerTokenUsdCents;
       model.cacheMissCostPerTokenUsdCents = input.cacheMissCostPerTokenUsdCents;
+      model.roles = modelRoles(input.roles);
       model.isEnabled = input.isEnabled !== false;
       model.sortOrder = input.sortOrder || 0;
       await modelRepo.save(model);
@@ -917,6 +1015,7 @@ class ReactorProviderService implements IReactorProviderService {
       itpm: input.itpm,
       otpm: input.otpm,
       maxParallelRequests: input.maxParallelRequests,
+      roles: modelRoles(input.roles),
       isEnabled: input.isEnabled !== false,
       sortOrder: input.sortOrder || 0,
       sampling: input.sampling,
@@ -1001,6 +1100,7 @@ class ReactorProviderService implements IReactorProviderService {
       if (input.otpm !== undefined) model.otpm = input.otpm;
       if (input.sampling !== undefined) model.samplingConfig = input.sampling;
       if (input.thinking !== undefined) model.thinkingConfig = input.thinking;
+      if (input.roles !== undefined) model.roles = modelRoles(input.roles);
       if (input.isEnabled !== undefined) model.isEnabled = input.isEnabled;
       if (input.sortOrder !== undefined) model.sortOrder = input.sortOrder;
       await modelRepo.save(model);
@@ -1035,6 +1135,7 @@ class ReactorProviderService implements IReactorProviderService {
         if (input.itpm !== undefined) m.itpm = input.itpm;
         if (input.otpm !== undefined) m.otpm = input.otpm;
         if (input.maxParallelRequests !== undefined) m.maxParallelRequests = input.maxParallelRequests;
+        if (input.roles !== undefined) m.roles = modelRoles(input.roles);
         if (input.isEnabled !== undefined) m.isEnabled = input.isEnabled;
         if (input.sortOrder !== undefined) m.sortOrder = input.sortOrder;
         if (input.sampling !== undefined) m.sampling = input.sampling;
@@ -1673,7 +1774,7 @@ class ReactorProviderService implements IReactorProviderService {
    * reaches the client. OAUTH_DEVICE providers report the sign-in instead.
    */
   async getUserProviderAuth(): Promise<ReactorProviderAuthStatus[]> {
-    const providers = await this.getProviders();
+    const providers = await this.getUsableProviders();
     return providers.map((provider) =>
       this.buildAuthStatus(provider.id, provider, this.findUserAuth(provider.id), this.findAppAuth(provider.id))
     );
@@ -1702,6 +1803,9 @@ class ReactorProviderService implements IReactorProviderService {
     const user = this.currentUser();
     if (!user) throw new Error("Authentication required");
     const provider = await this.getProvider(providerId);
+    // Credentials for a provider the user may not use would never be used. An app default is
+    // set by an administrator for other people, so it needs no access of their own.
+    if (provider && !setAsAppDefault) await this.assertProviderAccess(providerId);
     const authMethod = normalizeAuthMethod(provider?.authMethod);
     const providerName = provider?.name || providerId;
 
@@ -1882,6 +1986,7 @@ class ReactorProviderService implements IReactorProviderService {
       }
     }
     const provider = await this.requireDeviceAuthProvider(providerId);
+    await this.assertProviderAccess(providerId);
     return startDeviceSignIn({ userId, provider });
   }
 

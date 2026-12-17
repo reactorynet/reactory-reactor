@@ -160,12 +160,15 @@ const buildSchema = (isEdit: boolean): Reactory.Schema.AnySchema => ({
     },
     roles: {
       type: 'array',
-      title: 'Roles',
+      title: 'Who can use it',
+      description:
+        'Only users with one of these roles can use this provider, e.g. GOOGLE_GEMINI. USER means everyone. ' +
+        'Administrators need the role too.',
       uniqueItems: true,
       default: ['USER'],
+      // Free text: an administrator names the role here, and then gives it to users.
       items: {
         type: 'string',
-        enum: ['USER', 'ADMIN'],
       },
     },
     authMethod: {

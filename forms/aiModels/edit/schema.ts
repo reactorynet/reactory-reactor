@@ -146,6 +146,17 @@ const buildSchema = (isEdit: boolean): Reactory.Schema.AnySchema => ({
         },
       },
     },
+    roles: {
+      type: 'array',
+      title: 'Who can use it',
+      description:
+        "Only users with one of these roles can use this model, e.g. GOOGLE_GEMINI_NEON. They also need a role the " +
+        'provider asks for. Leave empty to let everyone who can use the provider use the model.',
+      uniqueItems: true,
+      items: {
+        type: 'string',
+      },
+    },
     isEnabled: {
       type: 'boolean',
       title: 'Enabled',

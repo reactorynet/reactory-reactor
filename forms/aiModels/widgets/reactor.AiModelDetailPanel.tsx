@@ -77,6 +77,28 @@ const AiModelDetailPanel = (props: AiModelDetailPanelProps) => {
     if (workflow?.editModel) workflow.editModel({ model });
   };
 
+  const isEnabled = model.isEnabled !== false;
+  const [toggling, setToggling] = React.useState<boolean>(false);
+
+  const handleToggleEnabled = async () => {
+    if (!workflow?.setEnabled) return;
+    if (
+      isEnabled &&
+      // eslint-disable-next-line no-alert
+      !window.confirm(
+        `Turn off "${model.name || model.id}"? Nobody will be able to use it, including in existing chats, until it is turned on again.`
+      )
+    ) {
+      return;
+    }
+    setToggling(true);
+    try {
+      await workflow.setEnabled({ model, isEnabled: !isEnabled });
+    } finally {
+      setToggling(false);
+    }
+  };
+
   const handleDelete = () => {
     if (workflow?.delete && window.confirm(`Delete model "${model.name || model.id}"?`)) {
       workflow.delete({ model });
@@ -124,6 +146,14 @@ const AiModelDetailPanel = (props: AiModelDetailPanelProps) => {
         </Box>
 
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+          <Button
+            size="small"
+            startIcon={<Icon>{isEnabled ? 'block' : 'check_circle'}</Icon>}
+            onClick={handleToggleEnabled}
+            disabled={toggling}
+          >
+            {isEnabled ? 'Disable' : 'Enable'}
+          </Button>
           <Button size="small" variant="contained" startIcon={<Icon>edit</Icon>} onClick={handleEdit}>
             Edit
           </Button>

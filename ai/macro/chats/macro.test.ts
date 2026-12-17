@@ -44,7 +44,7 @@ describe('ChatsMacro', () => {
           return { sendMessage: mockSendMessage, resolveConversationBudget: mockResolveBudget };
         }
         if (id.startsWith('reactor.ReactorProviderService')) {
-          return { getProviders: mockGetProviders };
+          return { getUsableProviders: mockGetProviders };
         }
         return null;
       }),

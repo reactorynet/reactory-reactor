@@ -189,4 +189,20 @@ describe('AI provider forms', () => {
     expect((AiProviderEditForm.schema as any).required).toEqual(['name']);
     expect((AiProviderCreateForm.schema as any).required).toEqual(['id', 'name']);
   });
+
+  it('lets an administrator type any role, such as GOOGLE_GEMINI', () => {
+    // It offered only USER and ADMIN, so no other role could be set.
+    const roles = (AiProviderEditForm.schema as any).properties.roles;
+    expect(roles.items).toEqual({ type: 'string' });
+    expect(roles.default).toEqual(['USER']);
+    expect((AiProviderEditForm.uiSchema as any).roles['ui:widget']).toBe('ChipArrayWidget');
+    expect(AiProviderEditForm.roles).toEqual(['ADMIN']);
+    expect(AiProviderCreateForm.roles).toEqual(['ADMIN']);
+  });
+
+  it('can turn a provider off from its detail panel, sending only that', () => {
+    const source = (id: string) => (AiProvidersGridForm.modules || []).find((m: any) => m.id === id)?.src as string;
+    expect(source('reactor.AiProviderDetailPanel@1.0.0')).toContain('setEnabled');
+    expect(source('reactor.AiProviderWorkflow@1.0.0')).toMatch(/input:\s*\{\s*isEnabled:\s*args\.isEnabled\s*\}/);
+  });
 });

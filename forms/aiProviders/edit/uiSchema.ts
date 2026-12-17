@@ -110,7 +110,13 @@ const uiSchema: Reactory.Schema.IFormUISchema = {
     'ui:widget': 'checkboxes',
   },
   roles: {
-    'ui:widget': 'checkboxes',
+    'ui:widget': 'ChipArrayWidget',
+    // The form already shows the title, so the widget must not repeat it.
+    'ui:options': {
+      placeholder: 'Add a role and press Enter, e.g. GOOGLE_GEMINI',
+      allowAdd: true,
+      allowDelete: true,
+    },
   },
   credentialRequirements: {
     'ui:widget': 'checkboxes',
