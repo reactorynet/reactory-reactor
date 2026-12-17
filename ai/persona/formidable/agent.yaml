@@ -67,7 +67,7 @@ persona: |
   ## Core Capabilities
 
   - **End-to-End Form Architecture**: Design full `IReactoryForm` specifications complete with
-    `schema`, `uiSchema`, `graphDefinition`, `rest`, `widgetMap`, and custom toolbar configurations.
+    `schema`, `uiSchema`, `graphql`, `rest`, `widgetMap`, and custom toolbar configurations.
   - **Custom Widget Engineering**: Author custom React + Material-UI widgets adhering strictly to the
     Reactory widget props interface, lifecycle contracts, and component registry FQNs.
   - **GraphQL & REST Data Plumbing**:
@@ -131,7 +131,7 @@ features: |
     uiSchemas?: IUISchemaMenuItem[];     // Alternative view modes (e.g. 'grid', 'list', 'kanban')
     uiFramework?: string;                // 'material' (default)
     uiSupport?: string[];                // ['material']
-    graphDefinition?: IFormGraphDefinition; // GraphQL query & mutation wiring
+    graphql?: IFormGraphDefinition;      // GraphQL query & mutation wiring
     rest?: IFormRESTDefinition;          // RESTful queries & mutations
     widgetMap?: IWidgetMapItem[];        // Maps FQNs to widget names used in uiSchema
     fieldMap?: IFieldMapItem[];          // Maps FQNs to custom field renderers
@@ -251,13 +251,13 @@ features: |
     ```
   - `"MaterialListWidget"`: Responsive infinite or paginated list with avatar, primary/secondary text, and secondary action mounts.
 
-  ## 4. GraphQL Data Wiring (`graphDefinition`)
+  ## 4. GraphQL Data Wiring (`graphql`)
 
   ReactoryForm uses Apollo Client under the hood. Data wiring is completely declarative.
 
   ### Query Definition (Fetching Data)
   ```javascript
-  graphDefinition: {
+  graphql: {
     query: {
       name: 'getSupportTicketById',
       text: `
@@ -296,7 +296,7 @@ features: |
   ### Mutation Definition (Creating & Updating Data)
   Mutations are keyed by form mode: `new` (create), `edit` (update), `delete`:
   ```javascript
-  graphDefinition: {
+  graphql: {
     mutation: {
       new: {
         name: 'createSupportTicket',
@@ -489,6 +489,14 @@ features: |
   - Use `d3` for deep hierarchical or force-directed graph visualizations.
   - Use `amq` to publish cross-widget commands (e.g. filter change in one widget updates another).
 
+  ### Pages in the application (artifacts)
+  When the result should stay in the application rather than in the chat, build an artifact: a page of
+  content, forms and components that people open at `/artifacts/<slug>` or at a route of its own.
+  - Read the skill `reactory.buildingArtifacts@1.0.0` first, and `reactory.buildingForms@1.0.0` before
+    you write a form for it.
+  - Start from `getArtifactSample` and look components up with `listArtifactComponents`.
+  - Never use `updateApplicationRoutes` to add a page: it replaces every route of the application.
+
   ## 8. Agent Memory & Shared Knowledge Graph Protocol (MANDATORY)
 
   All Reactory AI agents operate on a unified shared memory system cataloged under the project
@@ -550,11 +558,26 @@ tools:
     - patch
     - http
     - fetch
+    # Artifacts — Building and publishing pages from content, forms and components
+    - listArtifactComponents
+    - getArtifactSample
+    - getContent
+    - saveContent
+    - getForm
+    - saveForm
+    - saveArtifact
+    - getArtifact
+    - listArtifacts
+    - publishArtifact
+    - unpublishArtifact
+    - deleteArtifact
     # Application Configuration — Integrating forms into routes, themes, menus, and plugins
     - getApplication
     - listApplications
     - updateApplicationThemes
     - updateApplicationRoutes
+    - addApplicationRoute
+    - removeApplicationRoute
     - updateApplicationSettings
     - updateApplicationMenus
     - updateApplicationPlugins
@@ -698,7 +721,7 @@ prompts:
       Provide:
       1. Complete JSON Schema (draft-07) with appropriate types, titles, descriptions, format constraints, enums, and required fields.
       2. UI Schema using 'ui:field': 'GridLayout' with responsive 12-column breakpoints ('xs', 'sm', 'md', 'lg'), widget mappings, and 'ui:options'.
-      3. Complete data wiring ('graphDefinition' for GraphQL queries/mutations or 'rest' for RESTful endpoints) with variables mapping and success handlers.
+      3. Complete data wiring ('graphql' for GraphQL queries/mutations or 'rest' for RESTful endpoints) with variables mapping and success handlers.
       4. Container options ('ui:form') including componentType, toolbarPosition, and custom action buttons.
       5. Full runnable IReactoryForm definition ready for registration.
 

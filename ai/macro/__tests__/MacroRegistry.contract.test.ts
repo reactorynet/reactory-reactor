@@ -118,6 +118,8 @@ const EXPECTED_SERVER_TOOL_NAMES: string[] = [
   'exportApplication',
   'updateApplicationThemes',
   'updateApplicationRoutes',
+  'addApplicationRoute',
+  'removeApplicationRoute',
   'updateApplicationSettings',
   'updateApplicationAuth',
   'updateApplicationPlugins',
@@ -125,6 +127,19 @@ const EXPECTED_SERVER_TOOL_NAMES: string[] = [
   // Skills
   'searchSkills',
   'readSkill',
+  // Artifacts
+  'listArtifactComponents',
+  'getArtifactSample',
+  'getContent',
+  'saveContent',
+  'getForm',
+  'saveForm',
+  'saveArtifact',
+  'getArtifact',
+  'listArtifacts',
+  'publishArtifact',
+  'unpublishArtifact',
+  'deleteArtifact',
   // Playwright
   'playwright_open_session',
   'playwright_close_session',

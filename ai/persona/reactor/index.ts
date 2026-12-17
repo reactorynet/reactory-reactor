@@ -43,6 +43,19 @@ const REACTOR_TOOL_INCLUDES = [
   // skills
   'readSkill',
   'searchSkills',
+  // artifacts: pages built from content, forms and components
+  'listArtifactComponents',
+  'getArtifactSample',
+  'getContent',
+  'saveContent',
+  'getForm',
+  'saveForm',
+  'saveArtifact',
+  'getArtifact',
+  'listArtifacts',
+  'publishArtifact',
+  'unpublishArtifact',
+  'deleteArtifact',
   // System graph traversal tools
   'catalogProject',
   'deleteProject',
