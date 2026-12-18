@@ -338,6 +338,66 @@ describe("ReactorConversationService - client tool call lifecycle", () => {
       expect(service.mirrorToolCallStatus).not.toHaveBeenCalled();
     });
 
+    /**
+     * Observed live 2026-12-18: the chat's page was reloaded mid-turn, the turn paused on
+     * a `component` call nobody received, and the chat was reopened six minutes later.
+     * The reopened page asked for its pending calls, ready to run the call and resume
+     * the turn, but this query failed the call first: the side panel stayed empty and
+     * the turn stopped with nothing to resume it. A call the turn is still paused on has
+     * been told to nobody, so a browser asking for it, however late, gets it.
+     */
+    it("hands an overdue call the turn is still paused on to the reconnecting browser", async () => {
+      build({ ageMs: 6 * 60_000 });
+      await pauseTurn();
+
+      const pending = await service.getPendingClientToolCalls({
+        chatSessionId: conversationId,
+      });
+
+      expect(pending).toHaveLength(1);
+      expect(pending[0]).toMatchObject({ toolCallId: CALL_ID, toolName: TOOL_NAME, expired: true, parked: true });
+      // Nothing was failed: the placeholder still stands and the status is untouched.
+      expect(toolRowsFor(CALL_ID)[0].content).toContain(placeholderMarker);
+      expect(service.mirrorToolCallStatus).not.toHaveBeenCalled();
+      expect(service.sessionLog).toHaveBeenCalledWith(
+        "info",
+        expect.stringMatching(/handing 1 overdue client tool call\(s\) to the reconnecting client/),
+        expect.objectContaining({ toolCalls: [expect.objectContaining({ toolCallId: CALL_ID })] }),
+        conversationId,
+        PERSONA
+      );
+
+      // The browser runs the call and reports it: the late result is the answer, not a
+      // duplicate of a timeout.
+      const late = await service.completeClientToolCalls({
+        chatSessionId: conversationId,
+        personaId: PERSONA,
+        continueProcessing: false,
+        results: [{ toolCallId: CALL_ID, toolName: TOOL_NAME, result: '{"rendered":true}' }],
+      });
+
+      expect(late.__typename).toBe("ReactorChatMessage");
+      const rows = toolRowsFor(CALL_ID);
+      expect(rows).toHaveLength(1);
+      expect(rows[0].content).toContain("rendered");
+      expect(rows[0].content).not.toMatch(/timed out/i);
+    });
+
+    it("still fails an overdue call once the conversation has moved past it", async () => {
+      // The control: a later user message means the turn is no longer paused on the call.
+      build({ ageMs: 10 * 60_000 });
+      await pauseTurn();
+      messages.push({ id: new ObjectId().toString(), role: "user", content: "next question", timestamp: new Date() });
+
+      const pending = await service.getPendingClientToolCalls({
+        chatSessionId: conversationId,
+      });
+
+      expect(pending).toEqual([]);
+      expect(toolRowsFor(CALL_ID)[0].content).toMatch(/timed out/i);
+      expect(service.mirrorToolCallStatus).toHaveBeenCalledWith(conversationId, CALL_ID, "error");
+    });
+
     it("reports age and expiry per pending call rather than enforcing silently", async () => {
       build({ ageMs: 5_000 });
       await pauseTurn();
