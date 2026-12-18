@@ -529,6 +529,12 @@ export interface IPendingClientToolCall {
   ageMs: number | null;
   /** True when the call has outlived the configured client-tool deadline. */
   expired: boolean;
+  /**
+   * True while the turn is still paused on this call: its assistant message is the
+   * latest turn in the transcript, with only tool rows after it. Nothing has carried
+   * the conversation past the call, so the model has not been told anything about it.
+   */
+  parked: boolean;
 }
 
 @service({
@@ -9286,6 +9292,11 @@ export default class ReactorConversationService
     // already answered (see the duplicate guard in the loop below) instead of writing a
     // second result row for the same call id.
     //
+    // A call the turn is still paused on is kept (`keepParked`): its late result is the
+    // answer the pause was waiting for, and the model has been told nothing yet. Failing
+    // it here would refuse the result of a browser that reopened the chat and ran the
+    // call, and leave the turn stopped. See `getPendingClientToolCalls`.
+    //
     // Warned and swallowed: a reconciler failure must not stop a result the browser has
     // already produced from being recorded. The worst case is the old behaviour — the
     // deadline simply is not applied on this request.
@@ -9293,7 +9304,8 @@ export default class ReactorConversationService
       const expired = await this.reconcileExpiredClientToolCallsWithin(
         conversation as any,
         chatSessionId,
-        personaId
+        personaId,
+        { keepParked: true }
       );
       if (expired.length > 0) {
         this.sessionLog(
@@ -11095,6 +11107,14 @@ export default class ReactorConversationService
     // has since been told failed. Failure here is warned and swallowed — a
     // reconciler hiccup must not take out the replay surface that repairs the
     // session.
+    //
+    // Except a call the turn is still paused on (`keepParked`). Nothing has moved
+    // the conversation past it and the model has been told nothing, so the browser
+    // asking now is the answer the pause was waiting for, however late. Observed
+    // live 2026-12-18: a page reloaded mid-turn reopened the chat six minutes after
+    // a `component` call was forwarded; failing it here left the side panel empty
+    // and the turn stopped, with nothing to resume it. Handed over instead, the
+    // browser runs it, reports it and continues the turn.
     try {
       // `personaId` is taken from the conversation, not from the caller. This method
       // (the replay surface a reconnecting browser asks) has no personaId in its
@@ -11109,7 +11129,8 @@ export default class ReactorConversationService
       const expired = await this.reconcileExpiredClientToolCallsWithin(
         conversation as any,
         chatSessionId,
-        reconcilePersonaId
+        reconcilePersonaId,
+        { keepParked: true }
       );
       if (expired.length > 0) {
         this.sessionLog(
@@ -11136,6 +11157,19 @@ export default class ReactorConversationService
     // second read is what sees them. One extra transcript read on a recovery path is
     // cheaper than a pending list that contradicts the transcript.
     const { pending } = await this.readClientToolState(conversation as any, chatSessionId);
+    const overdue = pending.filter((call) => call.expired && call.parked);
+    if (overdue.length > 0) {
+      this.sessionLog(
+        "info",
+        `[getPendingClientToolCalls] handing ${overdue.length} overdue client tool call(s) to the reconnecting client: the turn is still paused on them`,
+        {
+          conversationId: chatSessionId,
+          toolCalls: overdue.map((c) => ({ toolName: c.toolName, toolCallId: c.toolCallId, ageMs: c.ageMs })),
+        },
+        chatSessionId,
+        (conversation as any)?.personaId
+      );
+    }
     return pending;
   }
 
@@ -11181,7 +11215,16 @@ export default class ReactorConversationService
     const timeoutMs = clientToolTimeoutMs();
     const pending: IPendingClientToolCall[] = [];
 
-    for (const message of messages as any[]) {
+    // The latest message that is not a tool row. A call on that message is one the turn
+    // is still paused on: no user message, and no later assistant turn, has moved the
+    // conversation past it.
+    let latestTurnIndex = -1;
+    (messages as any[]).forEach((message, index) => {
+      if (message?.role !== "tool") latestTurnIndex = index;
+    });
+
+    for (let index = 0; index < messages.length; index++) {
+      const message = (messages as any[])[index];
       if (message?.role !== "assistant" || !Array.isArray(message?.tool_calls)) {
         continue;
       }
@@ -11206,6 +11249,7 @@ export default class ReactorConversationService
           createdAt: createdAtMs === null ? null : new Date(createdAtMs).toISOString(),
           ageMs,
           expired: ageMs !== null && ageMs > timeoutMs,
+          parked: index === latestTurnIndex,
         });
       }
     }
@@ -11420,14 +11464,23 @@ export default class ReactorConversationService
     }
   }
 
+  /**
+   * `keepParked` spares calls the turn is still paused on (see `IPendingClientToolCall.parked`).
+   * The browser's own paths set it: a browser asking for its pending calls, or reporting a
+   * result, is the one party that can still answer such a call, and the model has not been
+   * told anything about it yet. Failing the call there leaves the turn stopped with nobody to
+   * resume it. The turn boundary does not set it: a new user message moves the conversation
+   * past the call, so it is failed there as before.
+   */
   private async reconcileExpiredClientToolCallsWithin(
     conversation: any,
     conversationId: string,
     personaId?: string,
+    options?: { keepParked?: boolean },
   ): Promise<Array<{ toolCallId: string; toolName: string; ageMs: number }>> {
     const timeoutMs = clientToolTimeoutMs();
     const { pending } = await this.readClientToolState(conversation, conversationId);
-    const expired = pending.filter((call) => call.expired);
+    const expired = pending.filter((call) => call.expired && !(options?.keepParked && call.parked));
 
     const closed: Array<{ toolCallId: string; toolName: string; ageMs: number }> = [];
 
