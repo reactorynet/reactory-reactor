@@ -141,6 +141,19 @@ export function isAwsCredentialError(error: any): boolean {
 }
 
 /**
+ * True when Bedrock refused a replayed Claude thinking block. A block's signature is bound to
+ * the conversation that produced it (system prompt, tools and every earlier message), so it is
+ * refused once that prefix has changed ("The block is bound to a different conversation"), and
+ * when it cannot be read at all.
+ */
+export function isThinkingBindingError(error: any): boolean {
+  if (`${error?.name ?? ""}` !== "ValidationException" && error?.$metadata?.httpStatusCode !== 400) return false;
+  return /`?(signature|data)`? in `?(redacted_)?thinking`? block|bound to a different conversation/i.test(
+    `${error?.message ?? ""}`,
+  );
+}
+
+/**
  * An admin-readable message for a Bedrock or credential error, naming the
  * region and model and, for credential errors, how to fix them.
  */
