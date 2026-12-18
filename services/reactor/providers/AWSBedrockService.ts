@@ -44,6 +44,7 @@ import {
   describeBedrockError,
   getBedrockRuntimeClient,
   isAwsCredentialError,
+  isThinkingBindingError,
   resolveBedrockConnectionSettings,
   type BedrockConnectionSettings,
 } from "./bedrockClient";
@@ -213,6 +214,11 @@ class AWSBedrockService extends AIProviderBase {
   streamingMode: StreamingMode = StreamingMode.NONE;
   streamingSessionManager: StreamingSessionManager;
   streamingTransportManager: StreamingTransportManager;
+  /**
+   * The user turn getAIResponse added to the history for the current chat call. A retry of
+   * that call finds it at the end of the history and does not add it again.
+   */
+  private pendingUserTurn?: ReactorConversationHistoryItem;
 
   constructor(props: any, context: Reactory.Server.IReactoryContext) {
     super(props, context);
@@ -562,6 +568,74 @@ class AWSBedrockService extends AIProviderBase {
   }
 
   /**
+   * Removes reasoning blocks in place, from the assistant turns before the latest user turn
+   * ("earlier") or from every turn ("all"). The latest user turn is the last user message with
+   * something other than tool results: the turns after it are the current tool round. True when
+   * it removed a block.
+   */
+  private removeReasoningInPlace(messages: Message[], scope: "earlier" | "all"): boolean {
+    let end = messages.length;
+    if (scope === "earlier") {
+      end = 0;
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const msg = messages[i];
+        if (msg.role === "user" && (msg.content || []).some((b: any) => !b?.toolResult)) {
+          end = i;
+          break;
+        }
+      }
+    }
+    let removed = false;
+    for (let i = 0; i < end; i++) {
+      const msg = messages[i];
+      if (msg.role !== "assistant") continue;
+      const content = (msg.content || []).filter((b: any) => !b?.reasoningContent);
+      if (content.length !== (msg.content || []).length) {
+        messages[i] = { ...msg, content };
+        removed = true;
+      }
+    }
+    return removed;
+  }
+
+  /**
+   * Sends a request built from `messages`, recovering from a refused thinking block.
+   *
+   * Claude's thinking blocks are bound to the conversation that produced them: the system
+   * prompt, the tools and every message before the block. When that prefix changed since (an
+   * edited or added earlier turn, attachments that moved to the latest turn, a compaction, a
+   * new persona prompt), Bedrock refuses the request before any output. Removing a leading run
+   * of thinking blocks keeps the rest valid, so this retries without the earlier turns'
+   * reasoning, and then without any. The removal is made in `messages` itself, so later rounds
+   * of a tool loop send what was accepted.
+   */
+  private async sendWithThinkingRecovery<T>(messages: Message[], send: () => Promise<T>): Promise<T> {
+    try {
+      return await send();
+    } catch (error) {
+      if (!isThinkingBindingError(error)) throw error;
+      let refused: any = error;
+      for (const scope of ["earlier", "all"] as const) {
+        if (!this.removeReasoningInPlace(messages, scope)) continue;
+        this.context.warn(
+          `Amazon Bedrock refused replayed thinking blocks; retrying without the reasoning of ${
+            scope === "earlier" ? "earlier turns" : "any turn"
+          }`,
+          { error: refused?.message, modelId: this.modelId, conversationId: this.chatState?.id },
+          "AWSBedrockService.sendWithThinkingRecovery",
+        );
+        try {
+          return await send();
+        } catch (retryError) {
+          if (!isThinkingBindingError(retryError)) throw retryError;
+          refused = retryError;
+        }
+      }
+      throw refused;
+    }
+  }
+
+  /**
    * Rewrites tool blocks as text. Converse refuses `toolUse`/`toolResult`
    * blocks in a request that declares no tools, which is the case when tools
    * are switched off for a turn that follows tool use.
@@ -809,8 +883,8 @@ class AWSBedrockService extends AIProviderBase {
 
     for (let iteration = 0; iteration < maxToolIterations; iteration++) {
       iterations = iteration + 1;
-      const response: ConverseCommandOutput = await this.bedrockClient.send(
-        new ConverseCommand(this.buildConverseInput(messages, persona, providerConfig)),
+      const response: ConverseCommandOutput = await this.sendWithThinkingRecovery(messages, () =>
+        this.bedrockClient.send(new ConverseCommand(this.buildConverseInput(messages, persona, providerConfig))),
       );
 
       const turn = this.readUsage(response.usage);
@@ -936,8 +1010,10 @@ class AWSBedrockService extends AIProviderBase {
       });
     }
 
-    const input: ConverseStreamCommandInput = this.buildConverseInput(messages, persona, providerConfig);
-    const response = await this.bedrockClient.send(new ConverseStreamCommand(input));
+    const response = await this.sendWithThinkingRecovery(messages, () => {
+      const input: ConverseStreamCommandInput = this.buildConverseInput(messages, persona, providerConfig);
+      return this.bedrockClient.send(new ConverseStreamCommand(input));
+    });
     if (!response.stream) throw new AIProviderError("Amazon Bedrock returned no stream");
 
     let text = "";
@@ -1215,16 +1291,23 @@ class AWSBedrockService extends AIProviderBase {
     }
 
     if (role === "user") {
-      // A retry of this turn (see chat) must not add the message a second time.
-      const last: any = this.chatState.history[this.chatState.history.length - 1];
-      if (!(last?.role === "user" && last.content === message)) {
-        this.chatState.history.push({
+      // A retry of this turn (see chat) must not add the message a second time. Match the
+      // turn by identity, not by its text: an earlier saved turn with the same text (a send
+      // that failed and was sent again) is a real message, and leaving this one out sends a
+      // transcript the next turn does not repeat. Claude's thinking blocks are bound to the
+      // messages before them, so Bedrock then refuses the next turn.
+      const history = this.chatState.history;
+      const pending = this.pendingUserTurn;
+      if (!(pending && history[history.length - 1] === pending && pending.content === message)) {
+        const turn = {
           id: new ObjectId(),
           role: "user",
           content: message,
           timestamp: new Date(),
           tool_results: [],
-        } as ReactorConversationHistoryItem);
+        } as ReactorConversationHistoryItem;
+        history.push(turn);
+        this.pendingUserTurn = turn;
       }
 
       if (this.streamingMode === StreamingMode.SSE) {
@@ -1275,6 +1358,7 @@ class AWSBedrockService extends AIProviderBase {
     let lastError: any;
     let maxRetries = 2;
     this.streamingMode = streamingMode;
+    this.pendingUserTurn = undefined;
 
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       try {
