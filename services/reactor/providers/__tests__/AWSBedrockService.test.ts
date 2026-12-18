@@ -504,13 +504,28 @@ describe("AWSBedrockService: non-streaming turn", () => {
   });
 
   it("does not add the user's message twice when the turn is retried", async () => {
+    // chat() retries getAIResponse after a failed attempt that already added the turn.
     const svc = createService();
-    sendWith(svc, textResponse("one"), textResponse("two"));
-    await svc.getAIResponse("hello", "user");
-    svc.chatState.history.pop(); // as if the first attempt failed after appending the user turn
-    svc.chatState.history.push({ role: "user", content: "hello" });
+    const send = sendWith(svc, Object.assign(new Error("Rate exceeded"), { name: "ThrottlingException" }), textResponse("two"));
+    await expect(svc.getAIResponse("hello", "user")).rejects.toThrow("Rate exceeded");
     await svc.getAIResponse("hello", "user");
     expect(svc.chatState.history.filter((h: any) => h.role === "user")).toHaveLength(1);
+    expect(send.mock.calls[1][0].input.messages[0].content).toEqual([{ text: "hello" }]);
+  });
+
+  it("REPRODUCTION: keeps a turn whose text repeats an earlier saved turn", async () => {
+    // A send failed after its turn was saved, and the user sent the same text again. The
+    // conversation service leaves the in-flight turn out of the loaded history and the provider
+    // adds it. Matching by text dropped it, so this request carried two copies and the next
+    // turn, loaded from the store, three: a changed prefix under the reply's thinking block.
+    const svc = createService();
+    svc.chatState.history = [{ id: new ObjectId(), role: "user", content: "What is your purpose?" }];
+    const send = sendWith(svc, textResponse("I'm Reactor."));
+    await svc.getAIResponse("What is your purpose?", "user");
+    expect(send.mock.calls[0][0].input.messages[0].content).toEqual([
+      { text: "What is your purpose?" },
+      { text: "What is your purpose?" },
+    ]);
   });
 });
 
@@ -693,6 +708,133 @@ describe("AWSBedrockService: streaming turn", () => {
     const failure = Object.assign(new Error("throttled"), { name: "ThrottlingException" });
     sendWith(svc, { stream: events([{ contentBlockDelta: { contentBlockIndex: 0, delta: { text: "a" } } }, { throttlingException: failure }]) });
     await expect(svc.getAIResponse("q", "user")).rejects.toBe(failure);
+  });
+});
+
+describe("AWSBedrockService: replayed thinking blocks", () => {
+  // The message Bedrock returned for a Claude Opus 5.5 turn whose earlier transcript changed.
+  const bindingError = () =>
+    Object.assign(
+      new Error(
+        "The model returned the following errors: messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation. Remove the block, or set `thinking.block_binding.prefix_mismatch_behavior` to \"drop_block\". That setting requires the `thinking-binding-controls-2026-08-01` value in the `anthropic-beta` header. This request has content before this block that was not present when it was created, first at `messages.0.content.0`.",
+      ),
+      { name: "ValidationException", $metadata: { httpStatusCode: 400 } },
+    );
+
+  const thinking = (thought: string) => [{ type: "thinking", thinking: thought, signature: `sig-${thought}` }];
+
+  function claudeService() {
+    const svc = createService("eu.anthropic.claude-opus-test");
+    svc.findModelConfig = () => ({ thinking: { mode: "adaptive" } });
+    return svc;
+  }
+
+  /** A fake send that records each request's messages as sent, before later changes. */
+  function recordingSend(svc: any, ...responses: any[]) {
+    const sent: any[] = [];
+    const send = jest.fn(async (command: any) => {
+      sent.push(JSON.parse(JSON.stringify(command.input.messages)));
+      const response = responses.shift();
+      if (response instanceof Error) throw response;
+      return response;
+    });
+    svc.bedrockClient = { send };
+    return { send, sent };
+  }
+
+  const reasoningOf = (messages: any[]) =>
+    messages.map((m: any) => (m.content || []).filter((b: any) => b.reasoningContent).length);
+
+  it("recognises Bedrock's refusal of a replayed thinking block, and nothing else", () => {
+    const { isThinkingBindingError } = jest.requireActual("../bedrockClient");
+    expect(isThinkingBindingError(bindingError())).toBe(true);
+    expect(
+      isThinkingBindingError(Object.assign(new Error("messages.3.content.0: Invalid `data` in `redacted_thinking` block"), { name: "ValidationException" })),
+    ).toBe(true);
+    expect(isThinkingBindingError(Object.assign(new Error("model id is invalid"), { name: "ValidationException" }))).toBe(false);
+    expect(isThinkingBindingError(Object.assign(new Error("bound to a different conversation"), { name: "ThrottlingException" }))).toBe(false);
+  });
+
+  it("retries without the earlier turns' reasoning and answers the turn", async () => {
+    const svc = claudeService();
+    svc.chatState.history = [
+      { role: "user", content: "What is your purpose?" },
+      { role: "assistant", content: "I'm Reactor.", thinking_blocks: thinking("t1") },
+    ];
+    const { send, sent } = recordingSend(svc, bindingError(), textResponse("Here is the artifact."));
+    const completion = await svc.getAIResponse("Create a sample artifact", "user");
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(reasoningOf(sent[0])).toEqual([0, 1, 0]);
+    expect(reasoningOf(sent[1])).toEqual([0, 0, 0]);
+    expect(sent[1][1].content).toEqual([{ text: "I'm Reactor." }]);
+    expect(completion.choices[0].message.content).toBe("Here is the artifact.");
+    expect(svc.context.warn).toHaveBeenCalledWith(
+      expect.stringMatching(/retrying without the reasoning of earlier turns/),
+      expect.objectContaining({ error: expect.stringMatching(/bound to a different conversation/) }),
+      expect.any(String),
+    );
+  });
+
+  it("keeps the current tool round's reasoning, and the removal, for the rest of the loop", async () => {
+    const svc = claudeService();
+    svc.chatState.history = [
+      { role: "user", content: "hi" },
+      { role: "assistant", content: "Hello.", thinking_blocks: thinking("t1") },
+    ];
+    const toolTurn = {
+      output: {
+        message: {
+          role: "assistant",
+          content: [
+            { reasoningContent: { reasoningText: { text: "need weather", signature: "sig-t2" } } },
+            { toolUse: { toolUseId: "c1", name: "get_weather", input: { city: "Oslo" } } },
+          ],
+        },
+      },
+      stopReason: "tool_use",
+      usage: { inputTokens: 10, outputTokens: 5 },
+    };
+    const { sent } = recordingSend(svc, bindingError(), toolTurn, textResponse("3C in Oslo."));
+    await svc.getAIResponse("weather in Oslo?", "user");
+    expect(sent).toHaveLength(3);
+    // The retry and the next round of the loop leave out the earlier turn's reasoning,
+    // and the next round sends the reasoning that came with its tool call.
+    expect(reasoningOf(sent[1])).toEqual([0, 0, 0]);
+    expect(reasoningOf(sent[2])).toEqual([0, 0, 0, 1, 0]);
+  });
+
+  it("drops all reasoning when the earlier turns were not the cause, and stops there", async () => {
+    const svc = claudeService();
+    svc.streamingMode = StreamingMode.SSE;
+    // A continuation: the current tool round's reasoning is replayed with its call.
+    svc.chatState.history = [
+      { role: "user", content: "weather in Oslo?" },
+      {
+        role: "assistant",
+        content: "",
+        thinking_blocks: thinking("t1"),
+        tool_calls: [{ id: "c1", type: "function", function: { name: "get_weather", arguments: '{"city":"Oslo"}' } }],
+      },
+      { role: "tool", content: "", tool_call_id: "c1", tool_results: [{ tool_call_id: "c1", content: "3C" }] },
+    ];
+    async function* events(list: any[]) {
+      for (const event of list) yield event;
+    }
+    const { send, sent } = recordingSend(
+      svc,
+      bindingError(),
+      { stream: events([{ contentBlockDelta: { contentBlockIndex: 0, delta: { text: "3C." } } }]) },
+    );
+    await svc.getAIResponse("", "tool");
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(reasoningOf(sent[0])).toEqual([0, 1, 0]);
+    expect(reasoningOf(sent[1])).toEqual([0, 0, 0]);
+
+    // Refused with nothing left to remove: the error stands.
+    const plain = claudeService();
+    const again = recordingSend(plain, bindingError());
+    await expect(plain.getAIResponse("hi", "user")).rejects.toThrow(/bound to a different conversation/);
+    expect(again.send).toHaveBeenCalledTimes(1);
   });
 });
 
