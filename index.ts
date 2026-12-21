@@ -69,6 +69,9 @@ const ReactorModule: Reactory.Server.IReactoryModule = {
   },
   description: 'Reactory Reactor Module',
   roles: [
+    // Chrome Browser Bridge: grants the chrome_* tools and the pairing page
+    // without the broader developer roles.
+    'CHROME_USER',
     'FORM_DEVELOPER',
     'PROJECT_REPORTER',
     'SUPERADMIN',

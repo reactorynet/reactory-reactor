@@ -32,6 +32,7 @@ import { StreamingTransportManager } from "./reactor/StreamingTransportManager";
 import { ShellSessionManager } from "./reactor/ShellSessionManager";
 import MCPRegistryService from "./mcp/MCPRegistryService";
 import ReactorPlaywrightService from "./playwright/ReactorPlaywrightService";
+import ReactorChromeBridgeService from "./chrome/ReactorChromeBridgeService";
 import PersonaLoaderService from "@reactory/server-modules/reactory-reactor/ai/persona/loader/persona-loader";
 // Durable agent continuation (REACTORY-302016408). Registered like every other
 // reactor service; `lifeCycle` stays at the decorator default (`instance`) so the
@@ -76,6 +77,7 @@ export default [
   StreamingTransportManager,
   ShellSessionManager,
   ReactorPlaywrightService,
+  ReactorChromeBridgeService,
   MarkdownProjectProcessor,
   // Dependency-graph programme reconciler (REACTORY-302016408).
   WorkflowProgrammeService,

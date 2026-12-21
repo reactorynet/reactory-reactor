@@ -28,6 +28,7 @@ import ReactorConversationMessage from './ReactorConversationMessage';
 import ReactorAiFailure from './ReactorAiFailure';
 import AgentContinuationModel, { generateCorrelationKey } from './AgentContinuation';
 import WorkflowProgrammeModel from './WorkflowProgramme';
+import ChromeBridgeDeviceModel from './ChromeBridgeDevice';
 // Type-only re-export: `export type` is erased, so no runtime binding is emitted
 // for these under babel/isolatedModules.
 export type {
@@ -155,6 +156,9 @@ export {
   // Programme reconciler state (models/WorkflowProgramme.ts) — internal to
   // `reactor.WorkflowProgrammeService@1.0.0`, like the continuation record above.
   WorkflowProgrammeModel,
+  // Chrome Browser Bridge device registry (models/ChromeBridgeDevice.ts) —
+  // internal to `reactor.ReactorChromeBridgeService@1.0.0`.
+  ChromeBridgeDeviceModel,
 };
 
 export default [
