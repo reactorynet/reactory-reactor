@@ -30,7 +30,6 @@ const issuePairingCode = mockService.issuePairingCode;
 const pairDevice = mockService.pairDevice;
 const listDevices = mockService.listDevices;
 const revokeDevice = mockService.revokeDevice;
-const listSessions = mockService.listSessions;
 
 function makeApp() {
   const routes: Record<string, any> = {};
