@@ -14,6 +14,7 @@ import GraphMacros from './graph';
 import DataMacros from './data';
 import ModuleMacros from './develop/module';
 import PlaywrightMacros from './playwright';
+import ChromeMacros from './chrome';
 import SkillsMacros from './skills';
 import ArtifactMacros from './artifacts';
 import SupportMacros, {
@@ -138,6 +139,7 @@ export const MacroRegistry: MacroComponentDefinition<unknown>[] = [
   ...DataMacros,
   ...ModuleMacros,
   ...PlaywrightMacros,
+  ...ChromeMacros,
   ...SkillsMacros,
   ...ArtifactMacros,
   ...SupportMacros,

@@ -860,6 +860,45 @@ const env = [
     description: 'AI provider API key in the Reactor application settings.',
     secret: true,
   },
-];
+
+  // Chrome Browser Bridge (chrome_* tools).
+  {
+    key: 'REACTORY_CHROME_EXTENSION_URL',
+    description:
+      'Install link for the Reactory Browser Bridge extension, shown on the Chrome Bridge pairing page. Leave empty to hide the link.',
+    defaultValue: '',
+  },
+  {
+    key: 'REACTORY_CHROME_ALLOWED_URL_PATTERNS',
+    description:
+      'Comma-separated URL patterns the Chrome bridge may navigate to (e.g. https://*.reactory.net/*). Empty means no allowlist.',
+    defaultValue: '',
+  },
+  {
+    key: 'REACTORY_CHROME_BLOCKED_URL_PATTERNS',
+    description:
+      'Comma-separated URL patterns the Chrome bridge must always refuse. Defaults to chrome://, chrome-extension://, devtools://, view-source: and file:',
+  },
+  {
+    key: 'REACTORY_CHROME_MAX_ATTACHED_TABS',
+    description: 'Maximum number of tabs the Chrome bridge extension may attach a debugger to at once.',
+    defaultValue: '5',
+  },
+  {
+    key: 'REACTORY_CHROME_MAX_LEASES_PER_USER',
+    description: 'Maximum number of open Chrome bridge sessions (leases) a user may hold at once.',
+    defaultValue: '1',
+  },
+  {
+    key: 'REACTORY_CHROME_IDLE_TIMEOUT_MS',
+    description: 'A Chrome bridge session with no activity for this long is closed and its tabs detached.',
+    defaultValue: '900000',
+  },
+
+  {
+    key: 'REACTORY_CHROME_MAX_COMMANDS_PER_MINUTE',
+    description: 'Maximum Chrome bridge commands per minute on one device (sliding window). Extra commands are refused with RATE_LIMITED.',
+    defaultValue: '300',
+  },];
 
 export default env;
