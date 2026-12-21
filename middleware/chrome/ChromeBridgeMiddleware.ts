@@ -15,6 +15,20 @@ export const CHROME_BRIDGE_ROUTE = '/reactor-chrome/bridge';
 let servicePromise: Promise<ReactorChromeBridgeService> | null = null;
 
 /**
+ * Remove trailing '/' from a string without a regular expression.
+ *
+ * `value.replace(/\/+$/, '')` is quadratic on a long run of slashes that is
+ * not at the end (the engine retries from every starting position):
+ * CodeQL js/polynomial-redos. This value includes the request `Host` header,
+ * so it must stay linear — walk back over the run instead.
+ */
+export function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47 /* '/' */) end -= 1;
+  return value.slice(0, end);
+}
+
+/**
  * Public bridge info the pairing page needs:
  *  - `extensionUrl`: the Reactory Browser Bridge extension install link. Supplied
  *    by the server through REACTORY_CHROME_EXTENSION_URL so the link is an
@@ -27,7 +41,7 @@ export function chromeBridgeInfo(req?: any): { extensionUrl: string; serverUrl: 
   const configured = String(process.env.API_URI_ROOT || '').trim();
   const fromRequest =
     req && req.protocol && req.get ? `${req.protocol}://${req.get('host')}` : '';
-  const serverUrl = (configured || fromRequest).replace(/\/+$/, '');
+  const serverUrl = trimTrailingSlashes(configured || fromRequest);
   return { extensionUrl, serverUrl };
 }
 

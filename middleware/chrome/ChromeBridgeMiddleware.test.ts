@@ -19,7 +19,7 @@ jest.mock('@reactory/server-core/context/ReactoryContextProvider', () => {
   };
 });
 
-import definition, { chromeBridgeInfo, requireChromeBridgeRole } from './ChromeBridgeMiddleware';
+import definition, { chromeBridgeInfo, requireChromeBridgeRole, trimTrailingSlashes } from './ChromeBridgeMiddleware';
 import reactorContextProvider from '@reactory/server-core/context/ReactoryContextProvider';
 import * as providerModule from '@reactory/server-core/context/ReactoryContextProvider';
 import { ChromeBridgeError } from '../../services/chrome/ChromeBridgeGateway';
@@ -223,6 +223,33 @@ describe('ChromeBridgeMiddleware', () => {
     } finally {
       if (prevUrl === undefined) delete process.env.REACTORY_CHROME_EXTENSION_URL;
       else process.env.REACTORY_CHROME_EXTENSION_URL = prevUrl;
+      if (prevRoot === undefined) delete process.env.API_URI_ROOT;
+      else process.env.API_URI_ROOT = prevRoot;
+    }
+  });
+
+  // js/polynomial-redos (code-scanning alert 376): the Host header is client
+  // controlled and the old `replace(/\/+$/, '')` backtracked quadratically on a
+  // long run of slashes that is not at the end. trimTrailingSlashes walks back
+  // over the run instead — linear.
+  it('trimTrailingSlashes is linear on a hostile Host header (no regex backtracking)', () => {
+    const prevRoot = process.env.API_URI_ROOT;
+    delete process.env.API_URI_ROOT;
+    try {
+      const hostileHost = `${'a'.repeat(16)}${'/'.repeat(200_000)}x`;
+      const req = { protocol: 'http', get: () => hostileHost };
+      const started = Date.now();
+      const result = chromeBridgeInfo(req).serverUrl;
+      const elapsed = Date.now() - started;
+
+      expect(result).toBe(`http://${hostileHost}`);
+      // Would be seconds (or minutes) with the quadratic regex; the loop is sub-ms.
+      expect(elapsed).toBeLessThan(500);
+
+      expect(trimTrailingSlashes('https://apex.reactory.net///')).toBe('https://apex.reactory.net');
+      expect(trimTrailingSlashes('/////')).toBe('');
+      expect(trimTrailingSlashes('')).toBe('');
+    } finally {
       if (prevRoot === undefined) delete process.env.API_URI_ROOT;
       else process.env.API_URI_ROOT = prevRoot;
     }
