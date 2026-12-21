@@ -1,4 +1,5 @@
 import { describe, it, expect, jest, beforeEach } from '@jest/globals';
+import mongoose from 'mongoose';
 import type { ChatState } from '../../ai/openai/types/chat';
 
 // ── Mock service (ReactorChromeBridgeService + its cdp driver) ────────────────
@@ -183,6 +184,30 @@ describe('Chrome Macros', () => {
       const result = await macros.ChromeListDevices({}, state);
       expect(result.success).toBe(false);
       expect(result.error).toContain('not available');
+    });
+
+    it('resolves the owner id from the conversation user ObjectId (not its Buffer .id)', async () => {
+      // state.user is conversation.user — a mongoose ObjectId, whose `.id` is a
+      // Buffer. String(objectId.id) is binary, so the device lookup matched
+      // nothing and the tool reported 0 devices.
+      const userId = new mongoose.Types.ObjectId();
+      mockSvc.listDevices.mockResolvedValue([]);
+
+      const result = await macros.ChromeListDevices({}, makeState({ user: userId as any }));
+
+      expect(result.success).toBe(true);
+      expect(mockSvc.listDevices).toHaveBeenCalledWith(userId.toHexString());
+    });
+
+    it('also accepts a document shape with _id and a plain { id } shape', async () => {
+      const userId = new mongoose.Types.ObjectId();
+      mockSvc.listDevices.mockResolvedValue([]);
+
+      await macros.ChromeListDevices({}, makeState({ user: { _id: userId } as any }));
+      expect(mockSvc.listDevices).toHaveBeenLastCalledWith(userId.toHexString());
+
+      await macros.ChromeListDevices({}, makeState({ user: { id: 'user-123' } as any }));
+      expect(mockSvc.listDevices).toHaveBeenLastCalledWith('user-123');
     });
   });
 

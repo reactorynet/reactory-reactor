@@ -87,13 +87,33 @@ function getChromeService(state: ChatState): ReactorChromeBridgeService {
   return svc;
 }
 
+/**
+ * The caller's user id, as the hex string the device records are keyed on.
+ *
+ * `state.user` is the conversation's `user` field, which mongoose hands us as
+ * an ObjectId. An ObjectId has an `.id` getter that returns a **Buffer** —
+ * `String(objectId.id)` is binary, not the hex id — so every owner lookup
+ * matched nothing (chrome_list_devices returned 0 devices). Use
+ * `toHexString()`/`toString()` on the id, and keep accepting a plain
+ * `{ id }` / `{ _id }` object or a string (older chat states / unit tests).
+ */
 function resolveUserId(state: ChatState): string {
-  const user = state.user as unknown as { id?: string; _id?: string } | undefined;
-  const id = user?.id ?? user?._id;
+  const user = state.user as any;
+  if (!user) {
+    throw new Error('Chrome bridge tools need an authenticated user; there is no user on the chat state.');
+  }
+
+  let raw: any =
+    typeof user === 'string' || typeof user.toHexString === 'function'
+      ? user
+      : (user._id ?? user.id);
+  if (raw && typeof raw.toHexString === 'function') raw = raw.toHexString();
+
+  const id = raw === undefined || raw === null ? '' : String(raw);
   if (!id) {
     throw new Error('Chrome bridge tools need an authenticated user; there is no user on the chat state.');
   }
-  return String(id);
+  return id;
 }
 
 function ensureVars(state: ChatState): Record<string, unknown> {
