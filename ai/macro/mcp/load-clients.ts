@@ -11,6 +11,7 @@ import { loadStandardMcpServers, McpAuthConfig } from "./standard-config";
 import { buildMcpOAuthProvider } from "./oauth/provider-factory";
 import type { ReactoryMcpOAuthProvider } from "./oauth/ReactoryMcpOAuthProvider";
 import { isLocalMode } from "./runtime-mode";
+import { recallLiveClient } from "./live-clients";
 
 interface CatalogEntry { url?: string; transport?: string; id?: string; }
 
@@ -105,6 +106,15 @@ export const loadClientsFromSession = (state: ChatState): void => {
 
   for (const conn of config.connections) {
     if (state.mcpClients.find((c) => c.id === conn.id)) continue;
+
+    // A client this process already connected is still usable: ChatState is
+    // rebuilt from the conversation on every macro call, so the connected
+    // client lives in a process-level registry instead (see live-clients.ts).
+    const live = recallLiveClient(state.sessionFolder, conn.id);
+    if (live) {
+      state.mcpClients.push(live);
+      continue;
+    }
 
     // Stale 'active' entries can't be trusted across process restarts — reset to inactive.
     if (conn.status === "active") {

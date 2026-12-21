@@ -60,6 +60,7 @@ jest.mock("@modelcontextprotocol/sdk/client/stdio.js", () => ({
 // ── Test harness ───────────────────────────────────────────────────────────
 
 import { McpCli } from "./macro";
+import { clearLiveClients } from "./live-clients";
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import type { McpCliProps } from "./types";
 import type { ChatState } from "../../openai/types/chat";
@@ -153,6 +154,7 @@ beforeEach(() => {
   standardConfigPath = path.join(tmpRoot, "standard-mcp.yaml");
   process.env.REACTOR_MCP_CONFIG = standardConfigPath;
   mockClientImpl = null;
+  clearLiveClients();
   jest.clearAllMocks();
 });
 
@@ -681,6 +683,30 @@ describe("McpCli — session round-trip", () => {
     const data = result.data as Array<{ name: string }>;
     expect(data).toHaveLength(1);
     expect(data[0].name).toBe("remote");
+  });
+
+  it("keeps a connected client usable across a fresh ChatState (connect then call-tool in separate macro calls)", async () => {
+    // The chat loop builds a new ChatState (from the conversation document) on
+    // every macro call. connect in one call, call-tool in the next — the
+    // second call must find the still-connected client, not an unconnected
+    // rehydrated transport.
+    writeCatalog(dataRoot, []);
+    const state1 = makeState({ sessionFolder });
+    const added = await run(
+      { command: "add-connection", id: "remote", url: "https://host.example/mcp", transport: "http" },
+      state1
+    );
+    const id = (added.data as { id: string }).id;
+    const connected = await run({ command: "connect", id }, state1);
+    expect(connected.success).toBe(true);
+
+    const state2 = makeState({ sessionFolder });
+    const result = await run(
+      { command: "call-tool", id, toolName: "search", toolArgs: { query: "ping" } },
+      state2
+    );
+    expect(result.success).toBe(true);
+    expect((result.data as { content?: unknown[] }).content).toBeDefined();
   });
 
   it("normalises legacy 'sse' mcp.yaml entries to 'http' on load", async () => {

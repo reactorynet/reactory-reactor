@@ -14,6 +14,7 @@ import {
   McpTransportKind,
 } from "./session-config";
 import { loadClientsFromSession } from "./load-clients";
+import { rememberLiveClient, forgetLiveClient } from "./live-clients";
 import { AvailableServiceEntry, standardMcpConfigPath, standardMcpConfigPaths } from "./standard-config";
 import { loadAvailableCatalog, availableCatalogPath } from "./catalog";
 import { isLocalMode } from "./runtime-mode";
@@ -520,6 +521,9 @@ const connectClient = async (
   if (state.sessionFolder) {
     updateConnectionStatus(state.sessionFolder, mcpClient.id, "active");
   }
+  // ChatState is rebuilt on every macro call; keep the connected client in the
+  // process registry so the next call-tool in this session reuses it.
+  rememberLiveClient(state.sessionFolder, mcpClient);
 
   const capabilities = mcpClient.client.getServerCapabilities();
   const [toolsList, promptsList, resourcesList] = await Promise.all([
@@ -558,6 +562,7 @@ const disconnectClient = async (
   if (state.sessionFolder) {
     updateConnectionStatus(state.sessionFolder, client.id, "inactive");
   }
+  forgetLiveClient(state.sessionFolder, client.id);
 
   return ok({ id: client.id, message: `Disconnected from ${client.id}` });
 };
@@ -584,6 +589,7 @@ const logoutClient = async (
   if (state.sessionFolder) {
     updateConnectionStatus(state.sessionFolder, client.id, "inactive");
   }
+  forgetLiveClient(state.sessionFolder, client.id);
   return ok({ id: client.id, message: `Cleared OAuth credentials for ${client.name ?? id}.` });
 };
 
