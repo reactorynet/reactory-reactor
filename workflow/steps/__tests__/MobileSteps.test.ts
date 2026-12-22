@@ -400,6 +400,22 @@ describe('Mobile workflow steps', () => {
       const result = await new MobileOpenUrlStep('open', { url: 'javascript:alert(1)' }).execute(makeContext());
       expect(result.success).toBe(false);
     });
+
+    it('accepts a templated url in validateConfig and resolves it at run time', async () => {
+      // validateConfig runs at step creation, before template resolution — a
+      // `${input.url}` template must pass; the resolved URL is checked in executeStep.
+      expect(new MobileOpenUrlStep('open', {}).validateConfig({ url: '${input.url}' }).valid).toBe(true);
+
+      mockCall.mockResolvedValue(textResult('Opened URL: https://example.com'));
+      const context = makeContext({
+        workflowInputs: { url: 'https://example.com' },
+        variables: { mobileDeviceId: 'sim-1' },
+      });
+
+      const result = await new MobileOpenUrlStep('open', { url: '${input.url}' }).execute(context);
+      expect(result.success).toBe(true);
+      expect(mockCall).toHaveBeenCalledWith('mobile_open_url', { device: 'sim-1', url: 'https://example.com' }, expect.anything());
+    });
   });
 
   describe('mobile_logs', () => {

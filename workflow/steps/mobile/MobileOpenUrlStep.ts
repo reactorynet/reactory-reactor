@@ -46,8 +46,15 @@ export class MobileOpenUrlStep extends BaseMobileStep {
     const errors: string[] = [];
     if (typeof config.url !== 'string' || config.url.trim().length === 0) {
       errors.push('url is required and must be a non-empty string');
-    } else if (!/^https?:\/\//i.test(config.url.trim())) {
-      errors.push('url must start with http:// or https://');
+    } else {
+      const url = config.url.trim();
+      // A template ("${input.url}") cannot be checked until the run resolves it —
+      // validateConfig runs at step creation, before template resolution. The
+      // resolved URL is checked again in executeStep (mobile_open_url enforces
+      // http(s) too).
+      if (!url.includes('${') && !/^https?:\/\//i.test(url)) {
+        errors.push('url must start with http:// or https://');
+      }
     }
     return { valid: errors.length === 0, errors };
   }
