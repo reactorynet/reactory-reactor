@@ -6386,7 +6386,7 @@ export default class ReactorConversationService
     let created: { id: string; token: string } | undefined;
     try {
       if (lockId) durable = await acquireThinkingTurn(this.context, lockId);
-      return await this.sendMessageUnlocked(args, (id, token) => { created = { id, token }; });
+      return await this.sendMessageUnlocked(args, (id, token) => { created = { id, token }; }, durable?.token);
     } finally {
       try {
         await durable?.release();
@@ -6423,7 +6423,7 @@ export default class ReactorConversationService
     /** Internal approval-resume marker; not accepted from GraphQL clients. */
     resumeThinking?: boolean;
     expectedThinkingTurnId?: string;
-  }, onNewConversation?: (id: string, token: string) => void): Promise<any> {
+  }, onNewConversation?: (id: string, token: string) => void, turnLockToken?: string): Promise<any> {
     let {
       personaId,
       chatSessionId,
@@ -6532,8 +6532,14 @@ export default class ReactorConversationService
     // Captured exactly once outside retries. Mutable registry/defaults never reinterpret this turn.
     let thinkingSnapshot: ThinkingSnapshot | undefined;
     const logicalThinkingTurnId = new ObjectId().toHexString();
+    // One identity per logical input, including creation and every provider retry.
+    const inputMessageId = new ObjectId();
+    let persistedTurnId: string | undefined;
+    let responseProcessingStarted = false;
+    let openingProviderRequestInFlight = false;
 
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      openingProviderRequestInFlight = false;
       try {
         // Get the persona's provider
         const persona = await this.context
@@ -6548,7 +6554,7 @@ export default class ReactorConversationService
         let storedProviderId: string | undefined;
         if (chatSessionId) {
           const stored = await ReactorConversationModel.findOne(
-            { _id: chatSessionId, user: this.context.user },
+            { ...thinkingOwnerScope(this.context, chatSessionId), 'thinkingTurnLock.token': turnLockToken },
             { modelId: 1, providerId: 1 }
           ).lean().exec();
           storedModelId = stored?.modelId || undefined;
@@ -6604,7 +6610,6 @@ export default class ReactorConversationService
         // drop the duplicate copy that `loadChatState` reads back out of the
         // transcript (see `AIProviderBase.excludeInFlightTurn`). Left undefined on
         // the `continueAfterTools` path, which pushes nothing new.
-        let persistedTurnId: string | undefined;
         if (chatSessionId) {
           // For SSE streaming on a resumed session, check that the SSE transport
           // is connected *before* persisting the message.  If the session/transport
@@ -6640,7 +6645,9 @@ export default class ReactorConversationService
             // transport is reachable and replays them on reconnect, and the transcript
             // is the source of truth regardless. Dropping the turn is never the lesser
             // evil here.
-            const serverOwnedContinuation = continueAfterTools || role === "tool";
+            // A retry whose input was already committed also cannot ask the client
+            // to re-send: that would append the same logical input again.
+            const serverOwnedContinuation = continueAfterTools || role === "tool" || !!persistedTurnId;
             const readiness = await this.awaitStreamingTransport(
               chatSessionId,
               serverOwnedContinuation ? this.continuationTransportWaitMs() : 0,
@@ -6668,7 +6675,7 @@ export default class ReactorConversationService
             if (!readiness.ready && !serverOwnedContinuation) {
               // Fetch the conversation without modifying it so we can build the SSE init response
               const existingConversation = await ReactorConversationModel.findOne(
-                { _id: chatSessionId, user: this.context.user },
+                { ...thinkingOwnerScope(this.context, chatSessionId), 'thinkingTurnLock.token': turnLockToken },
               ).populate("user", "firstName lastName email avatar").exec();
 
               if (!existingConversation) {
@@ -6702,7 +6709,7 @@ export default class ReactorConversationService
 
           if (isEmptyProbe) {
             const probeConv = await ReactorConversationModel.findOne(
-              { _id: chatSessionId, user: this.context.user },
+              { ...thinkingOwnerScope(this.context, chatSessionId), 'thinkingTurnLock.token': turnLockToken },
             ).populate("user", "firstName lastName email avatar").exec();
 
             if (!probeConv) {
@@ -6732,11 +6739,11 @@ export default class ReactorConversationService
             continueAfterTools,
           }, chatSessionId, personaId);
 
-          if (continueAfterTools) {
-            // Tool results were already persisted by executeMacro — just load
-            // the conversation and call the AI provider without adding a duplicate message.
+          if (continueAfterTools || persistedTurnId) {
+            // Retries reuse the persisted input; continuations reuse tool results.
+            // Load the conversation without appending another message.
             conversation = await ReactorConversationModel.findOne(
-              { _id: chatSessionId, user: this.context.user },
+              { ...thinkingOwnerScope(this.context, chatSessionId), 'thinkingTurnLock.token': turnLockToken },
             ).populate("user", "firstName lastName email avatar").exec();
           } else {
             // Use findOneAndUpdate to atomically find and update the conversation
@@ -6753,7 +6760,8 @@ export default class ReactorConversationService
                   ]
                 : message;
             const messageToAdd = {
-              id: new ObjectId(),
+              _id: inputMessageId,
+              id: inputMessageId,
               role: role as any,
               content: messageContent,
               timestamp: new Date(),
@@ -6763,7 +6771,7 @@ export default class ReactorConversationService
             };
 
             conversation = await ReactorConversationModel.findOneAndUpdate(
-              { _id: chatSessionId, user: this.context.user },
+              { ...thinkingOwnerScope(this.context, chatSessionId), 'thinkingTurnLock.token': turnLockToken },
               {
                 $push: { history: messageToAdd },
                 $set: {
@@ -6779,8 +6787,8 @@ export default class ReactorConversationService
 
             // Phase 3 step 3a dual-write, applied AFTER the write so the row is
             // keyed on the `_id` Mongo assigned rather than the provisional one.
+            if (conversation) persistedTurnId = String(messageToAdd.id);
             await this.mirrorPersistedAppend(chatSessionId, conversation, messageToAdd);
-            persistedTurnId = String(messageToAdd.id);
           }
 
           // Generate a title from the first user message (fire-and-forget)
@@ -6822,7 +6830,8 @@ export default class ReactorConversationService
           await this.reconcileAbandonedClientToolsBeforeDispatch(
             conversation as any,
             conversation._id.toString(),
-            personaId
+            personaId,
+            { token: turnLockToken!, turnId: conversation.activeThinking?.turnId }
           );
 
           // Update token count and check limits in single atomic operation
@@ -6988,9 +6997,14 @@ export default class ReactorConversationService
           // A brand-new document is exempt from the strip policy, so `$push` lands and Mongo owns
           // this item's `_id` — the mirror must be given the item, not left to infer it.
           const initialHistoryItem = {
-            id: new ObjectId(),
+            // Mongo and the message store must expose the SAME identity: the
+            // store rehydrates `id` from mongo_id (the embedded item's _id).
+            _id: inputMessageId,
+            id: inputMessageId,
             role: role as any,
-            content: message,
+            content: images?.length && typeof message === 'string'
+              ? [{ type: 'text', text: message }, ...images.map(url => ({ type: 'image_url', image_url: { url } }))]
+              : message,
             timestamp: new Date(),
             tool_name,
             tool_args,
@@ -7020,7 +7034,7 @@ export default class ReactorConversationService
             // The model's declared context window, resolved from the provider
             // registry — never `null`, so the budget is enforced from the first turn.
             maxTokens: creationBudget.maxTokens,
-            history: [initialHistoryItem],
+            history: streamingMode === 'SSE' ? [] : [initialHistoryItem],
             vars: {},
             meta: {
               summary: "Reactor Chat Session with agent " + persona.name,
@@ -7061,6 +7075,21 @@ export default class ReactorConversationService
           // Retry the same persisted conversation; do not orphan a locked first
           // attempt by creating another document when the provider fails.
           chatSessionId = conversation._id.toString();
+          turnLockToken = logicalThinkingTurnId;
+          if (streamingMode === 'SSE') {
+            // Create only the session until its presentation channel is ready. The
+            // client re-sends the input after SSE init; nothing has been appended yet.
+            const readiness = await this.awaitStreamingTransport(chatSessionId, 0);
+            if (!readiness.ready) {
+              return this.createInitiateSSEResponse(chatSessionId, conversation as unknown as ReactorConversationDocument);
+            }
+            conversation = await ReactorConversationModel.findOneAndUpdate(
+              { ...thinkingOwnerScope(this.context, chatSessionId), 'thinkingTurnLock.token': turnLockToken },
+              { $push: { history: initialHistoryItem } }, { new: true }
+            ).exec();
+            if (!conversation) throw new Error('Conversation turn lock changed before initial message persistence');
+          }
+          persistedTurnId = String(initialHistoryItem.id);
 
           // Dual-write the initial message of a brand-new conversation. The document is saved by
           // now, so `history[0]` carries Mongo's `_id` and wins over the fallback; the fallback is
@@ -7122,27 +7151,6 @@ export default class ReactorConversationService
         // Get provider adapter
         const adapter = await this.providerService.getAdapter(provider);
 
-        // For new conversations with SSE, ensure the streaming session is set up.
-        // (Resumed sessions are checked earlier, before the message is persisted.)
-        if (streamingMode === 'SSE' && !chatSessionId) {
-          const conversationId = conversation._id.toString();
-
-          let sessionId = this.streamingSessionManager.getSessionId(conversationId);
-          if (!sessionId) {
-            return this.createInitiateSSEResponse(conversationId, conversation as unknown as ReactorConversationDocument);
-          }
-
-          let chatSession = await this.streamingSessionManager.getSession(sessionId);
-          if (!chatSession) {
-            return this.createInitiateSSEResponse(conversationId, conversation as unknown as ReactorConversationDocument);
-          }
-
-          let hasTransport = await this.streamingTransportManager.hasTransport(sessionId);
-          if (!hasTransport) {
-            return this.createInitiateSSEResponse(conversationId, conversation as unknown as ReactorConversationDocument);
-          }
-        }
-
         // Execute chat with the specified provider
         // Resolve user/app credentials and inject into persona config.
         // Per-request sessionOverride (client-supplied, never persisted) takes priority.
@@ -7153,6 +7161,7 @@ export default class ReactorConversationService
         );
         effectivePersona = withResolvedCredentials(effectivePersona, resolvedCreds);
 
+        openingProviderRequestInFlight = true;
         let response = await this.executeProviderChat(
           provider,
           chatSessionId,
@@ -7180,9 +7189,12 @@ export default class ReactorConversationService
           }
         );
 
+        openingProviderRequestInFlight = false;
         if (response) response.responseLanguage = responseLanguageState.responseLanguage;
 
-        // Process AI response and update conversation history
+        // Once response persistence/tool execution starts, retrying the opening
+        // request could replay completed actions. Only pre-response failures retry.
+        responseProcessingStarted = true;
         response = await this.processAIResponse(
           response,
           conversation,
@@ -8117,7 +8129,9 @@ export default class ReactorConversationService
         }
 
         // Check if this is a retryable error
-        const isRetryable = this.isRetryableError(error);
+        // Do not replay ambiguous persistence failures (the database may have
+        // committed before returning an error), or any response/tool side effects.
+        const isRetryable = openingProviderRequestInFlight && !responseProcessingStarted && this.isRetryableError(error);
 
         this.sessionLog("warn",
           `SendMessage attempt ${attempt} failed: ${error.message}`,
@@ -8301,6 +8315,14 @@ export default class ReactorConversationService
       // which silently switched usage recording off for every turn.
       const responseMessage = response?.choices?.[0]?.message;
 
+      const snapshotToolCalls = responseMessage?.tool_calls || response?.tool_calls || [];
+      if (conversation.activeThinking?.turnId && snapshotToolCalls.length) {
+        const ids = snapshotToolCalls.map((call: any) => call.id).filter((id: any) => typeof id === 'string');
+        await ReactorConversationModel.updateOne({ ...thinkingOwnerScope(this.context, conversation._id.toString()),
+          'activeThinking.turnId': conversation.activeThinking.turnId },
+          { $addToSet: { 'activeThinking.toolCallIds': { $each: ids } } }).exec();
+      }
+
       // When the provider streamed tool_calls, it may have already persisted
       // the assistant message to avoid a race condition with executeMacro
       // (the client starts executing tools as soon as the SSE completion event
@@ -8333,14 +8355,6 @@ export default class ReactorConversationService
           ...tc,
           status: tc.status || 'pending',
         }));
-        if (conversation.activeThinking?.turnId && toolCallsWithStatus.length) {
-          const ids = toolCallsWithStatus.map((call: any) => call.id).filter((id: any) => typeof id === 'string');
-          await ReactorConversationModel.updateOne({ ...thinkingOwnerScope(this.context, conversation._id.toString()),
-            'activeThinking.turnId': conversation.activeThinking.turnId },
-            { $addToSet: { 'activeThinking.toolCallIds': { $each: ids } } }).exec();
-        }
-
-
         // Per-item so the mirror can receive the same object as the fallback.
         const assistantHistoryItem = {
           id: new ObjectId(),
@@ -9333,6 +9347,37 @@ export default class ReactorConversationService
     continueProcessing?: boolean;
     streamingMode?: StreamingMode;
   }): Promise<any> {
+    this.validateChatSessionId(args.chatSessionId, 'completeClientToolCalls');
+    const scope = thinkingOwnerScope(this.context, args.chatSessionId);
+    // Capture before waiting, then re-read under exclusion. A queued report must
+    // never attach to a newer turn, including report-only submissions.
+    const origin = await ReactorConversationModel.findOne(scope, { activeThinking: 1 }).lean().exec();
+    const expectedTurnId = origin?.activeThinking?.turnId;
+    if (!expectedTurnId) throw new Error('Continuation has no originating snapshot; start a new turn');
+    const release = await this.acquireConversationTurn(args.chatSessionId, args.personaId);
+    if (!release) throw new Error('Conversation is busy; retry the tool result after the active turn');
+    let durable: Awaited<ReturnType<typeof acquireThinkingTurn>> | undefined;
+    let background: Promise<any> | undefined;
+    const finish = async () => { try { await durable?.release(); } finally { release(); } };
+    try {
+      durable = await acquireThinkingTurn(this.context, args.chatSessionId);
+      return await this.completeClientToolCallsUnlocked(args,
+        { token: durable.token, turnId: expectedTurnId }, task => { background = task; });
+    } finally {
+      // The background SSE continuation owns both locks until it finishes. Never
+      // call sendMessage here: acquiring our own lock again would deadlock.
+      if (background) void background.finally(finish).catch(error => {
+        this.sessionLog('error', 'Client-tool continuation lock release failed', { error: error?.message }, args.chatSessionId, args.personaId);
+      });
+      else await finish();
+    }
+  }
+
+  private async completeClientToolCallsUnlocked(
+    args: Parameters<ReactorConversationService['completeClientToolCalls']>[0],
+    fence: { token: string; turnId: string },
+    onBackground: (task: Promise<any>) => void,
+  ): Promise<any> {
     const {
       chatSessionId,
       personaId,
@@ -9344,12 +9389,20 @@ export default class ReactorConversationService
     this.validateChatSessionId(chatSessionId, "completeClientToolCalls");
 
     const conversation = await ReactorConversationModel.findOne({
-      _id: chatSessionId,
-      user: this.context.user,
+      ...thinkingOwnerScope(this.context, chatSessionId),
+      'thinkingTurnLock.token': fence.token,
+      'activeThinking.turnId': fence.turnId,
     }).populate("user", "firstName lastName email avatar").exec();
 
     if (!conversation) {
       throw new Error("Conversation not found or you do not have permission to access it");
+    }
+
+    const expectedThinkingTurnId = fence.turnId;
+    const originatingCalls = conversation.activeThinking?.toolCallIds;
+    if (!Array.isArray(originatingCalls) || !originatingCalls.length ||
+        results.some(result => !result?.toolCallId || !originatingCalls.includes(result.toolCallId))) {
+      throw new Error('Tool result has no positive current-turn origin; continuation refused');
     }
 
     this.sessionLog("info", `[completeClientToolCalls] Receiving ${results.length} client tool result(s)`, {
@@ -9378,7 +9431,7 @@ export default class ReactorConversationService
         conversation as any,
         chatSessionId,
         personaId,
-        { keepParked: true }
+        { keepParked: true, fence }
       );
       if (expired.length > 0) {
         this.sessionLog(
@@ -9402,18 +9455,12 @@ export default class ReactorConversationService
       );
     }
 
-    // Capture logical origin before asynchronous tool result processing.
-    const expectedThinkingTurnId = conversation.activeThinking?.turnId;
-    const originatingCalls = conversation.activeThinking?.toolCallIds;
-    if (originatingCalls?.length && results.some(result => !originatingCalls.includes(result.toolCallId))) {
-      throw new Error('Tool result belongs to a different logical turn; continuation refused');
-    }
 
 
     // One read, after reconciliation, for both the empty-submission gate below and the
     // duplicate guard inside the loop. It has to happen after the reconciler wrote its
     // failures, or a call closed by the deadline would still look pending here.
-    const clientToolState = await this.readClientToolState(conversation as any, chatSessionId);
+    const clientToolState = await this.readClientToolState(conversation as any, chatSessionId, Date.now(), true);
 
     // Reject an empty submission while calls are outstanding.
     //
@@ -9611,6 +9658,7 @@ export default class ReactorConversationService
         content,
         toolResultsEntry: clientToolResultEntry,
         status: toolResult.isError ? "error" : "success",
+        fence,
       });
 
       this.sessionLog("debug", `[completeClientToolCalls] Persisted result for tool "${toolResult.toolName}" (callId: ${toolResult.toolCallId})`, {
@@ -9680,7 +9728,7 @@ export default class ReactorConversationService
 
     if (!continueProcessing) {
       // Return the last assistant message from the conversation
-      const updated = await ReactorConversationModel.findById(chatSessionId).lean().exec();
+      const updated = await ReactorConversationModel.findOne(thinkingOwnerScope(this.context, chatSessionId)).lean().exec();
       const lastAssistant = [...(updated?.history || [])].reverse().find((h: any) => h.role === 'assistant');
       return {
         __typename: "ReactorChatMessage",
@@ -9747,12 +9795,14 @@ export default class ReactorConversationService
       // The browser keeps its transport open for this conversation, so the turn
       // streams to it. Return the initiate-SSE shape the client expects and run
       // the continuation in the background, exactly as before.
-      const updatedConversation = await ReactorConversationModel.findById(chatSessionId)
+      const updatedConversation = await ReactorConversationModel.findOne(thinkingOwnerScope(this.context, chatSessionId))
         .populate("user", "firstName lastName email avatar").exec();
 
-      (async () => {
+      const response = await this.createInitiateSSEResponse(
+        chatSessionId, updatedConversation as unknown as ReactorConversationDocument);
+      onBackground((async () => {
         try {
-          await this.sendMessage({
+          await this.sendMessageUnlocked({
             personaId,
             chatSessionId,
             message: '',
@@ -9760,30 +9810,27 @@ export default class ReactorConversationService
             streamingMode,
             continueAfterTools: true,
             expectedThinkingTurnId,
-          });
+          }, undefined, fence.token);
         } catch (err: any) {
           this.sessionLog("error", `[completeClientToolCalls] SSE continuation failed: ${err.message}`, {
             conversationId: chatSessionId,
           }, chatSessionId, personaId);
         }
-      })();
+      })());
 
-      return this.createInitiateSSEResponse(
-        chatSessionId,
-        updatedConversation as unknown as ReactorConversationDocument,
-      );
+      return response;
     }
 
     // Non-streaming: run the continuation and return its (normalised) response.
-    return this.sendMessage({
+    return this.sendMessageUnlocked({
       personaId,
       chatSessionId,
       message: '',
       role: 'tool',
       streamingMode: StreamingMode.NONE,
       continueAfterTools: true,
-            expectedThinkingTurnId,
-    });
+      expectedThinkingTurnId,
+    }, undefined, fence.token);
   }
 
   async attachImage(args: {
@@ -11279,9 +11326,10 @@ export default class ReactorConversationService
     conversation: any,
     conversationId: string,
     now: number = Date.now(),
+    strict = false,
   ): Promise<{ pending: IPendingClientToolCall[]; answered: Set<string> }> {
     const clientRouted = this.collectClientRoutedToolNames(conversation);
-    const messages = await this.resolveClientToolTranscript(conversation, conversationId);
+    const messages = await this.resolveClientToolTranscript(conversation, conversationId, strict);
 
     // Everything already answered, regardless of role ordering. A placeholder row is
     // deliberately not an answer — see `isClientToolPlaceholderEntry`.
@@ -11353,6 +11401,7 @@ export default class ReactorConversationService
   private async resolveClientToolTranscript(
     conversation: any,
     conversationId: string,
+    strict = false,
   ): Promise<any[]> {
     const store = this.getMessageStore();
     if (
@@ -11363,6 +11412,7 @@ export default class ReactorConversationService
       try {
         return store.toMessages(await store.getActiveMessages(conversationId));
       } catch (err: any) {
+        if (strict) throw err;
         this.sessionLog(
           "warn",
           `[clientTool] store transcript read failed, falling back to embedded history: ${err?.message}`,
@@ -11370,6 +11420,11 @@ export default class ReactorConversationService
           conversationId
         );
       }
+    }
+    if (strict) {
+      const fresh = await ReactorConversationModel.findOne(thinkingOwnerScope(this.context, conversationId)).lean().exec();
+      if (!fresh) throw new Error('Conversation unavailable while reading tool results');
+      return fresh.history || [];
     }
     return ((conversation as any)?.history || []) as any[];
   }
@@ -11505,6 +11560,7 @@ export default class ReactorConversationService
     conversation: any,
     conversationId: string,
     personaId?: string,
+    fence?: { token: string; turnId?: string },
   ): Promise<Array<{ toolCallId: string; toolName: string; ageMs: number }>> {
     // The conversation is authoritative for its own persona; see the note in
     // `reconcileExpiredClientToolCalls`. A turn-boundary reconcile that cannot resolve a
@@ -11515,7 +11571,8 @@ export default class ReactorConversationService
       const expired = await this.reconcileExpiredClientToolCallsWithin(
         conversation,
         conversationId,
-        logPersonaId
+        logPersonaId,
+        { fence }
       );
 
       if (expired.length > 0) {
@@ -11560,7 +11617,7 @@ export default class ReactorConversationService
     conversation: any,
     conversationId: string,
     personaId?: string,
-    options?: { keepParked?: boolean },
+    options?: { keepParked?: boolean; fence?: { token: string; turnId?: string } },
   ): Promise<Array<{ toolCallId: string; toolName: string; ageMs: number }>> {
     const timeoutMs = clientToolTimeoutMs();
     const { pending } = await this.readClientToolState(conversation, conversationId);
@@ -11583,6 +11640,7 @@ export default class ReactorConversationService
         content,
         toolErrors: [{ code: "CLIENT_TOOL_TIMEOUT", message: content }],
         status: "error",
+        fence: options?.fence,
       });
 
       // Tool name, call id and elapsed ms in one line: the three facts needed to tell
@@ -11629,16 +11687,49 @@ export default class ReactorConversationService
     toolResultsEntry?: any;
     toolErrors?: Array<{ code: string; message: string }>;
     status: "success" | "error";
+    fence?: { token: string; turnId?: string };
   }): Promise<boolean> {
     const { conversationId, toolCallId, toolName, content, toolResultsEntry, status } = args;
+    // Deadline/replay entrypoints also use this writer. Acquire exclusion there,
+    // but reuse the caller's fence during send/completion to avoid reentrancy.
+    if (!args.fence) {
+      const release = await this.acquireConversationTurn(conversationId);
+      if (!release) throw new Error('Conversation is busy; tool result was not written');
+      let durable: Awaited<ReturnType<typeof acquireThinkingTurn>> | undefined;
+      try {
+        durable = await acquireThinkingTurn(this.context, conversationId);
+        return await this.persistClientToolResultRow({ ...args, fence: { token: durable.token } });
+      } finally {
+        try { await durable?.release(); } finally { release(); }
+      }
+    }
+    const writeScope = {
+      ...thinkingOwnerScope(this.context, conversationId),
+      'thinkingTurnLock.token': args.fence.token,
+      ...(args.fence.turnId ? { 'activeThinking.turnId': args.fence.turnId } : {}),
+    };
+    const assertFence = async () => {
+      const current = await ReactorConversationModel.findOne(writeScope).lean().exec();
+      if (!current) throw new Error('Tool result turn or lock changed; persistence refused');
+      return current;
+    };
+    const current = await assertFence();
+    const placeholderStore = this.getMessageStore();
+    // An authoritative store failure must fail closed, not dedupe against stale
+    // embedded history. The entire read/check/write runs under durable exclusion.
+    const transcript = placeholderStore
+      ? placeholderStore.toMessages(await placeholderStore.getActiveMessages(conversationId))
+      : current.history || [];
+    if (transcript.some((row: any) => row.role === 'tool' &&
+        String(row.tool_call_id) === toolCallId && !isClientToolPlaceholderEntry(row))) return false;
     const timestamp = new Date();
 
     // 1. Replace the placeholder tool message in history, when one exists.
-    const placeholderStore = this.getMessageStore();
     let hadPlaceholder = false;
     if (placeholderStore) {
       // The lookup is by `tool_call_id` inside the frozen array; the row is found instead. A
       // non-zero result means a placeholder existed, preserving the append-fallback decision below.
+      await assertFence();
       const replaced = await placeholderStore.replaceToolMessageByToolCallId(
         conversationId,
         toolCallId,
@@ -11652,9 +11743,9 @@ export default class ReactorConversationService
     } else {
       const updateResult: any = await ReactorConversationModel.findOneAndUpdate(
         {
-          _id: conversationId,
-          "history.tool_call_id": toolCallId,
-          "history.role": "tool",
+          ...writeScope,
+          history: { $elemMatch: { tool_call_id: toolCallId, role: 'tool',
+            content: { $regex: '^\\[Client-side tool "' } } },
         },
         {
           $set: {
@@ -11690,7 +11781,9 @@ export default class ReactorConversationService
       };
 
       const fallbackUpdated = await ReactorConversationModel.findOneAndUpdate(
-        { _id: conversationId },
+        { ...writeScope, ...(placeholderStore ? {} : {
+          history: { $not: { $elemMatch: { role: 'tool', tool_call_id: toolCallId } } },
+        }) },
         {
           $push: { history: fallbackEntry },
           $set: { updated: new Date() },
@@ -11698,7 +11791,16 @@ export default class ReactorConversationService
         { new: true }
       ).exec();
 
-      await this.mirrorPersistedAppend(conversationId, fallbackUpdated, fallbackEntry);
+      if (!fallbackUpdated) throw new Error('Tool result append fence changed; persistence refused');
+      await assertFence();
+      if (placeholderStore) {
+        // Here the store is authoritative, not a best-effort mirror. Do not
+        // swallow append failures and then tell the caller its result was saved.
+        const appended = await placeholderStore.appendMessage(conversationId, { ...fallbackEntry, _id: fallbackEntry.id });
+        if (!appended) throw new Error('Authoritative tool result store unavailable; result was not saved');
+      } else {
+        await this.mirrorPersistedAppend(conversationId, fallbackUpdated, fallbackEntry);
+      }
     }
 
     // 3. Backfill tool_results in the original assistant message that had tool_calls.
@@ -11709,6 +11811,7 @@ export default class ReactorConversationService
     // The tool call id is not a row key, so the owning row is found by JSONB containment.
     if (toolResultsEntry) {
       if (placeholderStore) {
+        await assertFence();
         await placeholderStore.appendToolResultToOwningMessage(
           conversationId,
           toolCallId,
@@ -11717,8 +11820,8 @@ export default class ReactorConversationService
       } else {
         await ReactorConversationModel.findOneAndUpdate(
           {
-            _id: conversationId,
-            "history.tool_calls.id": toolCallId,
+            ...writeScope,
+            history: { $elemMatch: { 'tool_calls.id': toolCallId, 'tool_results.id': { $ne: toolCallId } } },
           },
           {
             $push: {
@@ -11731,6 +11834,7 @@ export default class ReactorConversationService
 
     // 4. Settle the call's own status. `error` for a timeout, so the transcript and any
     // UI reading it agree with the result row.
+    await assertFence();
     await this.updateToolCallStatus(conversationId, toolCallId, status);
 
     return hadPlaceholder;
