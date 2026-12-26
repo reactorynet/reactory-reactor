@@ -1,3 +1,9 @@
+// Identity/delegation tests do not initialize persona prompts. Keep the entire
+// macro registry (and its host-runtime side effects) out of these unit tests.
+jest.mock('@reactory/server-modules/reactory-reactor/ai/openai/chat/questions/factory', () => ({
+  getInitializerMessage: jest.fn(),
+}));
+
 import { ChatsMacro } from './macro';
 import ReactorConversationModel from '@reactory/server-modules/reactory-reactor/models/ReactorChatState';
 import { ObjectId } from 'mongodb';
@@ -85,5 +91,62 @@ describe('ChatsMacro — acting user', () => {
     const filter: any = (findSpy.mock.calls as any[])[0][0];
     expect(typeof filter.user).toBe('string');
     expect(filter.user).toBe(userId.toString());
+  });
+});
+
+/** Exercise the public macro with the runtime's unpopulated owner shape. */
+describe('ChatsMacro — ObjectId normalization', () => {
+  const id = new ObjectId('0123456789abcdef01234567');
+  const context = (user?: any) => ({
+    user, getService: jest.fn(() => null), debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn(),
+  });
+  const state = (user: any, authenticatedUser?: any): any => ({
+    id: new ObjectId().toHexString(), personaId: 'ReactorAIPersona', history: [], vars: {}, user,
+    context: context(authenticatedUser),
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('does not decode an unpopulated ObjectId.id Buffer as UTF-8', async () => {
+    const find = jest.spyOn(ReactorConversationModel, 'find').mockReturnValue(thenable([]) as any);
+    expect(Buffer.isBuffer(id.id)).toBe(true);
+    const result: any = await ChatsMacro({ action: 'list' }, state(id, { _id: id }));
+    expect(result.success).toBe(true);
+    expect((find.mock.calls[0][0] as any).user).toBe(id.toHexString());
+  });
+
+  it.each([
+    ['ObjectId', id], ['hex string', id.toHexString()], ['uppercase hex', id.toHexString().toUpperCase()],
+    ['document _id', { _id: id }], ['document virtual id', { id: id.toHexString() }],
+  ])('supports validated legacy state-only %s', async (_label, user) => {
+    const find = jest.spyOn(ReactorConversationModel, 'find').mockReturnValue(thenable([]) as any);
+    const result: any = await ChatsMacro({ action: 'list' }, state(user));
+    expect(result.success).toBe(true);
+    expect((find.mock.calls[0][0] as any).user).toBe(id.toHexString());
+  });
+
+  it('authenticated context wins over a different stored conversation owner', async () => {
+    const find = jest.spyOn(ReactorConversationModel, 'find').mockReturnValue(thenable([]) as any);
+    const result: any = await ChatsMacro({ action: 'list' }, state({ id: new ObjectId().toHexString() }, { _id: id }));
+    expect(result.success).toBe(true);
+    expect((find.mock.calls[0][0] as any).user).toBe(id.toHexString());
+  });
+
+  it.each([
+    ['buffer', Buffer.from(id.id)], ['byte array', new Uint8Array(id.id)], ['malformed', 'invalid'],
+    ['empty', ''], ['plain object', {}], ['invalid document', { _id: 'invalid', id: id.toHexString() }],
+    ['throwing ObjectId-like', { toHexString: () => { throw new Error('invalid'); } }],
+  ])('refuses malformed authenticated %s even when state has a valid owner', async (_label, user) => {
+    const find = jest.spyOn(ReactorConversationModel, 'find');
+    const result: any = await ChatsMacro({ action: 'list' }, state(id, user));
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('No acting user');
+    expect(find).not.toHaveBeenCalled();
+  });
+
+  it.each([Buffer.from(id.id), { id: Buffer.from(id.id) }, 'not-an-id'])('refuses malformed state-only identity %p', async user => {
+    const find = jest.spyOn(ReactorConversationModel, 'find');
+    const result: any = await ChatsMacro({ action: 'list' }, state(user));
+    expect(result.success).toBe(false);
+    expect(find).not.toHaveBeenCalled();
   });
 });
