@@ -183,6 +183,15 @@ type ReactorToolDefinition {
   auto-executed in safe_auto and plan modes without user approval.
   """
   safeForAutoExecution: Boolean
+  """
+  Execution environment availability: LOCAL (local/desktop install only),
+  CLOUD (hosted deployment only) or BOTH. Absent means BOTH.
+  """
+  environment: ReactorToolEnvironment
+  """
+  False when an administrator has disabled the tool (it is dropped from every session).
+  """
+  enabled: Boolean
 }
 
 type ReactorPersonaResource {
@@ -345,6 +354,8 @@ input ReactorToolDefinitionInput {
   roles: [String]
   function: ReactorFunctionInput
   runat: ReactorMacroRunAt
+  environment: ReactorToolEnvironment
+  enabled: Boolean
 }
 
 enum ReactorPromptMergeStrategy {

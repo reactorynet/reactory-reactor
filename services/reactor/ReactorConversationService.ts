@@ -25,6 +25,16 @@ import { toRequestPersona, withResolvedCredentials } from "./requestPersona";
 import { isProviderAccessError } from "./providerAccess";
 import ToolResultProcessor from "../../ai/macro/runtime/ToolResultProcessor";
 import {
+  filterMacrosForPolicy,
+  filterToolsForPolicy,
+  toolPolicyFromContext,
+} from "./sessionToolPolicy";
+import {
+  getRuntimeEnvironment,
+  isToolEnvironmentAllowed,
+  resolveEffectiveToolEnvironment,
+} from "../../ai/tool-environment";
+import {
   buildCompactionTranscript,
   COMPACTION_SUMMARY_MARKER,
   compactionTranscriptCharBudget,
@@ -2779,11 +2789,29 @@ export default class ReactorConversationService
       );
     }
 
-    const resolvedTools = this.personaLoader.resolveTools({ includes: toolNames });
-    const resolvedMacros = this.personaLoader.resolveMacros({ includes: toolNames });
+    const personaLoader = this.resolvePersonaLoader();
+    if (!personaLoader) {
+      throw new Error("PersonaLoaderService is not available; cannot update session tools.");
+    }
 
-    conversation.tools = resolvedTools;
-    conversation.macros = resolvedMacros;
+    const resolvedTools = personaLoader.resolveTools({ includes: toolNames });
+    const resolvedMacros = personaLoader.resolveMacros({ includes: toolNames });
+
+    // Apply the same environment/role gate as session creation: explicitly naming
+    // a tool must not grant it.
+    const toolConfig = this.resolveToolConfigService();
+    const configuredMacros = toolConfig ? resolvedMacros.map((m: any) => toolConfig.getEffectiveMacro(m)) : resolvedMacros;
+    const configuredTools = toolConfig ? resolvedTools.map((t: any) => toolConfig.getEffectiveTool(t)) : resolvedTools;
+    const policy = toolPolicyFromContext(this.context, { macros: configuredMacros });
+    const dropped: { name?: string; reason?: string }[] = [];
+    const tools = filterToolsForPolicy(configuredTools, policy, dropped);
+    const macros = filterMacrosForPolicy(configuredMacros, policy, dropped);
+    if (dropped.length > 0) {
+      this.sessionLog("debug", `updateChatTools: ${dropped.length} requested tool(s) withheld (environment/role policy)`, { dropped }, chatSessionId);
+    }
+
+    conversation.tools = tools;
+    conversation.macros = macros;
     await conversation.save();
 
     return conversation;
@@ -8828,11 +8856,32 @@ export default class ReactorConversationService
         );
       }
 
-      // check if the macro has roles and if the user has permission to execute
+      // Effective configuration (tools.yaml → database) for both the session tool and
+      // the macro, so an override is honoured at execution as well as collection.
+      const toolConfig = this.resolveToolConfigService();
+      const sessionTool = (conversation.tools || []).find(
+        (t: any) => t?.function?.name === macro || t?.function?.name === macroDef?.name
+      );
+      const effectiveMacroDef: any = toolConfig ? toolConfig.getEffectiveMacro(macroDef as any) : macroDef;
+      const effectiveTool: any = sessionTool && toolConfig ? toolConfig.getEffectiveTool(sessionTool as any) : sessionTool;
+
+      // Guard: execution environment. A tool marked LOCAL or CLOUD must not run on the
+      // other environment even if a stale (or forged) session still lists it.
+      const executionEnvironment = resolveEffectiveToolEnvironment(effectiveTool, effectiveMacroDef);
+      if (!isToolEnvironmentAllowed(executionEnvironment)) {
+        throw new Error(
+          `Tool ${macro} is only available in ${executionEnvironment}; this server runs as ${getRuntimeEnvironment()}.`
+        );
+      }
+
+      // check if the macro or its tool has roles and if the user has permission to execute
       // in theory this should not be needed as only macros that the user has access to should be available
       // to the user in the first place.
-      if (macroDef.roles && macroDef.roles.length > 0) {
-        const allowed = this.context.hasAnyRole(macroDef.roles);
+      const requiredRoles: string[] = effectiveTool?.roles?.length
+        ? effectiveTool.roles
+        : (effectiveMacroDef?.roles || []);
+      if (requiredRoles.length > 0) {
+        const allowed = this.context.hasAnyRole(requiredRoles);
         if (!allowed) {
           throw new Error(
             `User does not have permission to execute macro ${macro}`
@@ -10882,10 +10931,49 @@ export default class ReactorConversationService
       }
     });
 
-    return {
-      macros: Array.from(macroMap.values()),
-      tools: Array.from(toolMap.values()),
-    };
+    // Apply the configuration overrides (tools.yaml → database), then the
+    // environment and role gates. A tool the caller cannot use must never reach
+    // the model — this is the collection-time enforcement point for a session.
+    const toolConfig = this.resolveToolConfigService();
+    const rawTools = Array.from(toolMap.values());
+    const rawMacros = Array.from(macroMap.values());
+    const configuredTools = toolConfig ? rawTools.map((tool) => toolConfig.getEffectiveTool(tool)) : rawTools;
+    const configuredMacros = toolConfig ? rawMacros.map((macro) => toolConfig.getEffectiveMacro(macro)) : rawMacros;
+
+    const dropped: { name?: string; reason?: string }[] = [];
+    const policy = toolPolicyFromContext(this.context, { macros: configuredMacros });
+    const tools = filterToolsForPolicy(configuredTools, policy, dropped);
+    const macros = filterMacrosForPolicy(configuredMacros, policy, dropped);
+
+    if (dropped.length > 0) {
+      this.context.log?.(
+        `collectMacrosAndTools: ${dropped.length} tool/macro(s) withheld from session (environment/role policy)`,
+        { dropped },
+        'debug',
+        'ReactorConversationService.collectMacrosAndTools',
+      );
+    }
+
+    return { macros, tools };
+  }
+
+  /** Resolve the tool configuration service, guarded for tests without DI. */
+  private resolveToolConfigService(): any {
+    try {
+      const service = this.context?.getService?.('reactor.ToolConfigService@1.0.0');
+      return service && typeof (service as any).getEffectiveTool === 'function' ? service : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Resolve the persona loader, guarded for tests without DI. */
+  private resolvePersonaLoader(): any {
+    try {
+      return this.context?.getService?.('reactor.PersonaLoaderService@1.0.0');
+    } catch {
+      return undefined;
+    }
   }
 
   /**
@@ -11012,15 +11100,43 @@ export default class ReactorConversationService
       nextTools.push(...existingClientTools);
     }
 
-    conversation.macros = nextMacros;
-    conversation.tools = nextTools;
+    // Same policy as session creation: apply configuration overrides, then drop
+    // anything this session may not use (environment / role). A client cannot
+    // re-advertise a tool the caller is not allowed to have.
+    const toolConfig = this.resolveToolConfigService();
+    const policy = toolPolicyFromContext(this.context, {
+      macros: toolConfig ? nextMacros.map((m: any) => toolConfig.getEffectiveMacro(m)) : nextMacros,
+    });
+    const droppedClient: { name?: string; reason?: string }[] = [];
+    const filteredMacros = filterMacrosForPolicy(
+      toolConfig ? nextMacros.map((m: any) => toolConfig.getEffectiveMacro(m)) : nextMacros,
+      policy,
+      droppedClient,
+    );
+    const filteredTools = filterToolsForPolicy(
+      toolConfig ? nextTools.map((t: any) => toolConfig.getEffectiveTool(t)) : nextTools,
+      policy,
+      droppedClient,
+    );
+    if (droppedClient.length > 0) {
+      this.sessionLog(
+        "debug",
+        `syncClientCapabilities: ${droppedClient.length} reported capability(ies) withheld (environment/role policy)`,
+        { dropped: droppedClient },
+        chatSessionId,
+        conversation.personaId,
+      );
+    }
+
+    conversation.macros = filteredMacros;
+    conversation.tools = filteredTools;
     await conversation.save();
 
-    const clientMacros = nextMacros
+    const clientMacros = filteredMacros
       .filter((m: any) => m?.runat === "client")
       .map((m: any) => m?.alias || m?.name)
       .filter(Boolean);
-    const clientTools = nextTools
+    const clientTools = filteredTools
       .filter((t: any) => t?.runat === "client")
       .map((t: any) => t?.function?.name || t?.name)
       .filter(Boolean);

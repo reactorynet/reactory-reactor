@@ -59,7 +59,8 @@ export const ReloadPersonasMacroRegistry: MacroComponentDefinition<typeof Reload
       stem: 'reload'
     }
   ],
-  roles: ['USER'],
+  // Reloading personas is an operator action and reloads every persona in the server.
+  roles: ['ADMIN', 'DEVELOPER'],
   stem: 'reloadPersonas',
   tags: ['personas', 'reload', 'refresh', 'runtime'],
   tools: [{

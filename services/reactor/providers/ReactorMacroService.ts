@@ -9,6 +9,11 @@ import {
 import Reactory from "@reactorynet/reactory-core";
 import AIPersonaProvider from "../AIPersonaProvider";
 import ToolResultProcessor from "../../../ai/macro/runtime/ToolResultProcessor";
+import {
+  getRuntimeEnvironment,
+  isToolEnvironmentAllowed,
+  resolveEffectiveToolEnvironment,
+} from "../../../ai/tool-environment";
 
 @service({
   id: "reactor.ReactorMacroService@1.0.0",
@@ -59,6 +64,16 @@ class ReactorMacroService implements Reactory.Service.IReactoryService {
   }
 
 
+  /** Resolve the tool configuration service, guarded for tests without DI. */
+  private toolConfigService(): any {
+    try {
+      const service = this.context?.getService?.('reactor.ToolConfigService@1.0.0');
+      return service && typeof (service as any).getEffectiveMacro === 'function' ? service : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   listMacros(): MacroComponentDefinition<unknown>[] {
     // return only macros that the user has access to
     if (!this.macroRegistry || this.macroRegistry.length === 0) {
@@ -66,12 +81,17 @@ class ReactorMacroService implements Reactory.Service.IReactoryService {
       return [];
     }
 
-    const filtered = this.macroRegistry.filter(macro => {
-      if (macro.roles && macro.roles.length > 0) {
-        return this.context.hasAnyRole(macro.roles);
-      }
-      return true; // No roles defined, so accessible to all
-    });
+    const toolConfig = this.toolConfigService();
+    const filtered = this.macroRegistry
+      .map((macro) => (toolConfig ? toolConfig.getEffectiveMacro(macro) : macro))
+      .filter((macro) => {
+        if ((macro as any).enabled === false) return false;
+        if (!isToolEnvironmentAllowed(resolveEffectiveToolEnvironment(undefined, macro as any))) return false;
+        if (macro.roles && macro.roles.length > 0) {
+          return this.context.hasAnyRole(macro.roles);
+        }
+        return true; // No roles defined, so accessible to all
+      });
 
     return filtered;
   }
@@ -105,7 +125,11 @@ class ReactorMacroService implements Reactory.Service.IReactoryService {
       return [];
     }
     // use the persona macros to assign the persona to the macro    
-    const filtered = this.macroRegistry.filter(macro => {            
+    const toolConfig = this.toolConfigService();
+    const registry = this.macroRegistry.map((macro) => (toolConfig ? toolConfig.getEffectiveMacro(macro) : macro));
+    const filtered = registry.filter(macro => {
+      if ((macro as any).enabled === false) return false;
+      if (!isToolEnvironmentAllowed(resolveEffectiveToolEnvironment(undefined, macro as any))) return false;            
       // check if the persona has access to the macro
       let allowed = false;
       persona.macros?.forEach((personaMacro) => {
@@ -128,9 +152,17 @@ class ReactorMacroService implements Reactory.Service.IReactoryService {
   }
 
   getMacro<T = unknown>(name: string): Macro<T> | undefined {
-    const macroDef = this.macroRegistry.find(m => m.name === name);
-    if (!macroDef) { 
+    const rawMacro = this.macroRegistry.find(m => m.name === name);
+    if (!rawMacro) { 
       this.context.error(`Macro ${name} not found in registry`, { name }, "ReactorMacroService.getMacro");
+      return undefined;
+    }
+
+    const toolConfig = this.toolConfigService();
+    const macroDef: any = toolConfig ? toolConfig.getEffectiveMacro(rawMacro) : rawMacro;
+
+    if (macroDef.enabled === false) {
+      this.context.error(`Macro ${name} is disabled`, { name }, "ReactorMacroService.getMacro");
       return undefined;
     }
 
@@ -151,6 +183,22 @@ class ReactorMacroService implements Reactory.Service.IReactoryService {
   }
 
   async executeTool<T = unknown>(toolName: string, params: any, state: ChatState): Promise<any> { 
+    // Execution guard: resolve the effective configuration from the registry (not
+    // from the caller's session) so an override is enforced and a stale session
+    // cannot run a tool that is disabled or not available in this environment.
+    const rawMacro = this.macroRegistry.find(m => m.tools?.some(tool => tool.function?.name === toolName));
+    const rawTool = rawMacro?.tools?.find((tool) => tool.function?.name === toolName);
+    const toolConfig = this.toolConfigService();
+    const effectiveTool: any = rawTool && toolConfig ? toolConfig.getEffectiveTool(rawTool) : rawTool;
+    const effectiveMacro: any = rawMacro && toolConfig ? toolConfig.getEffectiveMacro(rawMacro) : rawMacro;
+    if (effectiveTool && effectiveTool.enabled === false) {
+      throw new Error(`Tool ${toolName} is disabled.`);
+    }
+    const environment = resolveEffectiveToolEnvironment(effectiveTool, effectiveMacro);
+    if (!isToolEnvironmentAllowed(environment)) {
+      throw new Error(`Tool ${toolName} is only available in ${environment}; this server runs as ${getRuntimeEnvironment()}.`);
+    }
+
     // Use the macro registry in this service
     const macro = this.getMacroFromTool(toolName);
     if (macro && typeof macro === "function") {

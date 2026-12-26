@@ -1,0 +1,116 @@
+"""
+Where a tool may run.
+
+- LOCAL  only on a local / desktop installation of the server
+- CLOUD  only on a hosted (cloud) deployment
+- BOTH   every deployment (the default)
+
+A tool whose effective environment does not match the running server is dropped
+when a session's tools are collected and refused at execution time.
+"""
+enum ReactorToolEnvironment {
+  LOCAL
+  CLOUD
+  BOTH
+}
+
+"""
+The effective configuration of one tool or macro: the value that is in force now,
+beside the value the code defines, so a change can be judged before it is saved.
+
+`overriddenFields` lists the properties that come from an override (tools.yaml or
+database). `source` is the highest-precedence layer that contributed one.
+"""
+type ReactorToolConfiguration {
+  """Tool function name or macro name."""
+  name: String!
+  """`tool` or `macro`."""
+  kind: String!
+  """Owning macro name (tools only)."""
+  macro: String
+  category: String
+  description: String
+  icon: String
+  runat: String
+  """Environment on the code definition, before any override."""
+  defaultEnvironment: ReactorToolEnvironment!
+  """Environment after overrides."""
+  environment: ReactorToolEnvironment!
+  """Roles on the code definition, before any override."""
+  defaultRoles: [String!]!
+  """Roles after overrides."""
+  roles: [String!]!
+  defaultEnabled: Boolean!
+  enabled: Boolean!
+  modes: [String]
+  safeForAutoExecution: Boolean
+  """True when this tool/macro can be used in the running environment right now."""
+  available: Boolean!
+  """Fields whose value comes from an override."""
+  overriddenFields: [String!]!
+  """default | yaml | database"""
+  source: String!
+}
+
+"""
+An override to store for a tool or macro. Only the fields present are written;
+the rest fall back to `~/.reactor/tools.yaml` and then the code definition.
+"""
+input ReactorToolConfigurationInput {
+  environment: ReactorToolEnvironment
+  enabled: Boolean
+  roles: [String!]
+  category: String
+  description: String
+  icon: String
+  modes: [String!]
+  safeForAutoExecution: Boolean
+  """Macro only: a human-readable alias."""
+  alias: String
+}
+
+"""Where tool configuration is read from on this server."""
+type ReactorToolConfigStoreInfo {
+  yamlPath: String!
+  yamlExists: Boolean!
+  databaseCollection: String!
+  databaseCount: Int!
+  runtimeEnvironment: ReactorToolEnvironment!
+  """Any warnings from the last load (invalid entries, unreadable file, …)."""
+  warnings: [String!]!
+}
+
+extend type Query {
+  """
+  Every registered tool and macro with its effective configuration. Signed-in
+  callers may read the list; only an administrator may change it.
+  """
+  ReactorTools(search: String, environment: ReactorToolEnvironment): [ReactorToolConfiguration!]!
+
+  """One tool or macro by name (pass `kind` when a macro and tool share a name)."""
+  ReactorToolConfiguration(name: String!, kind: String): ReactorToolConfiguration
+
+  """The execution environment this server runs in (LOCAL or CLOUD)."""
+  ReactorToolRuntimeEnvironment: ReactorToolEnvironment!
+
+  """Which override stores are in use and any load warnings."""
+  ReactorToolConfigInfo: ReactorToolConfigStoreInfo!
+}
+
+extend type Mutation {
+  """
+  Save an override for one tool or macro (database, which takes precedence over
+  `~/.reactor/tools.yaml`). Repopulates the tool/macro registries. ADMIN only.
+  """
+  ReactorUpdateToolConfiguration(
+    name: String!
+    kind: String
+    input: ReactorToolConfigurationInput!
+  ): ReactorToolConfiguration!
+
+  """Remove the database override for one name (ADMIN only)."""
+  ReactorResetToolConfiguration(name: String!, kind: String): ReactorToolConfiguration
+
+  """Remove every database override. Returns how many records were removed (ADMIN only)."""
+  ReactorResetAllToolConfigurations: Int!
+}

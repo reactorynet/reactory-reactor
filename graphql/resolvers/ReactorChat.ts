@@ -23,6 +23,11 @@ import ReactorConversationModel, { type ReactorConversation } from "@reactory/se
 import { PromptMergeStrategy, StreamingMode } from "@reactory/server-modules/reactory-reactor/services/reactor/types/streaming.types";
 import ReactorConversationService from "@reactory/server-modules/reactory-reactor/services/reactor/ReactorConversationService";
 import resolveImageUrls from "@reactory/server-modules/reactory-reactor/utils/resolveImageUrls";
+import {
+  evaluateMacroPolicy,
+  evaluateToolPolicy,
+  toolPolicyFromContext,
+} from "@reactory/server-modules/reactory-reactor/services/reactor/sessionToolPolicy";
 
 @resolver
 class ReactorChatResolver {
@@ -855,13 +860,11 @@ class ReactorChatResolver {
     }
 
     const toolDefinitions: MacroToolDefinition[] = [];
+    const policy = toolPolicyFromContext(context, { macros: chatState.macros || [] });
 
     chatState.tools.forEach((tool) => {
-      if (tool?.roles && tool.roles.length > 0) {
-        if (context.hasAnyRole(tool.roles)) toolDefinitions.push(tool);
-      } else {
-        toolDefinitions.push(tool);
-      }
+      const verdict = evaluateToolPolicy(tool as any, policy);
+      if (verdict.allowed) toolDefinitions.push(tool);
     });
 
     return toolDefinitions;
@@ -877,14 +880,10 @@ class ReactorChatResolver {
       return [];
     }
     const macroDefinitions: MacroComponentDefinition<unknown>[] = [];
+    const policy = toolPolicyFromContext(context);
     chatState.macros.forEach((macro) => {
-      if (macro?.roles && macro.roles.length > 0) {
-        if (context.hasAnyRole(macro.roles)) {
-          macroDefinitions.push(macro);
-        }
-      } else {
-        macroDefinitions.push(macro);
-      }
+      const verdict = evaluateMacroPolicy(macro as any, policy);
+      if (verdict.allowed) macroDefinitions.push(macro);
     });
     return macroDefinitions;
   }

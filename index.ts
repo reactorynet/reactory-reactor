@@ -72,6 +72,19 @@ const ReactorModule: Reactory.Server.IReactoryModule = {
     // Chrome Browser Bridge: grants the chrome_* tools and the pairing page
     // without the broader developer roles.
     'CHROME_USER',
+    // HTTP tools: one role per verb. Any one of them (or ADMIN/DEVELOPER) permits
+    // that verb; `http`/`fetch` check the verb's role at call time.
+    'HTTP_TOOL_GET',
+    'HTTP_TOOL_POST',
+    'HTTP_TOOL_PUT',
+    'HTTP_TOOL_PATCH',
+    'HTTP_TOOL_DELETE',
+    // MCP servers: stdio subprocess and remote MCP connections.
+    'MCP_TOOL',
+    // Search-index tools: read (searchContent/listSearchIndexes/getIndexStats) and
+    // write (indexContent/deleteIndex).
+    'DATA_SEARCH',
+    'DATA_INDEX',
     'FORM_DEVELOPER',
     'PROJECT_REPORTER',
     'SUPERADMIN',
