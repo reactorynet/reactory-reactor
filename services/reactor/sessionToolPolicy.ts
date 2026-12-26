@@ -1,0 +1,197 @@
+/**
+ * Session tool policy — the single place that decides whether a tool may be
+ * offered to a user session (and executed on it).
+ *
+ * Two independent gates:
+ *
+ *   1. **Environment** — a tool whose effective environment is `LOCAL`/`CLOUD`
+ *      is only offered on that runtime environment (`BOTH` always passes).
+ *   2. **Roles** — when a tool (or its owning macro) names roles, the caller
+ *      must hold at least one of them. No roles means no restriction.
+ *
+ * Used at every collection point (`collectMacrosAndTools`, `syncClientCapabilities`,
+ * `updateChatTools`, `ToolkitMacro`, `loadChatState`) and mirrored by the
+ * execution guard in `ReactorConversationService.executeMacro` /
+ * `ReactorMacroService.executeTool`.
+ *
+ * Pure functions — no I/O, no service lookups — so they are trivially testable.
+ */
+import type { MacroComponentDefinition, MacroToolDefinition } from '../../ai/openai/types/chat';
+import {
+  ToolEnvironment,
+  isToolEnvironmentAllowed,
+  resolveEffectiveToolEnvironment,
+} from '../../ai/tool-environment';
+
+export interface ToolPolicyOptions {
+  /** Defaults to `getRuntimeEnvironment()`. */
+  runtimeEnvironment?: ToolEnvironment;
+  /** The caller's role check, e.g. `(roles) => context.hasAnyRole(roles)`. */
+  hasAnyRole?: (roles: string[]) => boolean;
+  /** Owning macros, so a tool inherits its macro's roles / environment when it declares none. */
+  macros?: Partial<MacroComponentDefinition<unknown>>[];
+}
+
+export type ToolPolicyReason = 'environment' | 'role' | 'disabled';
+
+export interface ToolPolicyVerdict {
+  allowed: boolean;
+  reason?: ToolPolicyReason;
+}
+
+/** Normalise a roles field to a string[] (undefined when not a non-empty list). */
+export function normaliseRoles(roles: unknown): string[] | undefined {
+  if (!Array.isArray(roles)) return undefined;
+  const list = roles.filter((r): r is string => typeof r === 'string' && r.trim().length > 0);
+  return list.length > 0 ? list : undefined;
+}
+
+/** True when the caller satisfies a role list. No roles (or no checker) = allowed. */
+export function hasRequiredRole(
+  roles: unknown,
+  hasAnyRole?: (roles: string[]) => boolean,
+): boolean {
+  const required = normaliseRoles(roles);
+  if (!required) return true;
+  if (typeof hasAnyRole !== 'function') return true;
+  try {
+    return hasAnyRole(required) === true;
+  } catch {
+    // An anonymous/passport context's hasRole can throw. Fail closed.
+    return false;
+  }
+}
+
+export function toolNameOf(tool: MacroToolDefinition | Partial<MacroToolDefinition> | undefined): string | undefined {
+  return (tool as any)?.function?.name || (tool as any)?.name;
+}
+
+/** Index the owning macro of each tool name it declares. */
+export function buildToolMacroIndex(
+  macros: Partial<MacroComponentDefinition<unknown>>[] | undefined,
+): Map<string, Partial<MacroComponentDefinition<unknown>>> {
+  const index = new Map<string, Partial<MacroComponentDefinition<unknown>>>();
+  for (const macro of macros || []) {
+    for (const tool of (macro as any)?.tools || []) {
+      const name = toolNameOf(tool);
+      if (name && !index.has(name)) index.set(name, macro);
+    }
+  }
+  return index;
+}
+
+function owningMacro(
+  toolName: string | undefined,
+  options: ToolPolicyOptions,
+  index?: Map<string, Partial<MacroComponentDefinition<unknown>>>,
+): Partial<MacroComponentDefinition<unknown>> | undefined {
+  if (!toolName) return undefined;
+  const map = index || buildToolMacroIndex(options.macros);
+  return map.get(toolName);
+}
+
+/**
+ * Evaluate a tool against both gates. Returns the reason on refusal so callers can
+ * log something useful ("dropped: environment LOCAL on CLOUD").
+ */
+export function evaluateToolPolicy(
+  tool: Partial<MacroToolDefinition>,
+  options: ToolPolicyOptions = {},
+  macroIndex?: Map<string, Partial<MacroComponentDefinition<unknown>>>,
+): ToolPolicyVerdict {
+  const name = toolNameOf(tool);
+  const macro = owningMacro(name, options, macroIndex);
+
+  if (tool.enabled === false) return { allowed: false, reason: 'disabled' };
+
+  const environment = resolveEffectiveToolEnvironment(tool as any, macro as any);
+  if (!isToolEnvironmentAllowed(environment, options.runtimeEnvironment)) {
+    return { allowed: false, reason: 'environment' };
+  }
+
+  const roles = normaliseRoles(tool.roles) || normaliseRoles((macro as any)?.roles);
+  if (!hasRequiredRole(roles, options.hasAnyRole)) {
+    return { allowed: false, reason: 'role' };
+  }
+
+  return { allowed: true };
+}
+
+/** Evaluate a macro definition against both gates. */
+export function evaluateMacroPolicy(
+  macro: Partial<MacroComponentDefinition<unknown>>,
+  options: ToolPolicyOptions = {},
+): ToolPolicyVerdict {
+  if ((macro as any).enabled === false) return { allowed: false, reason: 'disabled' };
+
+  const environment = resolveEffectiveToolEnvironment(undefined, macro as any);
+  if (!isToolEnvironmentAllowed(environment, options.runtimeEnvironment)) {
+    return { allowed: false, reason: 'environment' };
+  }
+
+  if (!hasRequiredRole(normaliseRoles((macro as any).roles), options.hasAnyRole)) {
+    return { allowed: false, reason: 'role' };
+  }
+
+  return { allowed: true };
+}
+
+/** Filter tools, optionally collecting the names that were dropped and why. */
+export function filterToolsForPolicy<T extends Partial<MacroToolDefinition>>(
+  tools: T[] | undefined | null,
+  options: ToolPolicyOptions = {},
+  dropped?: { name?: string; reason: ToolPolicyReason }[],
+): T[] {
+  if (!Array.isArray(tools)) return [];
+  const macroIndex = buildToolMacroIndex(options.macros);
+  const kept: T[] = [];
+  for (const tool of tools) {
+    const verdict = evaluateToolPolicy(tool, options, macroIndex);
+    if (verdict.allowed) {
+      kept.push(tool);
+    } else if (dropped) {
+      dropped.push({ name: toolNameOf(tool), reason: verdict.reason });
+    }
+  }
+  return kept;
+}
+
+/** Filter macros, optionally collecting the names that were dropped and why. */
+export function filterMacrosForPolicy<T extends Partial<MacroComponentDefinition<unknown>>>(
+  macros: T[] | undefined | null,
+  options: ToolPolicyOptions = {},
+  dropped?: { name?: string; reason: ToolPolicyReason }[],
+): T[] {
+  if (!Array.isArray(macros)) return [];
+  const kept: T[] = [];
+  for (const macro of macros) {
+    const verdict = evaluateMacroPolicy(macro, options);
+    if (verdict.allowed) {
+      kept.push(macro);
+    } else if (dropped) {
+      dropped.push({ name: (macro as any)?.name || (macro as any)?.alias, reason: verdict.reason });
+    }
+  }
+  return kept;
+}
+
+/**
+ * Build policy options from a request context. `hasAnyRole` is guarded: the
+ * anonymous fallback user's `hasRole` can throw.
+ */
+export function toolPolicyFromContext(
+  context: any,
+  extras: Pick<ToolPolicyOptions, 'macros' | 'runtimeEnvironment'> = {},
+): ToolPolicyOptions {
+  return {
+    ...extras,
+    hasAnyRole: (roles: string[]): boolean => {
+      if (!context || typeof context.hasAnyRole !== 'function') return false;
+      try {
+        return context.hasAnyRole(roles) === true;
+      } catch {
+        return false;
+      }
+    },
+  };
+}

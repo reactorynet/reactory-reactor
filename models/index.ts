@@ -29,6 +29,7 @@ import ReactorAiFailure from './ReactorAiFailure';
 import AgentContinuationModel, { generateCorrelationKey } from './AgentContinuation';
 import WorkflowProgrammeModel from './WorkflowProgramme';
 import ChromeBridgeDeviceModel from './ChromeBridgeDevice';
+import ToolConfigurationModel from './ToolConfiguration';
 // Type-only re-export: `export type` is erased, so no runtime binding is emitted
 // for these under babel/isolatedModules.
 export type {
@@ -159,6 +160,9 @@ export {
   // Chrome Browser Bridge device registry (models/ChromeBridgeDevice.ts) —
   // internal to `reactor.ReactorChromeBridgeService@1.0.0`.
   ChromeBridgeDeviceModel,
+  // Tool configuration overrides (models/ToolConfiguration.ts) — internal to
+  // `reactor.ToolConfigService@1.0.0`.
+  ToolConfigurationModel,
 };
 
 export default [

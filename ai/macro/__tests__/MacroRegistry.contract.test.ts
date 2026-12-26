@@ -226,6 +226,23 @@ describe('MacroRegistry contract', () => {
     expect(CLIENT_ADVERTISED_TOOL_NAMES.filter((name) => addressable.includes(name))).toEqual([]);
   });
 
+  it('declares no tool or macro with a non-BOTH execution environment by default', () => {
+    // `LOCAL`/`CLOUD` is a claim that the tool CANNOT run on the other deployment.
+    // Today no tool qualifies: anything unsafe in the cloud is restricted by roles,
+    // not by environment. Adding one is a deliberate act — update this list (and
+    // the README/analysis) in the same change.
+    const EXPECTED_NON_BOTH: string[] = [];
+
+    const nonBoth = MacroRegistry.flatMap((macro: any) => [
+      ...(macro.environment && macro.environment !== 'BOTH' ? [`${macro.name} (macro)`] : []),
+      ...((macro.tools || [])
+        .filter((tool: any) => tool?.environment && tool.environment !== 'BOTH')
+        .map((tool: any) => tool.function?.name || tool.name)),
+    ]);
+
+    expect(nonBoth).toEqual(EXPECTED_NON_BOTH);
+  });
+
   it('has no server-side definition directory for a client-only macro', () => {
     // Every other client macro (form, component, chart, d3) is client-owned with
     // no server file. `image` was the lone exception; keeping a definition around

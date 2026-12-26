@@ -19,6 +19,33 @@ import {
   HttpMacroResult
 } from './types';
 
+/**
+ * HTTP tool roles.
+ *
+ * An HTTP request made from the server is an SSRF surface, so it is not granted by
+ * the plain USER role. Each verb has its own role (`HTTP_TOOL_GET`, …); ADMIN and
+ * DEVELOPER are admitted on every verb, like SHELL-EXEC is for the shell tool.
+ *
+ * `http` and `fetch` take the method as an argument, so their definition admits
+ * every verb role and `HttpMacro` re-checks the verb-specific role at call time.
+ */
+export const HTTP_TOOL_ROLE_BY_METHOD: Record<string, string> = {
+  GET: 'HTTP_TOOL_GET',
+  POST: 'HTTP_TOOL_POST',
+  PUT: 'HTTP_TOOL_PUT',
+  PATCH: 'HTTP_TOOL_PATCH',
+  DELETE: 'HTTP_TOOL_DELETE',
+};
+
+export const HTTP_TOOL_ROLES: string[] = Object.values(HTTP_TOOL_ROLE_BY_METHOD);
+
+export const HTTP_BASE_ROLES: string[] = ['ADMIN', 'DEVELOPER'];
+
+export const httpRolesFor = (method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'): string[] => [
+  ...HTTP_BASE_ROLES,
+  HTTP_TOOL_ROLE_BY_METHOD[method],
+];
+
 /** Default response size (in characters) above which the body is replaced in `data.content` with a file reference. */
 const DEFAULT_INLINE_THRESHOLD = 20_000;
 /** Default maximum number of plain-text characters sent to the child summarizer session. */
@@ -259,6 +286,28 @@ export const HttpMacro: Macro<HttpMacroResult, HttpMacroProps> = async (
     summaryMaxChars = DEFAULT_SUMMARY_MAX_CHARS,
   } = props;
   
+  // Verb-specific role check (also covers `http`/`fetch`, which take the method as
+  // an argument). Skipped when no context is present (unit tests, CLI): the role
+  // filter at session collection has already dropped the tool for such a caller.
+  const toolRole = HTTP_TOOL_ROLE_BY_METHOD[String(method || 'GET').toUpperCase()];
+  const stateContext = (state as any)?.context;
+  if (toolRole && stateContext && typeof stateContext.hasAnyRole === 'function') {
+    let permitted = false;
+    try {
+      permitted = stateContext.hasAnyRole([...HTTP_BASE_ROLES, toolRole]) === true;
+    } catch {
+      permitted = false;
+    }
+    if (!permitted) {
+      return {
+        success: false,
+        error: `Unauthorized: HTTP ${method} requires the ${toolRole} role (or ADMIN/DEVELOPER).`,
+        tool: 'http',
+        params: props
+      };
+    }
+  }
+
   if (!url) {
     return {
       success: false,
@@ -687,7 +736,7 @@ export const HttpMacroRegistry: MacroComponentDefinition<typeof HttpMacro> = {
   description: 'A base macro for HTTP requests with structured results and metadata',
   features: [],
   stem: 'http',
-  roles: ['USER'],
+  roles: [...HTTP_BASE_ROLES, ...HTTP_TOOL_ROLES],
   tags: ['http', 'fetch', 'url', 'api'],
   tools: [{
     type: "function",
@@ -730,7 +779,7 @@ export const GetMacroRegistry: MacroComponentDefinition<typeof GetMacro> = {
   description: 'A macro for HTTP GET requests with structured results and metadata',
   features: [],
   stem: 'get',
-  roles: ['USER'],
+  roles: httpRolesFor('GET'),
   tags: ['http', 'get', 'url', 'api'],
   tools: [{
     type: "function",
@@ -766,7 +815,7 @@ export const PostMacroRegistry: MacroComponentDefinition<typeof PostMacro> = {
   name: 'post',
   version: '1.0.0',
   component: PostMacro,
-  roles: ['USER'],
+  roles: httpRolesFor('POST'),
   description: 'A macro for HTTP POST requests with structured results and metadata',
   features: [],
   stem: 'post',
@@ -806,7 +855,7 @@ export const PutMacroRegistry: MacroComponentDefinition<typeof PutMacro> = {
   version: '1.0.0',
   component: PutMacro,
   description: 'A macro for HTTP PUT requests with structured results and metadata',
-  roles: ['USER'],
+  roles: httpRolesFor('PUT'),
   features: [],
   stem: 'put',
   tags: ['http', 'put', 'url', 'api'],
@@ -845,7 +894,7 @@ export const DeleteMacroRegistry: MacroComponentDefinition<typeof DeleteMacro> =
   version: '1.0.0',
   component: DeleteMacro,
   description: 'A macro for HTTP DELETE requests with structured results and metadata',
-  roles: ['USER'],
+  roles: httpRolesFor('DELETE'),
   features: [],
   stem: 'delete',
   tags: ['http', 'delete', 'url', 'api'],
@@ -884,7 +933,7 @@ export const PatchMacroRegistry: MacroComponentDefinition<typeof PatchMacro> = {
   version: '1.0.0',
   component: PatchMacro,
   description: 'A macro for HTTP PATCH requests with structured results and metadata',
-  roles: ['USER'],
+  roles: httpRolesFor('PATCH'),
   features: [],
   stem: 'patch',
   tags: ['http', 'patch', 'url', 'api'],
@@ -925,7 +974,7 @@ export const FetchMacroRegistry: MacroComponentDefinition<typeof FetchMacro> = {
   description: 'Legacy fetch macro for backward compatibility with structured results and metadata',
   features: [],
   stem: 'fetch',
-  roles: ['USER'],
+  roles: [...HTTP_BASE_ROLES, ...HTTP_TOOL_ROLES],
   tags: ['http', 'fetch', 'url', 'api'],
   tools: [{
     type: "function",

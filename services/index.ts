@@ -41,6 +41,7 @@ import AgentContinuationService from "./reactor/AgentContinuationService";
 import WorkflowProgrammeService from "./reactor/WorkflowProgrammeService";
 import TrackerAdapterRouter from "./reactor/tracker/TrackerAdapterRouter";
 import SupportTrackerAdapter from "./reactor/tracker/SupportTrackerAdapter";
+import ToolConfigService from "./reactor/ToolConfigService";
 
 export default [
   ReactorMacroService,
@@ -84,5 +85,7 @@ export default [
   // Tracker router for the shared AI engineering child (reactor.ProcessAIWorkItem).
   TrackerAdapterRouter,
   SupportTrackerAdapter,
-  AgentContinuationService
+  AgentContinuationService,
+  // Tool execution-environment + override configuration (tools.yaml + database).
+  ToolConfigService,
 ];

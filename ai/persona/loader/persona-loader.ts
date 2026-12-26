@@ -22,6 +22,11 @@ import {
 } from './system-prompt';
 import { resolveUserPromptFiles } from '../../../services/reactor/personaSources';
 import { normalizeAgentAppearance, mergeAgentAppearance } from '../../../services/reactor/voice/agentVoice';
+import {
+  getRuntimeEnvironment,
+  isToolEnvironmentAllowed,
+  resolveEffectiveToolEnvironment,
+} from '../../tool-environment';
 
 /**
  * The only `config` keys an untrusted (user profile) layer may set.
@@ -759,7 +764,7 @@ class PersonaLoaderService implements Reactory.Service.IReactoryService {
       }
     }
 
-    if (!allowed) return tools;
+    if (!allowed) return this.applyToolConfiguration(tools);
 
     // A macro reference can expand to several tools; filter the expansion too so one
     // allowed name cannot smuggle in the rest of its macro.
@@ -777,7 +782,74 @@ class PersonaLoaderService implements Reactory.Service.IReactoryService {
       );
     }
 
-    return filtered;
+    return this.applyToolConfiguration(filtered);
+  }
+
+  /**
+   * Apply the tool configuration overrides (tools.yaml → database) and the
+   * execution-environment filter to a resolved tool list.
+   *
+   * Environment is process-wide (same for every caller), so it is safe to apply
+   * here. Role filtering depends on who is asking and is applied at session
+   * collection time (see `services/reactor/sessionToolPolicy.ts`).
+   */
+  private applyToolConfiguration(tools: MacroToolDefinition[]): MacroToolDefinition[] {
+    const toolConfig = this.resolveToolConfigService();
+    if (!toolConfig || typeof toolConfig.getEffectiveTool !== 'function') return tools;
+
+    const macroByTool = new Map<string, MacroComponentDefinition<unknown>>();
+    for (const [, macro] of this.macroRegistry) {
+      for (const tool of macro.tools || []) {
+        const name = tool.function?.name;
+        if (name && !macroByTool.has(name)) macroByTool.set(name, macro);
+      }
+    }
+
+    const result: MacroToolDefinition[] = [];
+    for (const raw of tools) {
+      const name = raw?.function?.name;
+      const macro = name ? macroByTool.get(name) : undefined;
+      const effectiveTool = toolConfig.getEffectiveTool(raw);
+      const effectiveMacro = macro ? toolConfig.getEffectiveMacro(macro) : undefined;
+      if (effectiveTool.enabled === false) continue;
+
+      const environment = resolveEffectiveToolEnvironment(effectiveTool, effectiveMacro as any);
+      if (!isToolEnvironmentAllowed(environment)) {
+        this.context.warn(
+          `PersonaLoaderService: Tool "${name}" is only available in ${environment}; this server runs as ${getRuntimeEnvironment()} — dropped.`,
+          null, 'reactor.PersonaLoaderService'
+        );
+        continue;
+      }
+
+      result.push(environment === effectiveTool.environment
+        ? effectiveTool
+        : { ...effectiveTool, environment });
+    }
+    return result;
+  }
+
+  /** Apply overrides + the environment/enabled filter to a resolved macro list. */
+  private applyMacroConfiguration(macros: MacroComponentDefinition<unknown>[]): MacroComponentDefinition<unknown>[] {
+    const toolConfig = this.resolveToolConfigService();
+    if (!toolConfig || typeof toolConfig.getEffectiveMacro !== 'function') return macros;
+
+    const result: MacroComponentDefinition<unknown>[] = [];
+    for (const raw of macros) {
+      const effectiveMacro = toolConfig.getEffectiveMacro(raw);
+      if ((effectiveMacro as any).enabled === false) continue;
+      if (!isToolEnvironmentAllowed(resolveEffectiveToolEnvironment(undefined, effectiveMacro as any))) continue;
+      result.push(effectiveMacro);
+    }
+    return result;
+  }
+
+  private resolveToolConfigService(): any {
+    try {
+      return this.context?.getService?.('reactor.ToolConfigService@1.0.0');
+    } catch {
+      return undefined;
+    }
   }
 
   /**
@@ -902,7 +974,7 @@ class PersonaLoaderService implements Reactory.Service.IReactoryService {
       }
     }
 
-    return macros;
+    return this.applyMacroConfiguration(macros);
   }
 
   /**
