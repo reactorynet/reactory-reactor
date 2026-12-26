@@ -29,3 +29,21 @@ test('unknown legacy Anthropic sends no thinking field while freezing mode none'
  const snap=buildThinkingSnapshot({turnId:'t',providerId:'p',modelId:'unknown',type:'anthropic'});
  expect(snap.metadata).toEqual({mode:'none'});expect(snap.resolvedThinking).toEqual({});
 });
+test('legacy provider native no-thinking does not advertise support',()=>{
+ const snap=buildThinkingSnapshot({turnId:'t',providerId:'p',modelId:'unrecognized',type:'anthropic'});
+ expect(snap.metadata?.supported).toBeUndefined();expect(snap.resolvedThinking).toEqual({});
+});
+test('legacy lookup normalizes provider case and honours declared none over family guessing',()=>{
+ mockLoad.mockReturnValue([{id:'Gateway',models:[{id:'claude-opus-4-8',thinking:{mode:'none'}}]}]);
+ expect(legacyThinkingSupport('anthropic','gateway','claude-opus-4-8')).toEqual({mode:'none'});
+});
+test('missing YAML falls back only to known Anthropic family policy',()=>{
+ mockLoad.mockImplementation(()=>{throw new Error('unavailable');});
+ expect(legacyThinkingSupport('anthropic','p','claude-sonnet-4-5')).toEqual({mode:'budget'});
+ expect(legacyThinkingSupport('bedrock','p','anthropic.claude-sonnet-4-5')).toEqual({mode:'none'});
+});
+test('legacy persona Off and structured tool request freeze disabled thinking',()=>{
+ const common={turnId:'t',providerId:'p',modelId:'claude-opus-4-8',type:'anthropic'};
+ expect(buildThinkingSnapshot({...common,persona:{enableThinking:false}}).resolvedThinking).toEqual({thinking:{type:'disabled'}});
+ expect(buildThinkingSnapshot({...common,config:{structuredOutput:{schema:{type:'object'}}}}).resolvedThinking).toEqual({thinking:{type:'disabled'}});
+});
