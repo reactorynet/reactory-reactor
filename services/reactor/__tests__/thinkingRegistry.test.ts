@@ -1,5 +1,4 @@
 import Service from '../ReactorProviderService';
-import { ReactorPostgresDataSource } from '../../../models';
 const mockFind = jest.fn();
 jest.mock('../../../models', () => ({ ReactorPostgresDataSource: { isInitialized: true, getRepository: () => ({ find: (...args:any[]) => mockFind(...args) }) } }));
 function fixture(): any {
@@ -29,4 +28,8 @@ test('empty read publishes empty registry without seeding YAML',async()=>{
 });
 test('read failure does not allow stale registry authorization',async()=>{
  mockFind.mockRejectedValue(new Error('unavailable'));const svc=fixture();svc.providers.set('Gateway',entity('old'));await svc.ensureLoaded(true);expect(svc.registryReadFailed).toBe(true);
+});
+test('empty DB read warns about startup seeding without mutating the registry',async()=>{
+ mockFind.mockResolvedValue([]);const svc=fixture();await svc.ensureLoaded(true);
+ expect(svc.context.warn).toHaveBeenCalledWith(expect.stringMatching(/registry is empty.*startup seeding/));
 });

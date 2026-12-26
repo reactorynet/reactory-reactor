@@ -61,6 +61,7 @@ export function thinkingPayload(
   validateThinkingSupport(t);
   if (!Object.keys(p).length) return {};
   if (t?.supported !== true) return fail('controls are not configured for this model');
+  if (['anthropic', 'ollama', 'bedrock'].includes(type) && p.effort === 'none') fail('none is not a supported effort level for this protocol; use explicit disable controls');
   if (p.enabled === false && t.canDisable !== true) fail('this model cannot disable thinking');
   if (p.effort !== undefined && (t.control !== 'levels' || !t.levels?.includes(p.effort))) fail('effort is not an allowed level');
   if (p.budgetTokens !== undefined) {
@@ -195,6 +196,10 @@ export function validateThinkingAdapter(type: string, modelId: string, t?: Model
   validateThinkingSupport(t);
   if (t?.supported !== true) return;
   if (!t.control) fail('select an effort control');
+  if (t.control === 'none' && (t.defaultEnabled !== undefined || t.canDisable === true)) fail('control none cannot configure enablement defaults or disable controls');
+  if ((type === 'anthropic' || (type === 'bedrock' && /(^|\.)anthropic\./.test(modelId))) && !['adaptive', 'budget'].includes(t.mode ?? '')) fail('Anthropic thinking support requires an explicit adaptive or budget mode');
+  if (['anthropic', 'ollama', 'bedrock'].includes(type) && t.control === 'levels' && t.levels?.includes('none')) fail('none is not a supported effort level for this protocol; use explicit disable controls');
+
   if (t.control !== 'levels' && (t.levels?.length || t.effort != null)) fail('effort fields require levels control');
   if (t.control !== 'budget' && [t.budgetMin, t.budgetMax, t.budgetStep, t.defaultBudget].some(v => v != null)) fail('budget fields require budget control');
   const defaults = resolveThinkingPreference(undefined, undefined, t);

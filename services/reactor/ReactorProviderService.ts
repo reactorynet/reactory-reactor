@@ -335,6 +335,7 @@ class ReactorProviderService implements IReactorProviderService {
             order: { name: 'ASC' },
           });
           if (entities) {
+            if (entities.length === 0) this.context?.warn?.('[ReactorProviderService] PostgreSQL provider registry is empty. Verify startup seeding completed or run the authorized provider sync; reads do not seed.');
             const newMap = new Map<string, ProviderConfig>();
             for (const entity of entities) {
               newMap.set(entity.id, entityToProviderConfig(entity));

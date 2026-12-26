@@ -24,7 +24,7 @@ describe('QA precedence and immutable snapshot regressions', () => {
   test('snapshot carries validated large budget and its output limit', () => { const s=buildThinkingSnapshot({ ...base, type:'bedrock', modelId:'anthropic.example', metadata: budget, modelMaxTokens:64000, config:{thinking:{budgetTokens:20000}} }); expect(applyThinkingSnapshot(undefined,s)).toMatchObject({maxTokens:64000,resolvedThinking:{thinking:{budget_tokens:20000}}}); });
   test('missing metadata captures legacy fallback once rather than leaving adapter lookup mutable', () => expect(applyThinkingSnapshot(undefined,buildThinkingSnapshot({...base,modelId:'claude-opus-4-8',providerId:'unregistered-test',metadata:undefined}))).toMatchObject({modelThinking:{mode:'adaptive'},resolvedThinking:{output_config:{effort:'high'}}}));
   test('inherited thinking is suppressed for structured output; explicit conflicts fail', () => { expect(buildThinkingSnapshot({...base,config:{structuredOutput:{schema:{type:'object'}}}})).toMatchObject({resolvedThinking:{thinking:{type:'disabled'}}}); expect(()=>buildThinkingSnapshot({...base,config:{thinking:{effort:'high'},structuredOutput:{schema:{type:'object'}}}})).toThrow(/Explicit/); });
-  test('unsupported default-only profile fails admin validation', () => expect(()=>validateThinkingAdapter('bedrock','amazon.ergo',{supported:true,control:'none',defaultEnabled:true})).toThrow(/verified/));
+  test('unsupported default-only profile fails admin validation', () => expect(()=>validateThinkingAdapter('bedrock','amazon.ergo',{supported:true,control:'none',defaultEnabled:true})).toThrow(/control none/));
   test.each(['tool_choice','model','modelId','tools'])('raw %s cannot bypass resolved configuration',key=>expect(()=>buildThinkingSnapshot({...base,config:{raw:{[key]:'bad'}}})).toThrow(/raw/));
   test('final payload rejects invalid legacy budget instead of changing expected assertion',()=>expect(()=>validateFinalThinkingPayload('anthropic',{model:'m',max_tokens:500,thinking:{type:'enabled',budget_tokens:1024}},'m')).toThrow(/final output/));
   test('final raw forced tool and model routing rejected',()=>{expect(()=>validateFinalThinkingPayload('anthropic',{model:'m',thinking:{type:'adaptive'},tool_choice:{type:'tool',name:'x'}},'m')).toThrow(/forced/);expect(()=>validateFinalThinkingPayload('anthropic',{model:'other'},'m')).toThrow(/routing/);});
@@ -66,4 +66,16 @@ test('toolChoice none is not a forced named tool and retains adaptive thinking',
  const s=buildThinkingSnapshot({...base,config:{toolChoice:'none'}});
  expect(s.resolvedThinking).toMatchObject({thinking:{type:'adaptive'}});
  expect(()=>validateFinalThinkingPayload('anthropic',{model:'m',thinking:{type:'adaptive'},tool_choice:{type:'none'}},'m')).not.toThrow();
+});
+
+describe('PR metadata validation matrix',()=>{
+ test.each([{supported:true,control:'none',defaultEnabled:true},{supported:true,control:'none',canDisable:true}])('none rejects enablement controls clearly %p',t=>expect(()=>validateThinkingAdapter('openai','m',t as any)).toThrow(/control none cannot configure/));
+ test.each(['anthropic','bedrock'])('requires explicit mode for supported %s',type=>expect(()=>validateThinkingAdapter(type,'anthropic.test',{supported:true,control:'none'})).toThrow(/explicit adaptive or budget mode/));
+ test.each(['anthropic','ollama','bedrock'])('none is not a provider-native level for %s',type=>expect(()=>validateThinkingAdapter(type,'anthropic.test',{...levels,mode:'adaptive',levels:['none','low','high'],canDisable:true})).toThrow(/none is not a supported effort level/));
+ test('OpenAI none remains a supported explicit off value',()=>expect(()=>validateThinkingAdapter('openai','m',{supported:true,control:'levels',levels:['none','low','high'],effort:'low',canDisable:true})).not.toThrow());
+});
+test('admin diagnostic GraphQL surface exposes only exact-session lock descriptor',()=>{
+ const doc=parse(fs.readFileSync(path.join(__dirname,'../../../graphql/schema/ReactorProviders.graphql'),'utf8'));
+ const type:any=doc.definitions.find((d:any)=>d.kind===Kind.OBJECT_TYPE_DEFINITION&&d.name.value==='ReactorThinkingTurnLock');
+ expect(type.fields.map((f:any)=>f.name.value).sort()).toEqual(['acquiredAt','host','pid','token','workerInstance']);
 });

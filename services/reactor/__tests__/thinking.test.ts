@@ -42,7 +42,7 @@ test('persona off wins over model enabled default', () => expect(resolveThinking
 test('reset uses defaults, not automatic', () => expect(resolveThinkingPreference({}, undefined, budget)).toEqual({ budgetTokens: 2048 }));
 test('model default off remains off without conflicting effort', () => expect(resolveThinkingPreference({}, undefined, { ...levels, defaultEnabled: false })).toEqual({ enabled: false }));
 test('legacy unknown metadata remains no-op', () => expect(resolveThinkingPreference({}, 'high', undefined)).toEqual({}));
-test('admin cannot advertise an unimplemented Bedrock protocol', () => expect(() => validateThinkingAdapter('bedrock', 'amazon.ergo', levels)).toThrow(/verified/));
+test('admin cannot advertise an unimplemented Bedrock protocol', () => expect(() => validateThinkingAdapter('bedrock', 'amazon.ergo', {...levels,levels:['low','high'],canDisable:false})).toThrow(/verified/));
 test('admin cannot advertise incompatible automatic budget', () => expect(() => validateThinkingAdapter('anthropic', 'm', { ...budget, supportsAutoBudget: true }, 16000)).toThrow(/automatic/));
 import { snapshotThinkingPreference } from '../thinking';
 test('snapshot freezes implied effort before an admin default changes', () => {

@@ -1,6 +1,6 @@
-jest.mock('../thinkingPreferences', () => ({ thinkingModel: async () => ({ provider: { id: 'deepseek' }, model: { id: 'deepseek-flash' }, type: 'openai' }) }));
 
 import { describe, it, expect, beforeEach, afterEach, jest } from "@jest/globals";
+jest.mock('../thinkingPreferences', () => ({ thinkingModel: async () => ({ provider: { id: 'deepseek' }, model: { id: 'deepseek-flash' }, type: 'openai' }) }));
 import { ObjectId } from "mongodb";
 import ReactorConversationService from "../ReactorConversationService";
 import ReactorConversationModel from "../../../models/ReactorChatState";

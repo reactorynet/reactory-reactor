@@ -38,3 +38,6 @@ Backend isolated tests: `REACTORY_SERVER_ROOT=/path/to/reactory-express-server n
 
 ## Remaining merge review
 Review alongside concurrent local provider-auth/access work before merging; no deployment or merge was performed. Validate the persistence query/mutation against a staging Mongo instance and run live endpoint canaries after administrator capability profiles are configured.
+
+## PR review operational amendment
+Before deployment, follow `10-operations-runbook.md`: inspect scoped lock descriptors, recover only a verified same-host orphan or completed failed unlock, and escalate unavailable pod namespaces through audited platform operations. Drain/complete or explicitly abandon all pre-feature approval/client-tool turns on the old version before backend cutover; never fabricate missing activeThinking snapshots. Startup initialization/seeding must finish before readiness. These procedures do not replace the still-required staging CAS/multiworker tests.

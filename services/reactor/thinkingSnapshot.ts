@@ -18,7 +18,7 @@ export interface ThinkingSnapshot {
   toolChoice?: ReactorProviderConfig['toolChoice'];
   toolCallIds?: string[];
 }
-export function buildThinkingSnapshot(args: {
+function buildThinkingSnapshotInternal(args: {
   turnId: string; providerId: string; modelId: string; type: string;
   metadata?: ModelThinkingSupport; modelMaxTokens?: number; persona?: any;
   preference?: ThinkingPreference; config?: ReactorProviderConfig;
@@ -85,4 +85,24 @@ export function resumeThinkingSnapshot(value: any, providerId: string, modelId: 
   if (!expectedTurnId || value.turnId !== expectedTurnId) throw new Error('Continuation does not match its originating turn');
   if (value.providerId !== providerId || value.modelId !== modelId) throw new Error('Continuation model changed; restore the original model or start a new turn');
   return JSON.parse(JSON.stringify(value));
+}
+
+export const SAVED_THINKING_RESET_MESSAGE = 'Saved thinking settings are no longer supported for this model. Reset thinking settings.';
+export class SavedThinkingPreferenceError extends Error {
+  readonly code = 'SAVED_THINKING_PREFERENCE_INVALID';
+  constructor() { super(SAVED_THINKING_RESET_MESSAGE); this.name = 'SavedThinkingPreferenceError'; }
+}
+/** Distinguish stale stored choices from invalid explicit requests or broken defaults. */
+export function buildThinkingSnapshot(args: Parameters<typeof buildThinkingSnapshotInternal>[0]): ThinkingSnapshot {
+  try { return buildThinkingSnapshotInternal(args); }
+  catch (error) {
+    if (Object.keys(args.preference ?? {}).length) {
+      // Only classify as a saved-choice conflict if the identical request works
+      // without that stored layer. Explicit errors/default bugs must still surface.
+      try { buildThinkingSnapshotInternal({ ...args, preference: undefined }); }
+      catch { throw error; }
+      throw new SavedThinkingPreferenceError();
+    }
+    throw error;
+  }
 }

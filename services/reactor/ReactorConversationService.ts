@@ -1,6 +1,6 @@
 import { isProviderReplayUnsafe } from './providers/providerReplaySafety';
 import { acquireThinkingTurn, thinkingLockDescriptor, releaseThinkingTurn } from './thinkingTurnLock';
-import { thinkingOwnerScope } from './thinkingAccess';
+import { thinkingExecutionScope } from './thinkingAccess';
 import { buildThinkingSnapshot, applyThinkingSnapshot, resumeThinkingSnapshot, type ThinkingSnapshot } from './thinkingSnapshot';
 import { preferenceFor } from './thinking';
 import { thinkingModel } from './thinkingPreferences';
@@ -437,6 +437,7 @@ const DATABASE_CONSTANTS = {
  * call looks answered — see that predicate for why that is fatal.
  */
 const CLIENT_TOOL_PLACEHOLDER_PREFIX = '[Client-side tool "';
+const CLIENT_TOOL_PLACEHOLDER_PATTERN = `^${CLIENT_TOOL_PLACEHOLDER_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`;
 
 /** Default deadline for a client-tool roundtrip. See `resolveClientToolTimeoutMs`. */
 const DEFAULT_CLIENT_TOOL_TIMEOUT_MS = 45_000;
@@ -3871,7 +3872,7 @@ export default class ReactorConversationService
     }
 
     const chatState = await ReactorConversationModel.findOneAndUpdate(
-      { ...thinkingOwnerScope(this.context, chatSessionId), thinkingTurnLock: null },
+      { ...thinkingExecutionScope(this.context, chatSessionId), thinkingTurnLock: null },
       { $set: update },
       { new: true }
     ).exec();
@@ -6378,7 +6379,7 @@ export default class ReactorConversationService
     // flag on the document is not sufficient and cannot be made to be.
     const lockId = args?.chatSessionId;
     if (lockId && (args.resumeThinking || args.continueAfterTools || args.role === 'tool') && !args.expectedThinkingTurnId) {
-      const origin = await ReactorConversationModel.findOne(thinkingOwnerScope(this.context, lockId), { activeThinking: 1 }).lean().exec();
+      const origin = await ReactorConversationModel.findOne(thinkingExecutionScope(this.context, lockId), { activeThinking: 1 }).lean().exec();
       if (!origin?.activeThinking?.turnId) throw new Error('Continuation has no originating snapshot; start a new turn');
       args = { ...args, expectedThinkingTurnId: origin.activeThinking.turnId };
     }
@@ -6557,7 +6558,7 @@ export default class ReactorConversationService
         let storedProviderId: string | undefined;
         if (chatSessionId) {
           const stored = await ReactorConversationModel.findOne(
-            { ...thinkingOwnerScope(this.context, chatSessionId), 'thinkingTurnLock.token': turnLockToken },
+            { ...thinkingExecutionScope(this.context, chatSessionId), 'thinkingTurnLock.token': turnLockToken },
             { modelId: 1, providerId: 1 }
           ).lean().exec();
           storedModelId = stored?.modelId || undefined;
@@ -6588,7 +6589,7 @@ export default class ReactorConversationService
           const resolvedModel = await thinkingModel(this.context, provider, effectiveModelId);
           const canonicalProvider = resolvedModel.provider.id;
           const thinkingState = chatSessionId ? await ReactorConversationModel.findOne(
-            thinkingOwnerScope(this.context, chatSessionId), { thinkingPreferences: 1, activeThinking: 1 }
+            thinkingExecutionScope(this.context, chatSessionId), { thinkingPreferences: 1, activeThinking: 1 }
           ).lean().exec() : undefined;
           if (chatSessionId && !thinkingState) throw new Error('Conversation not found');
           const continuation = continueAfterTools || role === 'tool' || args.resumeThinking === true;
@@ -6678,7 +6679,7 @@ export default class ReactorConversationService
             if (!readiness.ready && !serverOwnedContinuation) {
               // Fetch the conversation without modifying it so we can build the SSE init response
               const existingConversation = await ReactorConversationModel.findOne(
-                { ...thinkingOwnerScope(this.context, chatSessionId), 'thinkingTurnLock.token': turnLockToken },
+                { ...thinkingExecutionScope(this.context, chatSessionId), 'thinkingTurnLock.token': turnLockToken },
               ).populate("user", "firstName lastName email avatar").exec();
 
               if (!existingConversation) {
@@ -6712,7 +6713,7 @@ export default class ReactorConversationService
 
           if (isEmptyProbe) {
             const probeConv = await ReactorConversationModel.findOne(
-              { ...thinkingOwnerScope(this.context, chatSessionId), 'thinkingTurnLock.token': turnLockToken },
+              { ...thinkingExecutionScope(this.context, chatSessionId), 'thinkingTurnLock.token': turnLockToken },
             ).populate("user", "firstName lastName email avatar").exec();
 
             if (!probeConv) {
@@ -6746,7 +6747,7 @@ export default class ReactorConversationService
             // Retries reuse the persisted input; continuations reuse tool results.
             // Load the conversation without appending another message.
             conversation = await ReactorConversationModel.findOne(
-              { ...thinkingOwnerScope(this.context, chatSessionId), 'thinkingTurnLock.token': turnLockToken },
+              { ...thinkingExecutionScope(this.context, chatSessionId), 'thinkingTurnLock.token': turnLockToken },
             ).populate("user", "firstName lastName email avatar").exec();
           } else {
             // Use findOneAndUpdate to atomically find and update the conversation
@@ -6774,7 +6775,7 @@ export default class ReactorConversationService
             };
 
             conversation = await ReactorConversationModel.findOneAndUpdate(
-              { ...thinkingOwnerScope(this.context, chatSessionId), 'thinkingTurnLock.token': turnLockToken },
+              { ...thinkingExecutionScope(this.context, chatSessionId), 'thinkingTurnLock.token': turnLockToken },
               {
                 $push: { history: messageToAdd },
                 $set: {
@@ -7087,7 +7088,7 @@ export default class ReactorConversationService
               return this.createInitiateSSEResponse(chatSessionId, conversation as unknown as ReactorConversationDocument);
             }
             conversation = await ReactorConversationModel.findOneAndUpdate(
-              { ...thinkingOwnerScope(this.context, chatSessionId), 'thinkingTurnLock.token': turnLockToken },
+              { ...thinkingExecutionScope(this.context, chatSessionId), 'thinkingTurnLock.token': turnLockToken },
               { $push: { history: initialHistoryItem } }, { new: true }
             ).exec();
             if (!conversation) throw new Error('Conversation turn lock changed before initial message persistence');
@@ -7145,7 +7146,7 @@ export default class ReactorConversationService
         }
         await persistResponseLanguage(ReactorConversationModel, conversation._id, this.context.user._id, responseLanguageState);
         await ReactorConversationModel.updateOne(
-          thinkingOwnerScope(this.context, conversation._id.toString()),
+          thinkingExecutionScope(this.context, conversation._id.toString()),
           { $set: { activeThinking: thinkingSnapshot } }
         ).exec();
         conversation.activeThinking = thinkingSnapshot;
@@ -8322,7 +8323,7 @@ export default class ReactorConversationService
       const snapshotToolCalls = responseMessage?.tool_calls || response?.tool_calls || [];
       if (conversation.activeThinking?.turnId && snapshotToolCalls.length) {
         const ids = snapshotToolCalls.map((call: any) => call.id).filter((id: any) => typeof id === 'string');
-        await ReactorConversationModel.updateOne({ ...thinkingOwnerScope(this.context, conversation._id.toString()),
+        await ReactorConversationModel.updateOne({ ...thinkingExecutionScope(this.context, conversation._id.toString()),
           'activeThinking.turnId': conversation.activeThinking.turnId },
           { $addToSet: { 'activeThinking.toolCallIds': { $each: ids } } }).exec();
       }
@@ -9352,7 +9353,7 @@ export default class ReactorConversationService
     streamingMode?: StreamingMode;
   }): Promise<any> {
     this.validateChatSessionId(args.chatSessionId, 'completeClientToolCalls');
-    const scope = thinkingOwnerScope(this.context, args.chatSessionId);
+    const scope = thinkingExecutionScope(this.context, args.chatSessionId);
     // Capture before waiting, then re-read under exclusion. A queued report must
     // never attach to a newer turn, including report-only submissions.
     const origin = await ReactorConversationModel.findOne(scope, { activeThinking: 1 }).lean().exec();
@@ -9393,7 +9394,7 @@ export default class ReactorConversationService
     this.validateChatSessionId(chatSessionId, "completeClientToolCalls");
 
     const conversation = await ReactorConversationModel.findOne({
-      ...thinkingOwnerScope(this.context, chatSessionId),
+      ...thinkingExecutionScope(this.context, chatSessionId),
       'thinkingTurnLock.token': fence.token,
       'activeThinking.turnId': fence.turnId,
     }).populate("user", "firstName lastName email avatar").exec();
@@ -9732,7 +9733,7 @@ export default class ReactorConversationService
 
     if (!continueProcessing) {
       // Return the last assistant message from the conversation
-      const updated = await ReactorConversationModel.findOne(thinkingOwnerScope(this.context, chatSessionId)).lean().exec();
+      const updated = await ReactorConversationModel.findOne(thinkingExecutionScope(this.context, chatSessionId)).lean().exec();
       const lastAssistant = [...(updated?.history || [])].reverse().find((h: any) => h.role === 'assistant');
       return {
         __typename: "ReactorChatMessage",
@@ -9799,7 +9800,7 @@ export default class ReactorConversationService
       // The browser keeps its transport open for this conversation, so the turn
       // streams to it. Return the initiate-SSE shape the client expects and run
       // the continuation in the background, exactly as before.
-      const updatedConversation = await ReactorConversationModel.findOne(thinkingOwnerScope(this.context, chatSessionId))
+      const updatedConversation = await ReactorConversationModel.findOne(thinkingExecutionScope(this.context, chatSessionId))
         .populate("user", "firstName lastName email avatar").exec();
 
       const response = await this.createInitiateSSEResponse(
@@ -11426,7 +11427,7 @@ export default class ReactorConversationService
       }
     }
     if (strict) {
-      const fresh = await ReactorConversationModel.findOne(thinkingOwnerScope(this.context, conversationId)).lean().exec();
+      const fresh = await ReactorConversationModel.findOne(thinkingExecutionScope(this.context, conversationId)).lean().exec();
       if (!fresh) throw new Error('Conversation unavailable while reading tool results');
       return fresh.history || [];
     }
@@ -11708,7 +11709,7 @@ export default class ReactorConversationService
       }
     }
     const writeScope = {
-      ...thinkingOwnerScope(this.context, conversationId),
+      ...thinkingExecutionScope(this.context, conversationId),
       'thinkingTurnLock.token': args.fence.token,
       ...(args.fence.turnId ? { 'activeThinking.turnId': args.fence.turnId } : {}),
     };
@@ -11749,7 +11750,7 @@ export default class ReactorConversationService
         {
           ...writeScope,
           history: { $elemMatch: { tool_call_id: toolCallId, role: 'tool',
-            content: { $regex: '^\\[Client-side tool "' } } },
+            content: { $regex: CLIENT_TOOL_PLACEHOLDER_PATTERN } } },
         },
         {
           $set: {

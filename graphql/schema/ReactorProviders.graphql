@@ -312,6 +312,7 @@ type ReactorThinkingPreference {
   automatic: Boolean
 }
 extend type Query {
+  ReactorThinkingTurnLock(chatSessionId: String!): ReactorThinkingTurnLock
   ReactorEffectiveThinking(chatSessionId: String!, providerId: String!, modelId: String!): ReactorEffectiveThinking
   ReactorThinkingPreference(chatSessionId: String!, providerId: String!, modelId: String!): ReactorThinkingPreference
 }
@@ -582,4 +583,12 @@ type ReactorEffectiveThinking {
   source: String!
   sources: ReactorThinkingSources
   explanation: String
+}
+
+type ReactorThinkingTurnLock {
+  token: String!
+  acquiredAt: String
+  host: String
+  pid: Int
+  workerInstance: String
 }

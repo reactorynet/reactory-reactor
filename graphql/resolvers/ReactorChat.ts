@@ -1,4 +1,4 @@
-import { recoverOrphanThinkingTurn } from '../../services/reactor/thinkingTurnLock';
+import { recoverOrphanThinkingTurn, getThinkingTurnLock } from '../../services/reactor/thinkingTurnLock';
 import { getThinkingPreference, getEffectiveThinking, setThinkingPreference } from '../../services/reactor/thinkingPreferences';
 import type { ThinkingPreference } from '../../services/reactor/thinking';
 import type { LanguagePreference } from '../../services/reactor/language/responseLanguage';
@@ -30,6 +30,11 @@ import resolveImageUrls from "@reactory/server-modules/reactory-reactor/utils/re
 @resolver
 class ReactorChatResolver {
   resolver: any;
+
+  @query("ReactorThinkingTurnLock")
+  async ReactorThinkingTurnLock(_: any, args: { chatSessionId: string }, context: Reactory.Server.IReactoryContext) {
+    return getThinkingTurnLock(context, args.chatSessionId);
+  }
 
   @mutation("ReactorRecoverThinkingTurn")
   async ReactorRecoverThinkingTurn(_: any, args: { chatSessionId: string; expectedToken: string }, context: Reactory.Server.IReactoryContext) {

@@ -67,3 +67,44 @@ test('failed release on a completed local turn can be recovered without stealing
  find.mockReturnValue({lean:()=>({exec:async()=>({thinkingTurnLock:descriptor})})});update.mockReturnValue({exec:async()=>({matchedCount:1})});
  const admin={...context,hasRole:()=>true};await expect(recoverOrphanThinkingTurn(admin,id,descriptor.token)).resolves.toBe(true);
 });
+
+import {getThinkingTurnLock} from '../thinkingTurnLock';
+describe('admin lock diagnostics and remote recovery guidance',()=>{
+ const admin={...context,hasRole:(role:string)=>role==='ADMIN'};
+ test('diagnostic exposes only descriptor for scoped owner/tenant',async()=>{
+  find.mockReturnValue({lean:()=>({exec:async()=>({thinkingTurnLock:{token:'t',host:'remote',pid:42,workerInstance:'w',acquiredAt:new Date('2026-01-01'),otherSecret:'must-not-leak'}})})});
+  expect(await getThinkingTurnLock(admin,id)).toEqual({token:'t',host:'remote',pid:42,workerInstance:'w',acquiredAt:'2026-01-01T00:00:00.000Z'});
+  expect(find.mock.calls[0][0]).toMatchObject({user:context.user._id,$or:[{clientKey:'tenant-a'},{clientKey:null}]});
+ });
+ test('diagnostic requires admin before reading',async()=>{await expect(getThinkingTurnLock(context,id)).rejects.toThrow(/Administrator/);expect(find).not.toHaveBeenCalled();});
+ test('diagnostic distinguishes not found from no lock',async()=>{
+  find.mockReturnValue({lean:()=>({exec:async()=>null})});await expect(getThinkingTurnLock(admin,id)).rejects.toThrow(/not found/);
+  find.mockReturnValue({lean:()=>({exec:async()=>({})})});await expect(getThinkingTurnLock(admin,id)).resolves.toBeNull();
+ });
+ test('remote host refusal provides explicit operator path without clearing',async()=>{
+  find.mockReturnValue({lean:()=>({exec:async()=>({thinkingTurnLock:{token:'remote-token',host:'not-this-host',pid:42,workerInstance:'w'}})})});
+  await expect(recoverOrphanThinkingTurn(admin,id,'remote-token')).rejects.toThrow(/route recovery to the owning host\/PID namespace.*10-operations-runbook/);
+  expect(update).not.toHaveBeenCalled();
+ });
+ test('no-partner execution lock preserves owner-only CLI compatibility',async()=>{
+  update.mockReturnValue({exec:async()=>({matchedCount:1})});
+  const lock=await acquireThinkingTurn({...context,partner:undefined},id);
+  expect(update.mock.calls[0][0]).toMatchObject({_id:id,user:context.user._id});expect(update.mock.calls[0][0]).not.toHaveProperty('clientKey');expect(update.mock.calls[0][0]).not.toHaveProperty('$or');
+  await lock.release();
+ });
+});
+test('sendMessage no-partner CLI path can acquire an owned tenant-stamped conversation lock',async()=>{
+ const svc:any=Object.create(Service.prototype);svc.context={...context,partner:undefined};
+ const release=jest.fn();svc.acquireConversationTurn=jest.fn(async()=>release);svc.sendMessageUnlocked=jest.fn(async()=>({content:'ok'}));
+ update.mockReturnValue({exec:async()=>({matchedCount:1})});
+ await expect(svc.sendMessage({chatSessionId:id,personaId:'p',message:'hello'})).resolves.toEqual({content:'ok'});
+ expect(update.mock.calls[0][0]).toMatchObject({_id:id,user:context.user._id,thinkingTurnLock:null});
+ expect(update.mock.calls[0][0]).not.toHaveProperty('clientKey');expect(update.mock.calls[0][0]).not.toHaveProperty('$or');
+ expect(release).toHaveBeenCalledTimes(1);
+});
+test('legacy approval resume without originating snapshot fails before acquiring a turn or dispatching',async()=>{
+ const svc:any=Object.create(Service.prototype);svc.context=context;svc.acquireConversationTurn=jest.fn();svc.sendMessageUnlocked=jest.fn();
+ find.mockReturnValue({lean:()=>({exec:async()=>({})})});
+ await expect(svc.sendMessage({chatSessionId:id,personaId:'p',message:'',resumeThinking:true})).rejects.toThrow('Continuation has no originating snapshot; start a new turn');
+ expect(svc.acquireConversationTurn).not.toHaveBeenCalled();expect(svc.sendMessageUnlocked).not.toHaveBeenCalled();expect(update).not.toHaveBeenCalled();
+});

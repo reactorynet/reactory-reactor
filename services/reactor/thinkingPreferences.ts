@@ -1,4 +1,4 @@
-import { buildThinkingSnapshot } from './thinkingSnapshot';
+import { buildThinkingSnapshot, SavedThinkingPreferenceError } from './thinkingSnapshot';
 import { thinkingOwnerScope } from './thinkingAccess';
 import type { EffectiveThinking } from './thinking';
 import ReactorConversationModel from '../../models/ReactorChatState';
@@ -57,9 +57,17 @@ export async function getEffectiveThinking(context: any, id: string, providerId:
   if (!conversation) throw new Error('Conversation not found');
   const { provider, model, type } = await thinkingModel(context, providerId, modelId);
   const persona = await context.getService('reactor.AIPersonaProvider@1.0.0').getPersona(conversation.personaId);
-  return buildThinkingSnapshot({ turnId: 'effective-settings-preview', providerId: provider.id, modelId, type,
+  const input = { turnId: 'effective-settings-preview', providerId: provider.id, modelId, type,
     preference: preferenceFor(conversation.thinkingPreferences, provider.id, modelId), metadata: model.thinking,
     modelMaxTokens: model.maxOutputTokens,
     persona: persona?.providerId?.toLowerCase() === provider.id.toLowerCase() && persona.modelId === modelId ? persona.modelConfig : {},
-  }).effective;
+  };
+  try { return buildThinkingSnapshot(input).effective; }
+  catch (error) {
+    if (!(error instanceof SavedThinkingPreferenceError)) throw error;
+    // Read-only degradation: preserve saved preference for inspection/reset,
+    // but preview inherited defaults without constructing an unusable request.
+    const defaults = buildThinkingSnapshot({ ...input, preference: undefined }).effective;
+    return { ...defaults, explanation: error.message };
+  }
 }

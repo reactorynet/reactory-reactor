@@ -207,6 +207,16 @@ describe('actual lifecycle P1 regression probes', () => {
     await expect(report()).rejects.toThrow('result was not saved');
     expect(row.thinkingTurnLock).toBeUndefined();
   });
+  it('derives anchored placeholder matcher from the shared prefix and replaces rather than appends', async () => {
+    seed(false, true); await report();
+    const replacement = updates.find((entry: any) => entry.filter.history?.$elemMatch?.content?.$regex);
+    expect(replacement).toBeDefined();
+    const pattern = new RegExp(replacement.filter.history.$elemMatch.content.$regex);
+    expect(pattern.test('[Client-side tool "chart" forwarded]')).toBe(true);
+    expect(pattern.test('ordinary result [Client-side tool "chart"')).toBe(false);
+    expect(row.history.filter((entry: any) => entry.role === 'tool')).toHaveLength(1);
+    expect(row.history.find((entry: any) => entry.role === 'tool').content).toBe('done');
+  });
   it('rejects snapshot-free legacy reports before any transcript writes', async () => {
     seed(); delete row.activeThinking;
     await expect(report()).rejects.toThrow('originating snapshot');
@@ -222,10 +232,15 @@ describe('actual lifecycle P1 regression probes', () => {
     await expect(report()).rejects.toThrow('store unavailable');
     expect(store.replaceToolMessageByToolCallId).not.toHaveBeenCalled();
   });
-  it.each(['tenant-B', undefined])('refuses another tenant or missing tenant (%s)', async tenant => {
+  it.each(['tenant-B'])('refuses another tenant (%s)', async tenant => {
     seed(); svc.context.partner.key = tenant;
     await expect(report()).rejects.toThrow('originating snapshot');
     expect(updates).toHaveLength(0);
+  });
+  it('allows authenticated no-partner CLI execution on its owned stamped conversation', async () => {
+    seed(); delete svc.context.partner;
+    await expect(report()).resolves.toBeDefined();
+    expect(updates.length).toBeGreaterThan(0);
   });
   it('retains exclusion through non-SSE continuation without reentrant acquisition', async () => {
     seed(); svc.sendMessage = jest.fn(() => { throw new Error('reentrant'); });

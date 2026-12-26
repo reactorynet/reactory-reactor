@@ -15,7 +15,7 @@ test('malformed ID is refused without querying', async () => { await expect(getT
 test('busy updates are refused', async () => { doc({ processing: true }); await expect(setThinkingPreference(context, id, 'gateway', 'm', { effort: 'low' })).rejects.toThrow('active turn'); expect(update).not.toHaveBeenCalled(); });
 test('save validates provider model then uses atomic pair update', async () => { expect(await setThinkingPreference(context, id, 'gateway', 'm', { effort: 'low' })).toBe(true); expect(service.assertModelAccess).toHaveBeenCalledWith('gateway', 'm'); expect(update.mock.calls[0][0]).toMatchObject({ user: context.user._id, thinkingTurnLock: null, processing: { $ne: true } }); expect(JSON.stringify(update.mock.calls[0][1])).toContain('$literal'); });
 test('reset does not require thinking support and deletes only this pair', async () => { service.getThinkingProvider.mockResolvedValue({ id: 'gateway', models: [{ id: 'm' }] }); expect(await setThinkingPreference(context, id, 'gateway', 'm', {})).toBe(true); const pipeline = update.mock.calls[0][1]; expect(pipeline[0].$set.thinkingPreferences.$concatArrays[1]).toEqual({ $literal: [] }); });
-test('invalid setting never persisted', async () => { await expect(setThinkingPreference(context, id, 'gateway', 'm', { effort: 'max' })).rejects.toThrow('allowed'); expect(update).not.toHaveBeenCalled(); });
+test('invalid setting never persisted', async () => { await expect(setThinkingPreference(context, id, 'gateway', 'm', { effort: 'max' })).rejects.toThrow('Reset thinking settings'); expect(update).not.toHaveBeenCalled(); });
 test('race to busy fails explicitly', async () => { update.mockReturnValue({ exec: async () => ({ matchedCount: 0 }) }); await expect(setThinkingPreference(context, id, 'gateway', 'm', {})).rejects.toThrow('not saved'); });
 test('gateway resolves OpenAI protocol without using provider ID as protocol', async () => { expect((await thinkingModel(context, 'gateway', 'm')).type).toBe('openai'); });
 test('other providers never supply metadata for the same model ID', async () => { service.getThinkingProvider.mockResolvedValue({ id: 'gateway', models: [] }); await expect(thinkingModel(context, 'gateway', 'm')).rejects.toThrow('unavailable'); });
@@ -62,4 +62,46 @@ test('save partial preference validates against applicable persona budget',async
 });
 test('read missing partner restricts scope to legacy unstamped row',async()=>{
   await getThinkingPreference({...context,partner:undefined},id,'gateway','m');expect(find.mock.calls[0][0].clientKey).toBeNull();expect(find.mock.calls[0][0]).not.toHaveProperty('$or');
+});
+
+import { buildThinkingSnapshot, SavedThinkingPreferenceError } from '../thinkingSnapshot';
+import { graphql, buildSchema } from 'graphql';
+const effectiveSchema=buildSchema(`
+ type Sources { enabled:String effort:String budgetTokens:String automatic:String }
+ type Preference { enabled:Boolean effort:String budgetTokens:Int automatic:Boolean }
+ type Effective { enabled:Boolean effort:String budgetTokens:Int automatic:Boolean source:String! explanation:String sources:Sources }
+ type Query { ReactorThinkingPreference:Preference ReactorEffectiveThinking:Effective }
+`);
+test.each([
+ ['removed level',{effort:'medium'},model.thinking],
+ ['reduced budget',{budgetTokens:8192},{supported:true,control:'budget',mode:'budget',budgetMin:1024,budgetMax:4096,defaultBudget:2048}],
+ ['changed increment',{budgetTokens:2048},{supported:true,control:'budget',mode:'budget',budgetMin:1024,budgetMax:8192,budgetStep:2048,defaultBudget:1024}],
+ ['changed control',{effort:'low'},{supported:true,control:'budget',mode:'budget',budgetMin:1024,budgetMax:4096,defaultBudget:2048}],
+ ['cleared support',{effort:'low'},undefined],
+ ['revoked disable',{enabled:false},{...model.thinking,canDisable:false}],
+])('stale %s degrades combined GraphQL preview while execution fails actionably and reset succeeds',async(_name,preference,thinking)=>{
+ service.getThinkingProvider.mockResolvedValue({id:'gateway',models:[{id:'m',maxOutputTokens:16000,thinking}]});
+ service.resolveServiceType.mockResolvedValue((thinking as any)?.control==='budget'?'anthropic':'gateway');
+ doc({personaId:'agent',thinkingPreferences:[{providerId:'gateway',modelId:'m',preference}]});
+ const ctx={...context,getService:(name:string)=>name.includes('AIPersonaProvider')?{getPersona:async()=>({providerId:'gateway',modelId:'m'})}:service};
+ const result=await graphql({schema:effectiveSchema,source:'{ ReactorThinkingPreference { effort budgetTokens enabled } ReactorEffectiveThinking { source effort budgetTokens explanation } }',rootValue:{
+  ReactorThinkingPreference:()=>getThinkingPreference(ctx,id,'gateway','m'),
+  ReactorEffectiveThinking:()=>getEffectiveThinking(ctx,id,'gateway','m'),
+ }});
+ expect(result.errors).toBeUndefined();
+ expect((result.data as any).ReactorEffectiveThinking.explanation).toMatch(/^Saved thinking settings are no longer supported.*Reset/);
+ expect(update).not.toHaveBeenCalled();
+ expect(()=>buildThinkingSnapshot({turnId:'t',providerId:'gateway',modelId:'m',type:(thinking as any)?.control==='budget'?'anthropic':'openai',metadata:thinking as any,modelMaxTokens:16000,preference:preference as any})).toThrow(SavedThinkingPreferenceError);
+ await expect(setThinkingPreference(ctx,id,'gateway','m',{})).resolves.toBe(true);
+ expect(update.mock.calls[0][1][0].$set.thinkingPreferences.$concatArrays[1]).toEqual({$literal:[]});
+});
+test('effective preview never swallows provider authorization failures',async()=>{
+ service.assertModelAccess.mockRejectedValueOnce(new Error('Access denied'));
+ await expect(getEffectiveThinking(context,id,'gateway','m')).rejects.toThrow('Access denied');
+});
+test('broken model defaults are not mislabelled as stale saved preferences',async()=>{
+ doc({personaId:'agent',thinkingPreferences:[{providerId:'gateway',modelId:'m',preference:{effort:'low'}}]});
+ service.getThinkingProvider.mockResolvedValue({id:'gateway',models:[{id:'m',thinking:{...model.thinking,effort:'bogus'}}]});
+ const ctx={...context,getService:(name:string)=>name.includes('AIPersonaProvider')?{getPersona:async()=>({})}:service};
+ await expect(getEffectiveThinking(ctx,id,'gateway','m')).rejects.toThrow('default effort');
 });
