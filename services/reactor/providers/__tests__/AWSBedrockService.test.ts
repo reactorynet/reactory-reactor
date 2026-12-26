@@ -947,3 +947,28 @@ describe("AWSBedrockService: client set-up", () => {
     }
   });
 });
+
+describe('registry-resolved thinking preferences', () => {
+  const turn: any = [{ role: 'user', content: [{ text: 'hello' }] }];
+  it('forwards resolved effort instead of YAML effort', () => {
+    const result = createService('eu.anthropic.claude-test').buildConverseInput(turn, persona, {
+      resolvedThinking: { thinking: { type: 'adaptive' }, output_config: { effort: 'low' } },
+    });
+    expect(result.additionalModelRequestFields.output_config.effort).toBe('low');
+  });
+  it('explicit off reaches wire and strips replayed reasoning', () => {
+    const result = createService('eu.anthropic.claude-test').buildConverseInput(turn, persona, {
+      resolvedThinking: { thinking: { type: 'disabled' } },
+    });
+    expect(result.additionalModelRequestFields.thinking.type).toBe('disabled');
+  });
+  it('database thinking none suppresses YAML family fallback', () => {
+    const result = createService('eu.anthropic.claude-test').buildConverseInput(turn, persona, { modelThinking: { mode: 'none' } });
+    expect(result.additionalModelRequestFields).toBeUndefined();
+  });
+  it('does not silently combine explicit thinking with forced tools', () => {
+    expect(() => createService('eu.anthropic.claude-test').buildConverseInput(turn, persona, {
+      toolChoice: { name: 'get_weather' }, resolvedThinking: { thinking: { type: 'adaptive' } },
+    })).toThrow(/forced tool/);
+  });
+});

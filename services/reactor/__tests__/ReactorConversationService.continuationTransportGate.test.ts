@@ -1,3 +1,4 @@
+jest.mock('../thinkingPreferences', () => ({ thinkingModel: async () => ({ provider: { id: 'deepseek' }, model: { id: 'deepseek-flash' }, type: 'openai' }) }));
 
 import { describe, it, expect, beforeEach, afterEach, jest } from "@jest/globals";
 import { ObjectId } from "mongodb";

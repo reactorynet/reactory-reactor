@@ -1004,7 +1004,8 @@ class AnthropicService extends AIProviderBase {
    */
   private getThinkingSupport(): {
     mode: ModelThinkingMode;
-    effort?: "low" | "medium" | "high" | "xhigh" | "max";
+    supported?: boolean;
+    effort?: string;
     display?: "summarized" | "omitted";
   } {
     const found = findModelById(getProviderRegistry(), this.modelId);
@@ -1088,15 +1089,15 @@ class AnthropicService extends AIProviderBase {
     // made identical caller config disable thinking on a `temperature: true` model and
     // leave it on for a `temperature: false` one — i.e. the outcome depended on a flag
     // this upgrade itself declares wire-irrelevant. Pinned by tests on both flavours.
-    const thinkingSupport = this.getThinkingSupport();
+    const thinkingSupport = providerConfig?.modelThinking ?? this.getThinkingSupport();
     const enableThinking =
-      thinkingSupport.mode !== "none" &&
-      persona.modelConfig?.enableThinking !== false &&
+      thinkingSupport.supported !== false && thinkingSupport.mode !== "none" &&
+      (providerConfig?.resolvedThinking ? providerConfig.resolvedThinking.thinking?.type !== "disabled" : persona.modelConfig?.enableThinking !== false) &&
       !providerConfig?.structuredOutput;
 
     const params: Anthropic.Messages.MessageCreateParams & SamplingParams = {
       model: this.modelId,
-      max_tokens: persona.modelConfig?.maxTokens || 16000,
+      max_tokens: providerConfig?.maxTokens ?? persona.modelConfig?.maxTokens ?? 16000,
       // Replayed reasoning blocks are only legal when this request enables
       // thinking; with thinking off they are a 400, so drop them here.
       messages: enableThinking ? messages : this.stripThinkingBlocks(messages),
@@ -1148,6 +1149,13 @@ class AnthropicService extends AIProviderBase {
 
     // Caller sampling / max_tokens / stop_sequences override persona defaults.
     Object.assign(params, augmented.params);
+    if (providerConfig?.resolvedThinking) {
+      const resolved = providerConfig.resolvedThinking;
+      if (resolved.thinking?.type !== 'disabled' && augmented.tool_choice && augmented.tool_choice.type !== 'auto') {
+        throw new Error('Thinking configuration conflicts with forced tool selection');
+      }
+      Object.assign(params, resolved);
+    }
 
     // The single drop point for sampling parameters. API version 2026-10-21
     // rejects all three for every model (400 "<param>: Extra inputs are not

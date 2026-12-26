@@ -1,3 +1,5 @@
+import { getThinkingPreference, setThinkingPreference } from '../../services/reactor/thinkingPreferences';
+import type { ThinkingPreference } from '../../services/reactor/thinking';
 import type { LanguagePreference } from '../../services/reactor/language/responseLanguage';
 import type ReactorVoiceService from '../../services/reactor/voice/ReactorVoiceService';
 import {
@@ -27,6 +29,17 @@ import resolveImageUrls from "@reactory/server-modules/reactory-reactor/utils/re
 @resolver
 class ReactorChatResolver {
   resolver: any;
+
+  @query("ReactorThinkingPreference")
+  async ReactorThinkingPreference(_: any, args: { chatSessionId: string; providerId: string; modelId: string }, context: Reactory.Server.IReactoryContext) {
+    return getThinkingPreference(context, args.chatSessionId, args.providerId, args.modelId);
+  }
+
+  @mutation("ReactorSetThinkingPreference")
+  async ReactorSetThinkingPreference(_: any, args: { chatSessionId: string; providerId: string; modelId: string; preference: ThinkingPreference }, context: Reactory.Server.IReactoryContext) {
+    return setThinkingPreference(context, args.chatSessionId, args.providerId, args.modelId, args.preference);
+  }
+
 
   @query("ReactorConversations")
   async ReactorConversations(

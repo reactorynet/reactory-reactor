@@ -88,6 +88,7 @@ export function toOpenAIParams(
   }
 
   if (config.raw) Object.assign(out, config.raw);
+  if (config.resolvedThinking) Object.assign(out, config.resolvedThinking);
   return out;
 }
 
@@ -113,6 +114,7 @@ export function toOllamaParams(
   if (Object.keys(options).length > 0) out.options = options;
 
   if (config.raw) Object.assign(out, config.raw);
+  if (config.resolvedThinking) Object.assign(out, config.resolvedThinking);
   return out;
 }
 
@@ -142,6 +144,7 @@ export function toGeminiConfig(
   }
 
   if (config.raw) Object.assign(out, config.raw);
+  if (config.resolvedThinking) Object.assign(out, config.resolvedThinking);
   return out;
 }
 

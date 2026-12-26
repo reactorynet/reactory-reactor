@@ -718,9 +718,15 @@ class AWSBedrockService extends AIProviderBase {
     persona: IAIPersona,
     maxTokens: number,
     forcedTool: boolean,
+    providerConfig?: ReactorProviderConfig,
   ): Record<string, any> | undefined {
+    if (providerConfig?.resolvedThinking) {
+      if (forcedTool && providerConfig.resolvedThinking.thinking?.type !== 'disabled') throw new Error('Thinking conflicts with forced tool selection');
+      return providerConfig.resolvedThinking.thinking?.type === 'disabled' ? undefined : providerConfig.resolvedThinking;
+    }
     if (!this.isAnthropicModel() || forcedTool || persona.modelConfig?.enableThinking === false) return undefined;
-    const thinking = resolveThinkingSupport(this.findModelConfig());
+    const thinking = providerConfig?.modelThinking ?? resolveThinkingSupport(this.findModelConfig());
+    if (providerConfig?.modelThinking?.supported === false) return undefined;
     if (thinking.mode === "adaptive") {
       return {
         thinking: { type: "adaptive", ...(thinking.display ? { display: thinking.display } : {}) },
@@ -758,7 +764,7 @@ class AWSBedrockService extends AIProviderBase {
       (this.isAnthropicModel() ? DEFAULT_ANTHROPIC_MAX_TOKENS : DEFAULT_MAX_TOKENS);
 
     const forcedTool = !!augmented.toolChoice && !("auto" in (augmented.toolChoice as any));
-    const thinkingFields = this.resolveThinkingFields(persona, maxTokens, forcedTool);
+    const thinkingFields = this.resolveThinkingFields(persona, maxTokens, forcedTool, providerConfig);
 
     let outbound = thinkingFields ? messages : this.stripReasoningBlocks(messages);
     if (tools.length === 0) outbound = this.flattenToolBlocks(outbound);
@@ -772,7 +778,7 @@ class AWSBedrockService extends AIProviderBase {
     // Compaction summaries are `system` turns, which the history conversion drops because Converse
     // takes the system prompt as a request field. Without this the model never saw a summary.
     const systemText = withCompactionSummaries(this.createSystemPrompt(persona).content, this.chatState?.history);
-    const additional = { ...(thinkingFields || {}), ...(augmented.additionalModelRequestFields || {}) };
+    const additional = { ...(thinkingFields || {}), ...(augmented.additionalModelRequestFields || {}), ...(providerConfig?.resolvedThinking || {}) };
 
     return {
       modelId: this.modelId,

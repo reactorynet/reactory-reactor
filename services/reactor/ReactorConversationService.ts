@@ -1,3 +1,5 @@
+import { assertNoThinkingRawConflict, cleanThinkingPreference, preferenceFor, resolveThinkingPreference, snapshotThinkingPreference, thinkingPayload } from './thinking';
+import { thinkingModel } from './thinkingPreferences';
 import { nextResponseLanguage, LanguagePreference, persistResponseLanguage } from './language/responseLanguage';
 import Reactory from "@reactorynet/reactory-core";
 import { service } from "@reactory/server-core/application/decorators/service";
@@ -3026,6 +3028,7 @@ export default class ReactorConversationService
       personaId,
       chatSessionId,
       message: 'Continue executing tool calls — the user has approved additional iterations.',
+      resumeThinking: true,
       role: 'user',
       streamingMode: streamingMode || StreamingMode.NONE,
     });
@@ -5897,6 +5900,8 @@ export default class ReactorConversationService
       apiVersion?: string;
     };
     providerConfig?: ReactorProviderConfig;
+    /** Internal approval-resume marker; not accepted from GraphQL clients. */
+    resumeThinking?: boolean;
   }): Promise<any> {
     const { personaId, promptKey, variables = {}, role, ...rest } = args;
 
@@ -6347,6 +6352,8 @@ export default class ReactorConversationService
       apiVersion?: string;
     };
     providerConfig?: ReactorProviderConfig;
+    /** Internal approval-resume marker; not accepted from GraphQL clients. */
+    resumeThinking?: boolean;
   }): Promise<any> {
     // One turn at a time per conversation. See `acquireConversationTurn` for why the `processing`
     // flag on the document is not sufficient and cannot be made to be.
@@ -6394,6 +6401,8 @@ export default class ReactorConversationService
       apiVersion?: string;
     };
     providerConfig?: ReactorProviderConfig;
+    /** Internal approval-resume marker; not accepted from GraphQL clients. */
+    resumeThinking?: boolean;
   }): Promise<any> {
     let {
       personaId,
@@ -6523,13 +6532,14 @@ export default class ReactorConversationService
           storedProviderId = stored?.providerId || undefined;
         }
 
-        const effectiveModelId = modelIdOverride || storedModelId || persona.modelId;
+        let effectiveModelId = modelIdOverride || storedModelId || persona.modelId;
         const provider = await this.resolveConversationProvider(
           chatSessionId,
           persona,
           providerIdOverride,
           storedProviderId
         );
+        if (!effectiveModelId) effectiveModelId = (await this.providerService.getProvider(provider))?.defaultModel;
         // Apply overrides: if caller specified a different model/provider, use it
         // A copy owned by this request: `persona` can be the registry's shared
         // object, and the credentials resolved below belong to this user only.
@@ -6541,6 +6551,35 @@ export default class ReactorConversationService
         // refused message does not stay in the transcript. `executeProviderChat` checks
         // again for every request; this is only the earlier answer.
         await this.providerService.assertModelAccess(provider, effectiveModelId);
+
+        // Snapshot pair-specific choices before transcript side effects. Raw provider config is never saved.
+        const resolvedModel = await thinkingModel(this.context, provider, effectiveModelId);
+        const thinkingProviderId = resolvedModel.provider.id;
+        const thinkingState = chatSessionId ? await ReactorConversationModel.findOne(
+          { _id: chatSessionId, user: this.context.user }, { thinkingPreferences: 1, activeThinking: 1 }
+        ).lean().exec() : undefined;
+        const continuation = continueAfterTools || role === 'tool' || args.resumeThinking === true;
+        const previous = thinkingState?.activeThinking;
+        const preference = cleanThinkingPreference(providerConfig?.thinking ?? (
+          continuation && previous?.providerId === thinkingProviderId && previous?.modelId === effectiveModelId
+            ? previous.preference : preferenceFor(thinkingState?.thinkingPreferences, thinkingProviderId, effectiveModelId)
+        ));
+        const metadata = resolvedModel.model.thinking;
+        const selected = snapshotThinkingPreference(resolveThinkingPreference(preference, providerConfig?.reasoningEffort, metadata,
+          provider === persona.providerId && effectiveModelId === persona.modelId ? effectivePersona.modelConfig : {}), metadata);
+        const maxThinkingOutput = providerConfig?.maxTokens ?? effectivePersona.modelConfig?.maxTokens ?? (resolvedModel.type === 'anthropic' ? 16000 : resolvedModel.model.maxOutputTokens ?? 16000);
+        const resolvedThinking = Object.keys(selected).length
+          ? thinkingPayload(resolvedModel.type, effectiveModelId, metadata, selected, maxThinkingOutput) : undefined;
+        if (resolvedThinking) {
+          assertNoThinkingRawConflict(providerConfig?.raw);
+          if ((providerConfig?.structuredOutput || typeof providerConfig?.toolChoice === 'object') && resolvedThinking.thinking?.type !== 'disabled'
+            && ['anthropic', 'bedrock'].includes(resolvedModel.type)) {
+            throw new Error('Thinking configuration conflicts with forced-tool structured output; reset or disable thinking');
+          }
+        }
+        providerConfig = { ...providerConfig, thinking: preference, modelThinking: metadata ?? { mode: 'none' }, resolvedThinking };
+
+
 
         // Save message to conversation history
         let conversation;
@@ -7051,6 +7090,10 @@ export default class ReactorConversationService
           responseLanguageState.responseLanguage = inheritedLanguage;
         }
         await persistResponseLanguage(ReactorConversationModel, conversation._id, this.context.user._id, responseLanguageState);
+        if (!continuation) await ReactorConversationModel.updateOne(
+          { _id: conversation._id, user: this.context.user },
+          { $set: { activeThinking: { providerId: thinkingProviderId, modelId: effectiveModelId, preference: selected } } }
+        ).exec();
         (conversation as any).responseLanguageState = responseLanguageState;
 
         // Get provider adapter

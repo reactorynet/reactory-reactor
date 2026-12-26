@@ -94,8 +94,11 @@ const AiModelLimitsPanel = (props: AiModelLimitsPanelProps) => {
               .filter(Boolean)
               .join(', ') || 'All supported'}
           />
+          <Field label="Thinking controls" value={thinking.supported == null ? 'Not configured' : thinking.supported ? thinking.control : 'Unsupported'} />
+          <Field label="Allowed effort" value={thinking.levels?.join(', ')} />
+          <Field label="Thinking budget range" value={thinking.control === 'budget' ? `${thinking.budgetMin}–${thinking.budgetMax}` : undefined} />
           <Field label="Thinking mode" value={thinking.mode} />
-          <Field label="Thinking effort" value={thinking.effort} />
+          <Field label="Default thinking effort" value={thinking.effort} />
           <Field label="Thinking display" value={thinking.display} />
         </Box>
       </Box>

@@ -1,0 +1,2 @@
+# Verification work package
+Run focused existing and new tests in both worktrees, inspect diffs and git diff --check, compile changed TypeScript as feasible, identify pre-existing failures separately. Verify tests use worktree files rather than live checkout via module mapper. Final report includes branches, commits, test counts and remaining endpoint/browser gaps. Never merge/deploy or include unrelated dirty-checkout work.
