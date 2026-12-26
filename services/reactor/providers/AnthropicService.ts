@@ -1152,7 +1152,7 @@ class AnthropicService extends AIProviderBase {
     Object.assign(params, augmented.params);
     if (providerConfig?.resolvedThinking) {
       const resolved = providerConfig.resolvedThinking;
-      if (resolved.thinking?.type !== 'disabled' && augmented.tool_choice && augmented.tool_choice.type !== 'auto') {
+      if (resolved.thinking?.type !== 'disabled' && augmented.tool_choice && augmented.tool_choice.type !== 'auto' && augmented.tool_choice.type !== 'none') {
         throw new Error('Thinking configuration conflicts with forced tool selection');
       }
       Object.assign(params, resolved);

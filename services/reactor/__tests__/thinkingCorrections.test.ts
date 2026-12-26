@@ -22,7 +22,7 @@ describe('QA precedence and immutable snapshot regressions', () => {
   });
   test('continuation model mismatch fails explicitly', () => expect(() => resumeThinkingSnapshot(buildThinkingSnapshot(base), 'other', 'm', 'turn1')).toThrow(/model changed/));
   test('snapshot carries validated large budget and its output limit', () => { const s=buildThinkingSnapshot({ ...base, type:'bedrock', modelId:'anthropic.example', metadata: budget, modelMaxTokens:64000, config:{thinking:{budgetTokens:20000}} }); expect(applyThinkingSnapshot(undefined,s)).toMatchObject({maxTokens:64000,resolvedThinking:{thinking:{budget_tokens:20000}}}); });
-  test('missing metadata preserves legacy fallback by not injecting none', () => expect(applyThinkingSnapshot(undefined,buildThinkingSnapshot({...base,metadata:undefined})).modelThinking).toBeUndefined());
+  test('missing metadata captures legacy fallback once rather than leaving adapter lookup mutable', () => expect(applyThinkingSnapshot(undefined,buildThinkingSnapshot({...base,modelId:'claude-opus-4-8',providerId:'unregistered-test',metadata:undefined}))).toMatchObject({modelThinking:{mode:'adaptive'},resolvedThinking:{output_config:{effort:'high'}}}));
   test('inherited thinking is suppressed for structured output; explicit conflicts fail', () => { expect(buildThinkingSnapshot({...base,config:{structuredOutput:{schema:{type:'object'}}}})).toMatchObject({resolvedThinking:{thinking:{type:'disabled'}}}); expect(()=>buildThinkingSnapshot({...base,config:{thinking:{effort:'high'},structuredOutput:{schema:{type:'object'}}}})).toThrow(/Explicit/); });
   test('unsupported default-only profile fails admin validation', () => expect(()=>validateThinkingAdapter('bedrock','amazon.ergo',{supported:true,control:'none',defaultEnabled:true})).toThrow(/verified/));
   test.each(['tool_choice','model','modelId','tools'])('raw %s cannot bypass resolved configuration',key=>expect(()=>buildThinkingSnapshot({...base,config:{raw:{[key]:'bad'}}})).toThrow(/raw/));
@@ -62,3 +62,8 @@ test('resume requires originating turn and retains structured output contract',(
  expect(applyThinkingSnapshot(undefined,resumeThinkingSnapshot(s,'p','m','turn1'))).toMatchObject({structuredOutput:{name:'result',schema:{type:'object'}}});
 });
 test.each([toOpenAIParams,toGeminiConfig,toOllamaParams,toAnthropicParams,toBedrockConverseParams])('raw model routing is rejected even without thinking override', fn=>expect(()=>fn({raw:{model:'other'}})).toThrow(/routing/));
+test('toolChoice none is not a forced named tool and retains adaptive thinking',()=>{
+ const s=buildThinkingSnapshot({...base,config:{toolChoice:'none'}});
+ expect(s.resolvedThinking).toMatchObject({thinking:{type:'adaptive'}});
+ expect(()=>validateFinalThinkingPayload('anthropic',{model:'m',thinking:{type:'adaptive'},tool_choice:{type:'none'}},'m')).not.toThrow();
+});

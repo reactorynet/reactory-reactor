@@ -1,3 +1,4 @@
+import { legacyThinkingSupport } from './legacyThinking';
 import type { ModelThinkingSupport } from '../../ai/providers/provider-loader';
 import type { ReactorProviderConfig } from '../../types/model.types';
 import { assertNoThinkingRawConflict, cleanThinkingPreference, resolveEffectiveThinking, thinkingPayload, type ThinkingPreference, type EffectiveThinking } from './thinking';
@@ -47,8 +48,27 @@ export function buildThinkingSnapshot(args: {
       effective.explanation = 'Inherited thinking is disabled for this forced structured-output request.';
     } else resolvedThinking = thinkingPayload(type, modelId, metadata, selection, maxTokens);
   }
+  // Freeze historical fallback as concrete wire fields, not a later adapter lookup.
+  // This does not advertise guessed controls: new overrides still require metadata.
+  const frozenMetadata = metadata ?? legacyThinkingSupport(type, args.providerId, modelId);
+  if (!usesNewControls && frozenMetadata && ['anthropic', 'bedrock'].includes(type)) {
+    if (frozenMetadata.mode === 'none' || frozenMetadata.supported === false) {
+      // Explicit empty resolved fragment freezes no-thinking without sending an
+      // unsupported Anthropic `thinking` field to a non-Anthropic Bedrock model.
+      resolvedThinking = {};
+    } else if (args.persona?.enableThinking === false || forced) {
+      resolvedThinking = { thinking: { type: 'disabled' } };
+    } else if (frozenMetadata.mode === 'adaptive') {
+      resolvedThinking = { thinking: { type: 'adaptive', ...(frozenMetadata.display ? { display: frozenMetadata.display } : {}) },
+        ...(frozenMetadata.effort ? { output_config: { effort: frozenMetadata.effort } } : {}) };
+    } else if (frozenMetadata.mode === 'budget') {
+      const limit = maxTokens ?? 16000;
+      if (limit <= 1024) throw new Error('Legacy thinking budget cannot fit final output limit');
+      resolvedThinking = { thinking: { type: 'enabled', budget_tokens: Math.max(1024, Math.min(args.persona?.thinkingBudget ?? 10000, limit - 1024)) } };
+    }
+  }
   return JSON.parse(JSON.stringify({ version: 1, turnId: args.turnId, providerId: args.providerId, modelId, type,
-    effective, metadata, resolvedThinking, maxTokens, structuredOutput: config?.structuredOutput, toolChoice: config?.toolChoice,
+    effective, metadata: frozenMetadata, resolvedThinking, maxTokens, structuredOutput: config?.structuredOutput, toolChoice: config?.toolChoice,
     legacyEffort: !usesNewControls ? config?.reasoningEffort : undefined,
   }));
 }

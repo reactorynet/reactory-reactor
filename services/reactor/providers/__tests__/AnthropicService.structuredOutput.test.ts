@@ -421,3 +421,11 @@ describe('final payload constraints after raw merges', () => {
     expect(() => svc.buildRequestParams([], persona, { providerConfig: { raw: { model: 'different-model' } } })).toThrow(/routing/);
   });
 });
+
+describe('no-tools is not forced tool selection',()=>{
+ it('allows adaptive thinking with toolChoice none',()=>{
+  const svc=createService({thinking:{mode:'adaptive',effort:'high'}});
+  const params=svc.buildRequestParams([],persona,{providerConfig:{toolChoice:'none',modelThinking:{mode:'adaptive'},resolvedThinking:{thinking:{type:'adaptive'},output_config:{effort:'high'}}}});
+  expect(params.tool_choice).toEqual({type:'none'});expect(params.thinking).toMatchObject({type:'adaptive'});
+ });
+});

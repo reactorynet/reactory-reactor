@@ -225,7 +225,7 @@ export function validateFinalThinkingPayload(type: string, payload: Record<strin
   const thinking = additional.thinking;
   if (!thinking || thinking.type === 'disabled') return;
   const choice = type === 'bedrock' ? payload.toolConfig?.toolChoice : payload.tool_choice;
-  if (choice && !(choice === 'auto' || choice.type === 'auto' || 'auto' in Object(choice))) fail('thinking conflicts with final forced tool selection');
+  if (choice && !(choice === 'auto' || choice === 'none' || choice.type === 'auto' || choice.type === 'none' || 'auto' in Object(choice))) fail('thinking conflicts with final forced tool selection');
   if (thinking.type === 'enabled') {
     const limit = type === 'bedrock' ? payload.inferenceConfig?.maxTokens : payload.max_tokens;
     if (!Number.isSafeInteger(thinking.budget_tokens) || thinking.budget_tokens < 1024 || !Number.isSafeInteger(limit) || thinking.budget_tokens >= limit) fail('thinking budget must be at least 1024 and below final output limit');
