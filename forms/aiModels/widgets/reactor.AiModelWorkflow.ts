@@ -66,6 +66,11 @@ const MODEL_FIELDS = `
   roles
   isEnabled
   sortOrder
+  sampling { temperature topP topK }
+  thinking {
+    mode effort display supported canDisable control levels
+    budgetMin budgetMax budgetStep supportsAutoBudget defaultEnabled defaultBudget
+  }
 `;
 
 const AiModelWorkflow = (props: IAiModelWorkflowProps): IAiModelWorkflowModule => {
@@ -153,6 +158,15 @@ const AiModelWorkflow = (props: IAiModelWorkflowProps): IAiModelWorkflowModule =
 
     fields.forEach((key) => {
       const value = source[key];
+      // Explicit null clears capability metadata; undefined means leave unchanged.
+      if (key === 'thinking' || key === 'sampling') {
+        if (value === undefined) return;
+        if (value === null) { input[key] = null; return; }
+        // Apollo adds __typename to nested output objects; it is not an input field.
+        const { __typename: _typename, ...configuration } = value;
+        input[key] = configuration;
+        return;
+      }
       if (value === undefined || value === null || value === '') return;
       input[key] = value;
     });
@@ -339,7 +353,7 @@ const Definition: any = {
 };
 
 //@ts-ignore
-if (window && window.reactory) {
+if (typeof window !== 'undefined' && window.reactory) {
   //@ts-ignore
   const reactory: Reactory.Client.IReactoryApi = window.reactory.api as Reactory.Client.IReactoryApi;
   reactory.registerComponent(

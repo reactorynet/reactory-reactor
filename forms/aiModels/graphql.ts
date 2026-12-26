@@ -39,6 +39,7 @@ const modelsQuery: Reactory.Forms.IReactoryFormQuery = {
           topK
         }
         thinking {
+          supported canDisable control levels budgetMin budgetMax budgetStep supportsAutoBudget defaultEnabled defaultBudget
           mode
           effort
           display

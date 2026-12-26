@@ -1,3 +1,5 @@
+import { type ProviderReplayState, markProviderResponseStarted, isProviderReplayUnsafe } from './providerReplaySafety';
+import { validateFinalThinkingPayload } from '../thinking';
 import Reactory from "@reactorynet/reactory-core";
 import { service } from "@reactory/server-core/application/decorators/service";
 import Anthropic from "@anthropic-ai/sdk";
@@ -1004,7 +1006,8 @@ class AnthropicService extends AIProviderBase {
    */
   private getThinkingSupport(): {
     mode: ModelThinkingMode;
-    effort?: "low" | "medium" | "high" | "xhigh" | "max";
+    supported?: boolean;
+    effort?: string;
     display?: "summarized" | "omitted";
   } {
     const found = findModelById(getProviderRegistry(), this.modelId);
@@ -1088,15 +1091,15 @@ class AnthropicService extends AIProviderBase {
     // made identical caller config disable thinking on a `temperature: true` model and
     // leave it on for a `temperature: false` one — i.e. the outcome depended on a flag
     // this upgrade itself declares wire-irrelevant. Pinned by tests on both flavours.
-    const thinkingSupport = this.getThinkingSupport();
+    const thinkingSupport = providerConfig?.modelThinking ?? this.getThinkingSupport();
     const enableThinking =
-      thinkingSupport.mode !== "none" &&
-      persona.modelConfig?.enableThinking !== false &&
+      thinkingSupport.supported !== false && thinkingSupport.mode !== "none" &&
+      (providerConfig?.resolvedThinking ? providerConfig.resolvedThinking.thinking?.type !== "disabled" : persona.modelConfig?.enableThinking !== false) &&
       !providerConfig?.structuredOutput;
 
     const params: Anthropic.Messages.MessageCreateParams & SamplingParams = {
       model: this.modelId,
-      max_tokens: persona.modelConfig?.maxTokens || 16000,
+      max_tokens: providerConfig?.maxTokens ?? persona.modelConfig?.maxTokens ?? 16000,
       // Replayed reasoning blocks are only legal when this request enables
       // thinking; with thinking off they are a 400, so drop them here.
       messages: enableThinking ? messages : this.stripThinkingBlocks(messages),
@@ -1148,6 +1151,13 @@ class AnthropicService extends AIProviderBase {
 
     // Caller sampling / max_tokens / stop_sequences override persona defaults.
     Object.assign(params, augmented.params);
+    if (providerConfig?.resolvedThinking) {
+      const resolved = providerConfig.resolvedThinking;
+      if (resolved.thinking && resolved.thinking.type !== 'disabled' && augmented.tool_choice && augmented.tool_choice.type !== 'auto' && augmented.tool_choice.type !== 'none') {
+        throw new Error('Thinking configuration conflicts with forced tool selection');
+      }
+      Object.assign(params, resolved);
+    }
 
     // The single drop point for sampling parameters. API version 2026-10-21
     // rejects all three for every model (400 "<param>: Extra inputs are not
@@ -1182,6 +1192,7 @@ class AnthropicService extends AIProviderBase {
       (params as any).stream = true;
     }
 
+    validateFinalThinkingPayload('anthropic', params, this.modelId);
     return params;
   }
 
@@ -1197,6 +1208,7 @@ class AnthropicService extends AIProviderBase {
     providerConfig?: ReactorProviderConfig;
     /** A continuation after client-run tools: the results are in the history, there is no new message. */
     continuation?: boolean;
+    replayState?: ProviderReplayState;
   }): Promise<{ content: string; finishReason: string; toolCalls: any[]; reasoning?: string; thinkingBlocks: any[]; usage?: AIChatCompletionUsage }> {
     const { sessionId, message, persona, history, messageId, providerConfig, continuation } = args;
     const structuredToolName = toAnthropicParams(providerConfig).structuredToolName;
@@ -1249,6 +1261,8 @@ class AnthropicService extends AIProviderBase {
     const stream = await this.anthropic.messages.create(params as any);
 
     for await (const chunk of stream as AsyncIterable<any>) {
+      // A partial stream can already be visible to clients; never replay it.
+      markProviderResponseStarted(args.replayState);
       switch (chunk.type) {
         case "message_start": {
           // Extract prompt usage from message_start, including the prompt-cache
@@ -1416,6 +1430,10 @@ class AnthropicService extends AIProviderBase {
       }
     }
 
+    // Even an empty completed stream emits a completion event below. Fence
+    // before that event, including an ambiguous transport acknowledgement.
+    markProviderResponseStarted(args.replayState);
+
     // The full prompt is input + cache read + cache write; Anthropic's
     // `input_tokens` alone excludes both cache buckets.
     promptTokens = nonCachedInputTokens + cacheReadTokens + cacheCreationTokens;
@@ -1503,6 +1521,7 @@ class AnthropicService extends AIProviderBase {
     sessionId?: string,
     messageId?: string,
     providerConfig?: ReactorProviderConfig,
+    replayState?: ProviderReplayState,
   ): Promise<{
     content: string;
     finishReason: string;
@@ -1549,6 +1568,9 @@ class AnthropicService extends AIProviderBase {
       iterations = iteration + 1;
       const params = this.buildRequestParams(messages, persona, { providerConfig });
       const response = await this.anthropic.messages.create(params);
+      // Set before tool dispatch: even a thrown/ambiguous tool completion must
+      // not restart this logical operation at either retry boundary.
+      markProviderResponseStarted(replayState);
 
       // Accumulate usage, including the prompt-cache buckets. `input_tokens`
       // excludes both cache reads and writes, so the full prompt is the sum.
@@ -1697,7 +1719,9 @@ class AnthropicService extends AIProviderBase {
     message: string,
     role: "user" | "assistant" | "tool" | "system" = "user",
     messageId?: string,
-    providerConfig?: ReactorProviderConfig
+    providerConfig?: ReactorProviderConfig,
+    replayState?: ProviderReplayState,
+    currentTurnMessageId?: string,
   ): Promise<AIChatCompletion> {
     try {
       // Use the persona already resolved and stored in chatState by initialize().
@@ -1725,6 +1749,7 @@ class AnthropicService extends AIProviderBase {
             history: this.chatState.history,
             messageId,
             providerConfig,
+            replayState,
             continuation: true,
           });
           return this.withReasoning(
@@ -1736,21 +1761,25 @@ class AnthropicService extends AIProviderBase {
         // Non-streaming callers (workflows, summaries) have no client to run
         // tools, so the loop runs them here.
         const messages = this.convertHistoryToAnthropicFormat(this.chatState.history);
-        const result = await this.runToolLoop(messages, persona, this.chatState.id, messageId, providerConfig);
+        const result = await this.runToolLoop(messages, persona, this.chatState.id, messageId, providerConfig, replayState);
         return this.buildToolLoopCompletion(result, this.toLoopCompletionUsage(result.usage));
       }
 
       // Handle user messages
       if (role === "user") {
-        // Add user message to history first
+        // Reuse the logical input identity across transport retries, not text
+        // equality (two distinct turns may contain the same text).
         const userConversationHistoryItem: ReactorConversationHistoryItem = {
-          id: new ObjectId(),
+          id: currentTurnMessageId || new ObjectId(),
           role: "user",
           content: message,
           timestamp: new Date(),
           tool_results: [],
         };
-        this.chatState.history.push(userConversationHistoryItem);
+        if (!this.chatState.history.some(item =>
+          String(item.id ?? (item as any)._id) === String(userConversationHistoryItem.id))) {
+          this.chatState.history.push(userConversationHistoryItem);
+        }
 
         const messages = this.convertHistoryToAnthropicFormat(this.chatState.history);
 
@@ -1762,6 +1791,7 @@ class AnthropicService extends AIProviderBase {
             history: this.chatState.history,
             messageId,
             providerConfig,
+            replayState,
           });
 
           // When streaming via SSE, tool_call events have already been sent
@@ -1785,7 +1815,7 @@ class AnthropicService extends AIProviderBase {
         }
 
         // Non-streaming path with tool loop
-        const result = await this.runToolLoop(messages, persona, this.chatState.id, messageId, providerConfig);
+        const result = await this.runToolLoop(messages, persona, this.chatState.id, messageId, providerConfig, replayState);
         return this.buildToolLoopCompletion(result, this.toLoopCompletionUsage(result.usage));
       }
 
@@ -1933,7 +1963,7 @@ class AnthropicService extends AIProviderBase {
   }
 
   async chat(
-    params: AIChatParams & { persistState?: boolean }
+    params: AIChatParams & { persistState?: boolean; currentTurnMessageId?: string; onResponseStarted?: () => void }
   ): Promise<AIChatCompletion> {
     const {
       personaId,
@@ -1951,6 +1981,11 @@ class AnthropicService extends AIProviderBase {
     let lastError: any;
     let maxRetries = 2;
     this.streamingMode = streamingMode;
+    // Per invocation, not provider-instance state: nested/concurrent calls must
+    // never reset another operation's replay fence.
+    const replayState: ProviderReplayState = { responseStarted: false, onResponseStarted: params.onResponseStarted };
+    const messageId = new ObjectId();
+    const currentTurnMessageId = params.currentTurnMessageId || new ObjectId().toHexString();
 
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       try {
@@ -1966,8 +2001,8 @@ class AnthropicService extends AIProviderBase {
           await this.initialize(chatSessionId, persona);
         }
 
-        const messageId = new ObjectId();
-        const response = await this.getAIResponse(message, role, messageId.toString(), providerConfig);
+        const response = await this.getAIResponse(message, role, messageId.toString(), providerConfig, replayState, currentTurnMessageId);
+        markProviderResponseStarted(replayState);
 
         // Add AI response to history (only when NOT already persisted by
         // handleStreamingRequest — otherwise we create duplicate entries
@@ -2002,7 +2037,7 @@ class AnthropicService extends AIProviderBase {
           maxRetries = this.getMaxRetries(error);
         }
 
-        if (attempt < maxRetries && this.isRetryableError(error)) {
+        if (!replayState.responseStarted && !isProviderReplayUnsafe(error) && attempt < maxRetries && this.isRetryableError(error)) {
           const backoffDelay = this.getBackoffDelay(error, attempt);
           const reason = this.getRetryReason(error);
 
@@ -2045,16 +2080,21 @@ class AnthropicService extends AIProviderBase {
 
     // Surface the error to the caller so the conversation service can
     // return a proper ReactorErrorResponse to the client.
-    throw new AIProviderError(
-      lastError?.message || "AI provider request failed after retries",
-    );
+    // Preserve the fence and original transport error across the adapter throw.
+    // The caller cannot infer replay safety merely from a 503/timeout message.
+    const failure = new AIProviderError(lastError?.message || "AI provider request failed after retries");
+    Object.assign(failure, {
+      cause: lastError,
+      replayUnsafe: replayState.responseStarted || isProviderReplayUnsafe(lastError),
+    });
+    throw failure;
   }
 
   /**
    * Determine if an error is retryable
    */
   private isRetryableError(error: any): boolean {
-    if (!error) return false;
+    if (!error || isProviderReplayUnsafe(error)) return false;
 
     // Check for Anthropic SDK error status codes
     if (error.status) {

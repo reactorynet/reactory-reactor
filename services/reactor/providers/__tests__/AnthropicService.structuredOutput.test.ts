@@ -85,13 +85,18 @@ describe("AnthropicService — providerConfig / structured output", () => {
       expect((params as any).output_config).toBeUndefined();
     });
 
+    it('refuses a final output limit below the minimum thinking budget', () => {
+      const svc = createService({ thinking: { mode: 'budget' } });
+      expect(() => svc.buildRequestParams([], persona, { providerConfig: { maxTokens: 500 } })).toThrow(/final output limit/);
+    });
+
     it("drops caller sampling, KEEPS thinking, and keeps the other overrides", () => {
       const svc = createService({
         thinking: { mode: "budget" },
         sampling: { temperature: true, topP: true, topK: true },
       });
       const params = svc.buildRequestParams([], persona, {
-        providerConfig: { temperature: 0.2, maxTokens: 500 },
+        providerConfig: { temperature: 0.2, maxTokens: 16000 },
       });
       // Sampling no longer gates thinking. anthropic-version 2026-10-21 rejects
       // temperature/top_p/top_k outright, so the caller's value can never reach the
@@ -106,7 +111,7 @@ describe("AnthropicService — providerConfig / structured output", () => {
       // too, so the caller's value never reaches the wire. Wire-level proof:
       // AnthropicService.wireParity.test.ts.
       expect((params as any).temperature).toBeUndefined();
-      expect(params.max_tokens).toBe(500);
+      expect(params.max_tokens).toBe(16000);
     });
 
     it("keeps legacy budget thinking when no augmented config is supplied", () => {
@@ -404,4 +409,34 @@ describe("AnthropicService — providerConfig / structured output", () => {
     });
   });
 
+});
+
+describe('final payload constraints after raw merges', () => {
+  it('rejects raw forced tool alongside legacy adaptive thinking', () => {
+    const svc = createService({ thinking: { mode: 'adaptive', effort: 'high' } });
+    expect(() => svc.buildRequestParams([], persona, { providerConfig: { raw: { tool_choice: { type: 'tool', name: 'forced' } } } })).toThrow(/forced tool/);
+  });
+  it('rejects a raw model which differs from the authorized model', () => {
+    const svc = createService({ thinking: { mode: 'adaptive' } });
+    expect(() => svc.buildRequestParams([], persona, { providerConfig: { raw: { model: 'different-model' } } })).toThrow(/routing/);
+  });
+});
+
+describe('no-tools is not forced tool selection',()=>{
+ it('allows adaptive thinking with toolChoice none',()=>{
+  const svc=createService({thinking:{mode:'adaptive',effort:'high'}});
+  const params=svc.buildRequestParams([],persona,{providerConfig:{toolChoice:'none',modelThinking:{mode:'adaptive'},resolvedThinking:{thinking:{type:'adaptive'},output_config:{effort:'high'}}}});
+  expect(params.tool_choice).toEqual({type:'none'});expect(params.thinking).toMatchObject({type:'adaptive'});
+ });
+});
+
+describe('frozen empty thinking fragment with forced output',()=>{
+ it.each([
+  {toolChoice:{name:'forced'}},
+  {structuredOutput:{schema:{type:'object'},name:'result'}},
+ ])('does not mistake absent thinking for enabled thinking: %p', config=>{
+  const svc=createService({thinking:{mode:'none'}});
+  const params=svc.buildRequestParams([],persona,{providerConfig:{...config,modelThinking:{mode:'none'},resolvedThinking:{}}});
+  expect(params.thinking).toBeUndefined();expect(params.tool_choice.type).toBe('tool');
+ });
 });

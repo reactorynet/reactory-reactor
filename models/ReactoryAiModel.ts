@@ -18,8 +18,19 @@ export interface ModelSamplingSupportJson {
 }
 
 export interface ModelThinkingSupportJson {
+  supported?: boolean;
+  canDisable?: boolean;
+  control?: 'levels' | 'budget' | 'toggle' | 'none';
+  levels?: string[];
+  budgetMin?: number;
+  budgetMax?: number;
+  budgetStep?: number;
+  supportsAutoBudget?: boolean;
+  defaultEnabled?: boolean;
+  defaultBudget?: number;
+
   mode?: 'adaptive' | 'budget' | 'none';
-  effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+  effort?: string;
   display?: 'summarized' | 'omitted';
 }
 

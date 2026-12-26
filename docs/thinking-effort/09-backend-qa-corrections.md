@@ -1,0 +1,32 @@
+# Backend QA corrections — candidate for re-review, not merge approval
+
+Original review: Quinn QA-FINDINGS.md and INTERIM-CORRECTIONS-0928.md. This correction pass is isolated to feat/thinking-effort-controls. PlatformPaul declined writes due role constraints; Reactor implemented backend/editor corrections. Formidable committed client corrections separately at 8ea486b5.
+
+## Changed contracts and evidence
+- Settings owner scope validates authenticated identity (including platform `anon`) and shares identical owner/tenant predicates across reads, previews, writes and recovery. Missing partner sees only unstamped legacy rows, never all tenant rows.
+- Durable Mongo CAS lock acquired before resolution/inference, held across retries, released by exact token. First-message creation stamps the lock before inference and retains its conversation id for retries. Settings/model changes require no lock. Normal approval pause releases execution exclusion while retaining immutable logical-turn settings.
+- Orphan recovery mutation `ReactorRecoverThinkingTurn(chatSessionId, expectedToken)` requires ADMIN/SUPERADMIN, owner+tenant match and exact lock CAS. Only same-host ESRCH process-death proof or a locally completed turn whose unlock failed is accepted. No time-based stealing. Remote owner host/PID reuse/unverifiable lock fails closed. Legacy locks without descriptors need operator investigation, not automatic takeover.
+- Field-aware precedence: per-turn > conversation > applicable persona > model > provider. Choosing effort/budget/Automatic affirmatively enables thinking over inherited Off. Explicit Off cannot coexist with a same-layer depth selection. The depth group is mutually exclusive; missing enablement otherwise inherits.
+- Versioned snapshot constructed once outside retries, preserving canonical pair, logical turn ID, metadata/display, final output ceiling, resolved provider fragment and structured-output/tool-choice contract. Raw/auth fields are never persisted. Queued continuation captures expected turn ID before locking and rechecks; missing/mismatched snapshots refuse. Tool-call IDs are associated with the snapshot for client-result checks. Pre-feature paused turns without snapshots must start a new turn rather than silently re-resolve.
+- Final Anthropic/Bedrock payload validation checks actual output ceiling, budget and forced tools after merges. Raw routing/model/transcript changes are rejected in translators. Direct unresolved thinking inputs refuse rather than silently disappear. Compaction/image auxiliary dispatch resolves registry/persona defaults through common executeProviderChat without modifying the user's active snapshot; generic message processing enters sendMessage.
+- Legacy absent metadata stays absent, not injected none. Inherited thinking is suppressed for incompatible structured-output requests; explicit conflicting user overrides reject. The invalid legacy budget/output test now has a dedicated rejection assertion plus a separate valid-budget case, not a weakened expected budget.
+- Registry reads coalesce including forced refresh, use bounded 5s freshness, canonical provider identity and process revision invalidation after saves/deletes/sync. Post-mutation reads redo an in-flight stale revision. Read paths no longer seed empty DB registries. Explicit startup/admin sync remains responsible for seeding.
+- Blank-session reuse excludes saved thinking preferences, snapshots and locks.
+- Effective-settings query provides values and per-field provenance using the same snapshot builder. Model editor mutations return complete metadata, strip nested __typename and preserve explicit null clears. Actual GraphQL coercion/selection and workflow event re-edit tests replace stringify-only confidence.
+- Identity test tuple diagnostics corrected without suppressing diagnostics.
+
+## Executed evidence
+- Latest focused backend selection: 296 tests passed across 14 suites, with socket networking denied via test/thinking/no-network.cjs.
+- Prior coverage run on corrected core modules (before final small lock/snapshot binding additions): thinking.ts branches 82.53%; preferences 96%; snapshot 92.53%; access 100%; lock 100%. Re-run coverage for final acceptance; these are measured prior values, not a guarantee for later changes.
+- Production create/edit schemas rendered with client RJSF at all four control states: 8 render cases, 40 visibility assertions passed. This is not the full Reactory layout/browser accessibility audit.
+- GraphQL workflow tests execute production types and actual save workflow with in-memory repository: create → edit → reload, duplicate IDs/provider isolation, null/false/omitted semantics, validation and transport errors. This is NOT actual DB CRUD evidence.
+- Parent independently re-ran client Chromium keyboard/layout fixture at 320, 768, 1280 px under OS network denial: passed.
+- Host-derived backend type check remains broadly blocked by existing host/dependency errors. Inspected changed-line and new thinking-module diagnostics were zero; identity test diagnostics absent. Changed-source transpilation: 28 files, zero syntax diagnostics at that point. No clean whole-server type build claimed.
+
+## Reproduction
+Set NODE_PATH and REACTORY_SERVER_ROOT to the host server paths; execute host node_modules/.bin/jest with --config jest.thinking.config.cjs --runInBand --silent and NODE_OPTIONS=--require=$PWD/test/thinking/no-network.cjs. Select thinking*.test.ts, *.thinking.test.ts, AWSBedrockService.test.ts, AnthropicService.structuredOutput.test.ts, providerConfigTranslators.test.ts, continuationTransportGate.test.ts, clientScope.test.ts, macro.actorUser.test.ts, macro.delegation.test.ts.
+
+RJSF: REACTORY_CLIENT_ROOT=/path/client REACTORY_SERVER_ROOT=/path/server node test/thinking/editor-render.cjs.
+
+## Outstanding acceptance gates
+No staging Mongo/Postgres integration or multi-process crash test was run; local mongod/mongodb-memory-server unavailable. CAS/pipeline correctness still needs actual DB execution. No live provider canaries. Non-Anthropic Bedrock protocols remain unknown/unimplemented and explicitly refused; not represented as complete support. Whole client hook/transport coverage remains below 80% per Formidable's report. Full host/client builds retain baseline blockers. CI changes not made. Final independent Quinn re-review required; do not merge based only on test counts.

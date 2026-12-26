@@ -12,6 +12,17 @@ type ReactorModelSamplingSupport {
 Declares thinking capability for a model.
 """
 type ReactorModelThinkingSupport {
+  supported: Boolean
+  canDisable: Boolean
+  control: String
+  levels: [String!]
+  budgetMin: Int
+  budgetMax: Int
+  budgetStep: Int
+  supportsAutoBudget: Boolean
+  defaultEnabled: Boolean
+  defaultBudget: Int
+
   mode: String
   effort: String
   display: String
@@ -288,7 +299,30 @@ Provider-agnostic, normalized augmented configuration for a single chat turn.
 The server translates the subset each provider supports into its native SDK
 payload. Never persisted on the chat session — applies to the single request.
 """
+input ReactorThinkingPreferenceInput {
+  enabled: Boolean
+  effort: String
+  budgetTokens: Int
+  automatic: Boolean
+}
+type ReactorThinkingPreference {
+  enabled: Boolean
+  effort: String
+  budgetTokens: Int
+  automatic: Boolean
+}
+extend type Query {
+  ReactorThinkingTurnLock(chatSessionId: String!): ReactorThinkingTurnLock
+  ReactorEffectiveThinking(chatSessionId: String!, providerId: String!, modelId: String!): ReactorEffectiveThinking
+  ReactorThinkingPreference(chatSessionId: String!, providerId: String!, modelId: String!): ReactorThinkingPreference
+}
+extend type Mutation {
+  ReactorRecoverThinkingTurn(chatSessionId: String!, expectedToken: String!): Boolean!
+  ReactorSetThinkingPreference(chatSessionId: String!, providerId: String!, modelId: String!, preference: ReactorThinkingPreferenceInput!): Boolean!
+}
+
 input ReactorProviderConfigInput {
+  thinking: ReactorThinkingPreferenceInput
   "Constrain the model's output to a JSON Schema."
   structuredOutput: ReactorStructuredOutputInput
   "Reasoning/thinking depth: low | medium | high."
@@ -354,6 +388,17 @@ input ReactorModelSamplingSupportInput {
 }
 
 input ReactorModelThinkingSupportInput {
+  supported: Boolean
+  canDisable: Boolean
+  control: String
+  levels: [String!]
+  budgetMin: Int
+  budgetMax: Int
+  budgetStep: Int
+  supportsAutoBudget: Boolean
+  defaultEnabled: Boolean
+  defaultBudget: Int
+
   mode: String
   effort: String
   display: String
@@ -528,4 +573,22 @@ extend type Mutation {
   Synchronize baseline AI providers from YAML into PostgreSQL database
   """
   ReactorSyncAiProvidersFromYaml(overwrite: Boolean): Any!
+}
+type ReactorThinkingSources { enabled: String effort: String budgetTokens: String automatic: String }
+type ReactorEffectiveThinking {
+  enabled: Boolean
+  effort: String
+  budgetTokens: Int
+  automatic: Boolean
+  source: String!
+  sources: ReactorThinkingSources
+  explanation: String
+}
+
+type ReactorThinkingTurnLock {
+  token: String!
+  acquiredAt: String
+  host: String
+  pid: Int
+  workerInstance: String
 }

@@ -1,3 +1,4 @@
+import { validateFinalThinkingPayload } from '../thinking';
 import Reactory from "@reactorynet/reactory-core";
 import { service } from "@reactory/server-core/application/decorators/service";
 import {
@@ -494,7 +495,9 @@ class OpenAIService extends AIProviderBase {
         };
 
     // Merge augmented config last so callers can override defaults (e.g. tool_choice).
-    return { ...base, ...augmented };
+    const payload = { ...base, ...augmented };
+    validateFinalThinkingPayload('openai', payload, modelId);
+    return payload;
   }
 
   /**

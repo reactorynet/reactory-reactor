@@ -119,3 +119,12 @@ describe("newConversationReuseFilter", () => {
     expect(filter).not.toHaveProperty("clientKey");
   });
 });
+
+describe('thinking settings and blank session reuse', () => {
+  it('excludes configured, previously snapshotted or locked empty sessions', () => {
+    const filter:any=makeService(contextFor('acme')).newConversationReuseFilter('Reactor','standalone');
+    expect(filter['thinkingPreferences.0']).toEqual({$exists:false});
+    expect(filter.activeThinking).toBeNull();
+    expect(filter.thinkingTurnLock).toBeNull();
+  });
+});

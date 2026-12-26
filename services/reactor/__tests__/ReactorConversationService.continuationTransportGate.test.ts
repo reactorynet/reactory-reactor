@@ -1,5 +1,6 @@
 
 import { describe, it, expect, beforeEach, afterEach, jest } from "@jest/globals";
+jest.mock('../thinkingPreferences', () => ({ thinkingModel: async () => ({ provider: { id: 'deepseek' }, model: { id: 'deepseek-flash' }, type: 'openai' }) }));
 import { ObjectId } from "mongodb";
 import ReactorConversationService from "../ReactorConversationService";
 import ReactorConversationModel from "../../../models/ReactorChatState";
@@ -65,7 +66,7 @@ describe("ReactorConversationService - SSE transport gate", () => {
       if (projection) {
         return {
           lean: () => ({
-            exec: async () => ({ providerId: "deepseek", modelId: "deepseek-flash" }),
+            exec: async () => ({ providerId: "deepseek", modelId: "deepseek-flash", activeThinking: { version: 1, turnId: "transport-turn", providerId: "deepseek", modelId: "deepseek-flash", type: "openai", effective: {source:"provider",sources:{}} } }),
           }),
         };
       }
@@ -86,6 +87,10 @@ describe("ReactorConversationService - SSE transport gate", () => {
     // The failure path (once the sentinel below unwinds the turn) clears the
     // conversation's `processing` flag through this model call; unstubbed it would
     // reach a real Mongo connection and hang the suite rather than fail it.
+    // Real turn locking now uses an owner/tenant-scoped durable CAS. This suite
+    // isolates transport gating; thinkingTurnLock.test.ts exercises exclusion.
+    jest.spyOn(ReactorConversationModel, 'updateOne').mockReturnValue({ exec: async () => ({ matchedCount: 1 }) } as any);
+
     jest.spyOn(ReactorConversationModel, "findByIdAndUpdate").mockReturnValue({
       exec: async () => conversation,
     } as any);
