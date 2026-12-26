@@ -7,6 +7,7 @@ import { ObjectId } from 'mongodb';
 import Service from '../ReactorConversationService';
 import Model from '../../../models/ReactorChatState';
 import OpenAIService from '../providers/OpenAIService';
+import AnthropicService from '../providers/AnthropicService';
 
 const clone = (value: any) => JSON.parse(JSON.stringify(value));
 const deferred = () => { let resolve!: (value?: any) => void; const promise = new Promise<any>(r => { resolve = r; }); return { promise, resolve }; };
@@ -335,5 +336,89 @@ describe('actual lifecycle P1 regression probes', () => {
     expect(await svc.sendMessage({ ...args, streamingMode: 'SSE' })).toMatchObject({ content: 'ok' });
     expect(wire).toHaveLength(1); expect(row.history).toHaveLength(1);
     expect(provider.chat.mock.calls[0][0].currentTurnMessageId).toBe(String(row.history[0].id));
+  });
+  it.each([[false, false], [true, false], [true, true]])('Anthropic actual-method no replay (inner disabled=%s, callback removed=%s)', async (disableInner, removeCallback) => {
+    jest.useFakeTimers();
+    const anthropic: any = Object.create(AnthropicService.prototype);
+    anthropic.context = { log: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() };
+    anthropic.initialize = async () => {
+      anthropic.modelId = 'test-model';
+      anthropic.chatState = { ...clone(row), id: row._id, persona: { id: args.personaId, tools: [], modelConfig: {} }, history: clone(row.history) };
+    };
+    anthropic.getThinkingSupport = () => ({ mode: 'none' });
+    anthropic.convertToolsToAnthropicFormat = () => [{ name: 'write', input_schema: { type: 'object' } }];
+    anthropic.createSystemPrompt = () => ({ content: 'system' });
+    anthropic.getBackoffDelay = () => 0;
+    if (disableInner) anthropic.getMaxRetries = () => 1;
+    const effects = jest.fn(async (block: any) => ({ type: 'tool_result', tool_use_id: block.id, content: 'effect done' }));
+    anthropic.executeToolCall = effects;
+    const payloads: any[] = [];
+    let requestCount = 0;
+    anthropic.anthropic = { messages: { create: jest.fn(async (params: any) => {
+      payloads.push(clone(params)); requestCount++;
+      if (requestCount === 2) throw Object.assign(new Error('connection timeout after completed action'), { status: 503 });
+      if (requestCount === 1 || requestCount === 3) return { id: 'response', model: 'test-model', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: `call-${requestCount}`, name: 'write', input: {} }], usage: {} };
+      return { id: 'response', model: 'test-model', stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }], usage: {} };
+    }) } };
+    svc.providerService.resolveServiceType = async () => 'anthropic';
+    svc.anthropicService = anthropic;
+    if (removeCallback) {
+      const chat = anthropic.chat.bind(anthropic);
+      anthropic.chat = ({ onResponseStarted, ...params }: any) => chat(params);
+    }
+    svc.isRetryableError = Service.prototype['isRetryableError'].bind(svc);
+    const result = svc.sendMessage(args); await jest.runAllTimersAsync();
+    const response = await result;
+    expect(effects).toHaveBeenCalledTimes(1);
+    expect(anthropic.anthropic.messages.create).toHaveBeenCalledTimes(2);
+    expect(response).toMatchObject({ code: 'MESSAGE_ERROR' });
+    expect(response.message).toContain('connection timeout after completed action');
+    expect(row.history.filter((h: any) => h.role === 'user')).toHaveLength(1);
+    expect(row.thinkingTurnLock).toBeUndefined();
+  });
+
+  it('Anthropic opening transport failures retain input identity across outer retries', async () => {
+    jest.useFakeTimers();
+    const anthropic: any = Object.create(AnthropicService.prototype);
+    anthropic.context = { log: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() };
+    anthropic.initialize = async () => {
+      anthropic.modelId = 'test-model';
+      anthropic.chatState = { ...clone(row), id: row._id, persona: { id: args.personaId, tools: [], modelConfig: {} }, history: clone(row.history) };
+    };
+    anthropic.getThinkingSupport = () => ({ mode: 'none' });
+    anthropic.convertToolsToAnthropicFormat = () => [];
+    anthropic.createSystemPrompt = () => ({ content: 'system' });
+    anthropic.getMaxRetries = () => 1;
+    const payloads: any[] = [], ids: string[] = [];
+    anthropic.anthropic = { messages: { create: jest.fn(async (params: any) => {
+      payloads.push(clone(params)); ids.push(String(anthropic.chatState.history.find((h: any) => h.role === 'user').id));
+      if (payloads.length === 1) throw Object.assign(new Error('connection timeout'), { status: 503 });
+      return { id: 'response', model: 'test-model', stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }], usage: {} };
+    }) } };
+    svc.providerService.resolveServiceType = async () => 'anthropic';
+    svc.anthropicService = anthropic;
+    svc.isRetryableError = Service.prototype['isRetryableError'].bind(svc);
+    const result = svc.sendMessage(args); await jest.runAllTimersAsync();
+    expect((await result).choices[0].message.content).toBe('ok');
+    expect(payloads).toHaveLength(2);
+    for (const payload of payloads) {
+      expect(payload.messages.filter((m: any) => m.role === 'user').flatMap((m: any) =>
+        typeof m.content === 'string' ? [m.content] : m.content.filter((b: any) => b.type === 'text').map((b: any) => b.text)))
+        .toEqual(['hello']);
+    }
+    expect(ids[0]).toBe(ids[1]);
+    expect(ids[0]).toBe(String(row.history[0].id));
+    expect(row.history.filter((h: any) => h.role === 'user')).toHaveLength(1);
+    expect(row.thinkingTurnLock).toBeUndefined();
+  });
+  it('honours the in-flight adapter callback even if its error is rewrapped without metadata', async () => {
+    provider.chat.mockImplementation(async (params: any) => {
+      params.onResponseStarted();
+      throw new Error('connection timeout after adapter side effects');
+    });
+    const response = await svc.sendMessage(args);
+    expect(response.code).toBe('MESSAGE_ERROR');
+    expect(provider.chat).toHaveBeenCalledTimes(1);
+    expect(row.history.filter((h: any) => h.role === 'user')).toHaveLength(1);
   });
 });

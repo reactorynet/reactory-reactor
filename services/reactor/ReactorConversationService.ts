@@ -1,3 +1,4 @@
+import { isProviderReplayUnsafe } from './providers/providerReplaySafety';
 import { acquireThinkingTurn, thinkingLockDescriptor, releaseThinkingTurn } from './thinkingTurnLock';
 import { thinkingOwnerScope } from './thinkingAccess';
 import { buildThinkingSnapshot, applyThinkingSnapshot, resumeThinkingSnapshot, type ThinkingSnapshot } from './thinkingSnapshot';
@@ -5763,6 +5764,8 @@ export default class ReactorConversationService
        * preventing the current turn from being sent to the model twice.
        */
       currentTurnMessageId?: string;
+      /** Adapter notifies before response events, tool effects or persistence. */
+      onResponseStarted?: () => void;
       responseLanguageState?: import('./language/responseLanguage').ResponseLanguageState;
     }
   ): Promise<any> {
@@ -7185,6 +7188,7 @@ export default class ReactorConversationService
             streamingMode,
             providerConfig,
             currentTurnMessageId: persistedTurnId,
+            onResponseStarted: () => { responseProcessingStarted = true; },
             responseLanguageState,
           }
         );
@@ -8131,7 +8135,7 @@ export default class ReactorConversationService
         // Check if this is a retryable error
         // Do not replay ambiguous persistence failures (the database may have
         // committed before returning an error), or any response/tool side effects.
-        const isRetryable = openingProviderRequestInFlight && !responseProcessingStarted && this.isRetryableError(error);
+        const isRetryable = openingProviderRequestInFlight && !responseProcessingStarted && !isProviderReplayUnsafe(error) && this.isRetryableError(error);
 
         this.sessionLog("warn",
           `SendMessage attempt ${attempt} failed: ${error.message}`,
@@ -12745,7 +12749,7 @@ export default class ReactorConversationService
   }
 
   private isRetryableError(error: any): boolean {
-    if (!error) return false;
+    if (!error || isProviderReplayUnsafe(error)) return false;
     // Who may use a model does not change between attempts, and a provider's name in the
     // message could match one of the patterns below.
     if (isProviderAccessError(error)) return false;
