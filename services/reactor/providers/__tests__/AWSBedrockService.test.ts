@@ -988,3 +988,8 @@ describe('effective snapshot output budget', () => {
     })).toThrow(/final output limit/);
   });
 });
+test('frozen empty thinking allows forced output on a model without thinking',()=>{
+ const result=createService('amazon.test').buildConverseInput([{role:'user',content:[{text:'hello'}]}],persona,{toolChoice:{name:'get_weather'},modelThinking:{mode:'none'},resolvedThinking:{}});
+ expect(result.toolConfig.toolChoice).toEqual({tool:{name:'get_weather'}});
+ expect(result.additionalModelRequestFields).toBeUndefined();
+});

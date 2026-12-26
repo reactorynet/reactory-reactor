@@ -429,3 +429,14 @@ describe('no-tools is not forced tool selection',()=>{
   expect(params.tool_choice).toEqual({type:'none'});expect(params.thinking).toMatchObject({type:'adaptive'});
  });
 });
+
+describe('frozen empty thinking fragment with forced output',()=>{
+ it.each([
+  {toolChoice:{name:'forced'}},
+  {structuredOutput:{schema:{type:'object'},name:'result'}},
+ ])('does not mistake absent thinking for enabled thinking: %p', config=>{
+  const svc=createService({thinking:{mode:'none'}});
+  const params=svc.buildRequestParams([],persona,{providerConfig:{...config,modelThinking:{mode:'none'},resolvedThinking:{}}});
+  expect(params.thinking).toBeUndefined();expect(params.tool_choice.type).toBe('tool');
+ });
+});

@@ -722,7 +722,7 @@ class AWSBedrockService extends AIProviderBase {
     providerConfig?: ReactorProviderConfig,
   ): Record<string, any> | undefined {
     if (providerConfig?.resolvedThinking) {
-      if (forcedTool && providerConfig.resolvedThinking.thinking?.type !== 'disabled') throw new Error('Thinking conflicts with forced tool selection');
+      if (forcedTool && providerConfig.resolvedThinking.thinking && providerConfig.resolvedThinking.thinking.type !== 'disabled') throw new Error('Thinking conflicts with forced tool selection');
       return providerConfig.resolvedThinking.thinking?.type === 'disabled' ? undefined : providerConfig.resolvedThinking;
     }
     if (!this.isAnthropicModel() || forcedTool || persona.modelConfig?.enableThinking === false) return undefined;
