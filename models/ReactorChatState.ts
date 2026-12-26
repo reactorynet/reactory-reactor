@@ -114,7 +114,8 @@ export interface ReactorConversationDocument {
   modelId: string
   // The provider id used for the conversation (e.g. "openai", "google", "xai")
   thinkingPreferences?: import('../services/reactor/thinking').ThinkingEntry[]
-  activeThinking?: import('../services/reactor/thinking').ThinkingEntry
+  activeThinking?: import('../services/reactor/thinkingSnapshot').ThinkingSnapshot
+  thinkingTurnLock?: { token: string; acquiredAt: Date; host?: string; pid?: number; workerInstance?: string }
   providerId?: string
   // The user associated with the conversation
   user: Reactory.Models.IUser
@@ -290,6 +291,7 @@ const ReactorConversationSchema = new Schema({
   },
   thinkingPreferences: { type: [Schema.Types.Mixed], default: [] },
   activeThinking: { type: Schema.Types.Mixed, default: null },
+  thinkingTurnLock: { type: Schema.Types.Mixed, default: null },
   providerId: {
     type: String,
     default: null,

@@ -269,6 +269,9 @@ class ReactorProviderService implements IReactorProviderService {
   private adapters: Map<string, any> = new Map();
   private openaiCompatibleAdapterFactory?: (providerName: string, streamEndpoint: string) => unknown;
   private dbLoaded: boolean = false;
+  private registryLoadedAt = 0;
+  private static registryRevision = 0;
+  private loadedRegistryRevision = -1;
   /**
    * The last read of the provider tables failed, so the registry in memory may be the YAML
    * one, which does not know who may use what. Access checks refuse until a read succeeds.
@@ -311,22 +314,27 @@ class ReactorProviderService implements IReactorProviderService {
    * Ensures provider definitions are hydrated from PostgreSQL when available.
    */
   private async ensureLoaded(force: boolean = false): Promise<void> {
-    if (this.dbLoaded && !force) return;
-    if (this.loadPromise && !force) return this.loadPromise;
+    // One load at a time, including forced refreshes. Recheck revision after a
+    // coalesced load if an administrator changed records while it was in flight.
+    if (this.loadPromise) {
+      await this.loadPromise;
+      if (this.loadedRegistryRevision !== ReactorProviderService.registryRevision) return this.ensureLoaded(true);
+      return;
+    }
+    if (this.dbLoaded && !force && this.loadedRegistryRevision === ReactorProviderService.registryRevision
+      && Date.now() - this.registryLoadedAt < 5000) return;
+    const revision = ReactorProviderService.registryRevision;
 
     this.loadPromise = (async () => {
       try {
         if (ReactorPostgresDataSource.isInitialized) {
           const providerRepo = ReactorPostgresDataSource.getRepository(ReactoryAiProvider);
-          const count = await providerRepo.count();
-          if (count === 0) {
-            await seedAiProviders(ReactorPostgresDataSource, false);
-          }
+          // Read paths must not seed the registry as a side effect. Seeding is an explicit admin/startup action.
           const entities = await providerRepo.find({
             relations: ['models'],
             order: { name: 'ASC' },
           });
-          if (entities && entities.length > 0) {
+          if (entities) {
             const newMap = new Map<string, ProviderConfig>();
             for (const entity of entities) {
               newMap.set(entity.id, entityToProviderConfig(entity));
@@ -334,6 +342,8 @@ class ReactorProviderService implements IReactorProviderService {
             this.providers = newMap;
             this.dbLoaded = true;
             this.registryReadFailed = false;
+            this.registryLoadedAt = Date.now();
+            this.loadedRegistryRevision = revision;
             return;
           }
         }
@@ -357,8 +367,9 @@ class ReactorProviderService implements IReactorProviderService {
       }
     })();
 
-    await this.loadPromise;
-    this.loadPromise = null;
+    try { await this.loadPromise; } finally { this.loadPromise = null; }
+    this.loadedRegistryRevision = revision;
+    if (revision !== ReactorProviderService.registryRevision) return this.ensureLoaded(true);
   }
 
   /**
@@ -652,7 +663,7 @@ class ReactorProviderService implements IReactorProviderService {
 
   /** Refresh model capabilities after administrator edits; adapters must not use a YAML-only cache. */
   async getThinkingProvider(providerId: string): Promise<ProviderConfig | undefined> {
-    await this.ensureLoaded(true);
+    await this.ensureLoaded();
     return this.findProvider(providerId);
   }
 
@@ -663,8 +674,7 @@ class ReactorProviderService implements IReactorProviderService {
 
   async getProvider(providerId: string): Promise<ProviderConfig | undefined> {
     await this.ensureLoaded();
-    const normalized = providerId?.toLowerCase();
-    return this.providers.get(providerId) ?? this.providers.get(normalized);
+    return this.findProvider(providerId);
   }
 
   /**
@@ -673,7 +683,7 @@ class ReactorProviderService implements IReactorProviderService {
    * pricing and administration.
    */
   async getUsableProviders(): Promise<ProviderConfig[]> {
-    await this.ensureLoaded(true);
+    await this.ensureLoaded();
     if (this.registryReadFailed) return [];
     return usableProviders(this.context, Array.from(this.providers.values()));
   }
@@ -759,6 +769,7 @@ class ReactorProviderService implements IReactorProviderService {
         entity.oauthConfig = providerConfig.oauth ?? null;
         entity.awsConfig = providerConfig.aws ?? null;
         await repo.save(entity);
+      ReactorProviderService.registryRevision++;
       } catch (err) {
         this.context?.warn?.(`[ReactorProviderService] registerProvider DB sync failed: ${(err as Error)?.message}`);
       }
@@ -787,6 +798,7 @@ class ReactorProviderService implements IReactorProviderService {
         if (entity) {
           entity.status = provider.status;
           await repo.save(entity);
+      ReactorProviderService.registryRevision++;
         }
       } catch (err) {
         this.context?.warn?.(`[ReactorProviderService] updateProviderStatus DB sync failed: ${(err as Error)?.message}`);
@@ -844,6 +856,7 @@ class ReactorProviderService implements IReactorProviderService {
       entity.organizationId = input.organizationId;
       entity.createdBy = (this.context?.user as any)?._id?.toString?.();
       await repo.save(entity);
+      ReactorProviderService.registryRevision++;
       await this.ensureLoaded(true);
       return (await this.getProvider(id)) as ProviderConfig;
     }
@@ -911,6 +924,7 @@ class ReactorProviderService implements IReactorProviderService {
       if (input.status !== undefined) entity.status = { ...entity.status, ...input.status };
       if (input.isEnabled !== undefined) entity.isEnabled = input.isEnabled;
       await repo.save(entity);
+      ReactorProviderService.registryRevision++;
       await this.ensureLoaded(true);
       return (await this.getProvider(id)) as ProviderConfig;
     }
@@ -947,6 +961,7 @@ class ReactorProviderService implements IReactorProviderService {
       const entity = await repo.findOne({ where: { id } });
       if (!entity) return false;
       await repo.remove(entity);
+      ReactorProviderService.registryRevision++;
       await this.ensureLoaded(true);
       return true;
     }
@@ -1003,6 +1018,7 @@ class ReactorProviderService implements IReactorProviderService {
       model.isEnabled = input.isEnabled !== false;
       model.sortOrder = input.sortOrder || 0;
       await modelRepo.save(model);
+      ReactorProviderService.registryRevision++;
       await this.appendPriceHistory(model);
       await this.ensureLoaded(true);
       const provider = await this.getProvider(input.providerId);
@@ -1124,6 +1140,7 @@ class ReactorProviderService implements IReactorProviderService {
       if (input.isEnabled !== undefined) model.isEnabled = input.isEnabled;
       if (input.sortOrder !== undefined) model.sortOrder = input.sortOrder;
       await modelRepo.save(model);
+      ReactorProviderService.registryRevision++;
       const ratesTouched = [
         'inputCostPerTokenUsdCents',
         'outputCostPerTokenUsdCents',
@@ -1179,6 +1196,7 @@ class ReactorProviderService implements IReactorProviderService {
       const model = await findModelEntity(modelRepo, modelId, providerId);
       if (!model) return false;
       await modelRepo.remove(model);
+      ReactorProviderService.registryRevision++;
       await this.ensureLoaded(true);
       return true;
     }
@@ -1320,6 +1338,7 @@ class ReactorProviderService implements IReactorProviderService {
   async syncFromYaml(overwrite: boolean = false): Promise<{ providersCount: number; modelsCount: number }> {
     if (ReactorPostgresDataSource.isInitialized) {
       const stats = await seedAiProviders(ReactorPostgresDataSource, overwrite);
+      ReactorProviderService.registryRevision++;
       await this.ensureLoaded(true);
       return stats;
     }

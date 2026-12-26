@@ -1,4 +1,7 @@
-import { assertNoThinkingRawConflict, cleanThinkingPreference, preferenceFor, resolveThinkingPreference, snapshotThinkingPreference, thinkingPayload } from './thinking';
+import { acquireThinkingTurn, thinkingLockDescriptor, releaseThinkingTurn } from './thinkingTurnLock';
+import { thinkingOwnerScope } from './thinkingAccess';
+import { buildThinkingSnapshot, applyThinkingSnapshot, resumeThinkingSnapshot, type ThinkingSnapshot } from './thinkingSnapshot';
+import { preferenceFor } from './thinking';
 import { thinkingModel } from './thinkingPreferences';
 import { nextResponseLanguage, LanguagePreference, persistResponseLanguage } from './language/responseLanguage';
 import Reactory from "@reactorynet/reactory-core";
@@ -2981,7 +2984,7 @@ export default class ReactorConversationService
     const existingConv = await ReactorConversationModel.findOne({
       _id: chatSessionId,
       user: this.context.user,
-    }).select('processing').lean().exec();
+    }).select('processing activeThinking').lean().exec();
 
     if (existingConv?.processing) {
       this.sessionLog("warn", "continueToolExecution called but conversation is already processing", {
@@ -3029,6 +3032,7 @@ export default class ReactorConversationService
       chatSessionId,
       message: 'Continue executing tool calls — the user has approved additional iterations.',
       resumeThinking: true,
+      expectedThinkingTurnId: existingConv?.activeThinking?.turnId,
       role: 'user',
       streamingMode: streamingMode || StreamingMode.NONE,
     });
@@ -3866,7 +3870,7 @@ export default class ReactorConversationService
     }
 
     const chatState = await ReactorConversationModel.findOneAndUpdate(
-      { _id: chatSessionId, user: this.context.user },
+      { ...thinkingOwnerScope(this.context, chatSessionId), thinkingTurnLock: null },
       { $set: update },
       { new: true }
     ).exec();
@@ -4155,6 +4159,9 @@ export default class ReactorConversationService
       _id: { $ne: null },
       personaId,
       user: this.context.user._id,
+      'thinkingPreferences.0': { $exists: false },
+      activeThinking: null,
+      thinkingTurnLock: null,
       // Only a conversation owned by THIS client may be reused.
       ...this.conversationClientScope(),
       // Only reuse a blank conversation of the same kind. Without this a content
@@ -5763,6 +5770,13 @@ export default class ReactorConversationService
     // continuations, delegated agents, workflows and compaction summaries. Hiding a model
     // from a list does not stop a request that names it; this does.
     await this.providerService.assertModelAccess(provider, persona?.modelId);
+    if (!chatArgs.providerConfig?.thinkingResolved && persona?.modelId) {
+      const entry = await thinkingModel(this.context, provider, persona.modelId);
+      const snapshot = buildThinkingSnapshot({ turnId: new ObjectId().toHexString(), providerId: entry.provider.id,
+        modelId: persona.modelId, type: entry.type, metadata: entry.model.thinking, modelMaxTokens: entry.model.maxOutputTokens,
+        persona: persona.modelConfig, config: chatArgs.providerConfig });
+      chatArgs.providerConfig = applyThinkingSnapshot(chatArgs.providerConfig, snapshot);
+    }
 
     // Capability gate: fail fast (and clearly) when structured output is requested
     // on a provider/model that cannot honour it, instead of an opaque SDK 400.
@@ -5902,6 +5916,7 @@ export default class ReactorConversationService
     providerConfig?: ReactorProviderConfig;
     /** Internal approval-resume marker; not accepted from GraphQL clients. */
     resumeThinking?: boolean;
+    expectedThinkingTurnId?: string;
   }): Promise<any> {
     const { personaId, promptKey, variables = {}, role, ...rest } = args;
 
@@ -6354,25 +6369,29 @@ export default class ReactorConversationService
     providerConfig?: ReactorProviderConfig;
     /** Internal approval-resume marker; not accepted from GraphQL clients. */
     resumeThinking?: boolean;
+    expectedThinkingTurnId?: string;
   }): Promise<any> {
     // One turn at a time per conversation. See `acquireConversationTurn` for why the `processing`
     // flag on the document is not sufficient and cannot be made to be.
     const lockId = args?.chatSessionId;
-    if (!lockId) return this.sendMessageUnlocked(args);
-
-    const release = await this.acquireConversationTurn(lockId, args?.personaId);
-    if (!release) {
-      return this.createErrorResponse(
-        ReactorErrorCode.CONVERSATION_PROCESSING,
-        "Another turn is already running on this conversation. Wait for it to finish, then try again.",
-        { operation: "sendMessage", conversationId: lockId, recoverable: true }
-      );
+    if (lockId && (args.resumeThinking || args.continueAfterTools || args.role === 'tool') && !args.expectedThinkingTurnId) {
+      const origin = await ReactorConversationModel.findOne(thinkingOwnerScope(this.context, lockId), { activeThinking: 1 }).lean().exec();
+      if (!origin?.activeThinking?.turnId) throw new Error('Continuation has no originating snapshot; start a new turn');
+      args = { ...args, expectedThinkingTurnId: origin.activeThinking.turnId };
     }
-
+    const release = lockId ? await this.acquireConversationTurn(lockId, args?.personaId) : undefined;
+    if (lockId && !release) return this.createErrorResponse(ReactorErrorCode.CONVERSATION_PROCESSING,
+      'Another turn is already running on this conversation.', { operation: 'sendMessage', conversationId: lockId, recoverable: true });
+    let durable: Awaited<ReturnType<typeof acquireThinkingTurn>> | undefined;
+    let created: { id: string; token: string } | undefined;
     try {
-      return await this.sendMessageUnlocked(args);
+      if (lockId) durable = await acquireThinkingTurn(this.context, lockId);
+      return await this.sendMessageUnlocked(args, (id, token) => { created = { id, token }; });
     } finally {
-      release();
+      try {
+        await durable?.release();
+        if (created) await releaseThinkingTurn(this.context, created.id, created.token);
+      } finally { release?.(); }
     }
   }
 
@@ -6403,7 +6422,8 @@ export default class ReactorConversationService
     providerConfig?: ReactorProviderConfig;
     /** Internal approval-resume marker; not accepted from GraphQL clients. */
     resumeThinking?: boolean;
-  }): Promise<any> {
+    expectedThinkingTurnId?: string;
+  }, onNewConversation?: (id: string, token: string) => void): Promise<any> {
     let {
       personaId,
       chatSessionId,
@@ -6509,6 +6529,9 @@ export default class ReactorConversationService
 
     const maxRetries = 3;
     let lastError: any;
+    // Captured exactly once outside retries. Mutable registry/defaults never reinterpret this turn.
+    let thinkingSnapshot: ThinkingSnapshot | undefined;
+    const logicalThinkingTurnId = new ObjectId().toHexString();
 
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       try {
@@ -6552,34 +6575,28 @@ export default class ReactorConversationService
         // again for every request; this is only the earlier answer.
         await this.providerService.assertModelAccess(provider, effectiveModelId);
 
-        // Snapshot pair-specific choices before transcript side effects. Raw provider config is never saved.
-        const resolvedModel = await thinkingModel(this.context, provider, effectiveModelId);
-        const thinkingProviderId = resolvedModel.provider.id;
-        const thinkingState = chatSessionId ? await ReactorConversationModel.findOne(
-          { _id: chatSessionId, user: this.context.user }, { thinkingPreferences: 1, activeThinking: 1 }
-        ).lean().exec() : undefined;
-        const continuation = continueAfterTools || role === 'tool' || args.resumeThinking === true;
-        const previous = thinkingState?.activeThinking;
-        const preference = cleanThinkingPreference(providerConfig?.thinking ?? (
-          continuation && previous?.providerId === thinkingProviderId && previous?.modelId === effectiveModelId
-            ? previous.preference : preferenceFor(thinkingState?.thinkingPreferences, thinkingProviderId, effectiveModelId)
-        ));
-        const metadata = resolvedModel.model.thinking;
-        const selected = snapshotThinkingPreference(resolveThinkingPreference(preference, providerConfig?.reasoningEffort, metadata,
-          provider === persona.providerId && effectiveModelId === persona.modelId ? effectivePersona.modelConfig : {}), metadata);
-        const maxThinkingOutput = providerConfig?.maxTokens ?? effectivePersona.modelConfig?.maxTokens ?? (resolvedModel.type === 'anthropic' ? 16000 : resolvedModel.model.maxOutputTokens ?? 16000);
-        const resolvedThinking = Object.keys(selected).length
-          ? thinkingPayload(resolvedModel.type, effectiveModelId, metadata, selected, maxThinkingOutput) : undefined;
-        if (resolvedThinking) {
-          assertNoThinkingRawConflict(providerConfig?.raw);
-          if ((providerConfig?.structuredOutput || typeof providerConfig?.toolChoice === 'object') && resolvedThinking.thinking?.type !== 'disabled'
-            && ['anthropic', 'bedrock'].includes(resolvedModel.type)) {
-            throw new Error('Thinking configuration conflicts with forced-tool structured output; reset or disable thinking');
+        if (!thinkingSnapshot) {
+          const resolvedModel = await thinkingModel(this.context, provider, effectiveModelId);
+          const canonicalProvider = resolvedModel.provider.id;
+          const thinkingState = chatSessionId ? await ReactorConversationModel.findOne(
+            thinkingOwnerScope(this.context, chatSessionId), { thinkingPreferences: 1, activeThinking: 1 }
+          ).lean().exec() : undefined;
+          if (chatSessionId && !thinkingState) throw new Error('Conversation not found');
+          const continuation = continueAfterTools || role === 'tool' || args.resumeThinking === true;
+          if (continuation && thinkingState?.activeThinking) {
+            thinkingSnapshot = resumeThinkingSnapshot(thinkingState.activeThinking, canonicalProvider, effectiveModelId, args.expectedThinkingTurnId);
+          } else {
+            if (continuation) throw new Error('Continuation has no snapshot; start a new turn');
+            thinkingSnapshot = buildThinkingSnapshot({ turnId: logicalThinkingTurnId, providerId: canonicalProvider,
+              modelId: effectiveModelId, type: resolvedModel.type, metadata: resolvedModel.model.thinking,
+              modelMaxTokens: resolvedModel.model.maxOutputTokens,
+              persona: canonicalProvider.toLowerCase() === persona.providerId?.toLowerCase() && effectiveModelId === persona.modelId ? effectivePersona.modelConfig : {},
+              preference: preferenceFor(thinkingState?.thinkingPreferences, canonicalProvider, effectiveModelId), config: providerConfig });
           }
+        } else if (thinkingSnapshot.modelId !== effectiveModelId || thinkingSnapshot.providerId.toLowerCase() !== provider.toLowerCase()) {
+          throw new Error('Model routing changed during retry; start a new turn');
         }
-        providerConfig = { ...providerConfig, thinking: preference, modelThinking: metadata ?? { mode: 'none' }, resolvedThinking };
-
-
+        providerConfig = applyThinkingSnapshot(providerConfig, thinkingSnapshot);
 
         // Save message to conversation history
         let conversation;
@@ -6993,6 +7010,7 @@ export default class ReactorConversationService
 
           conversation = new ReactorConversationModel({
             personaId,
+            thinkingTurnLock: thinkingLockDescriptor(logicalThinkingTurnId),
             user,
             // Owning client (WP-B2): keep the session document and its message
             // rows on the same tenant key.
@@ -7039,6 +7057,10 @@ export default class ReactorConversationService
           }, sessionId.toString(), personaId);
 
           await conversation.save();
+          onNewConversation?.(conversation._id.toString(), logicalThinkingTurnId);
+          // Retry the same persisted conversation; do not orphan a locked first
+          // attempt by creating another document when the provider fails.
+          chatSessionId = conversation._id.toString();
 
           // Dual-write the initial message of a brand-new conversation. The document is saved by
           // now, so `history[0]` carries Mongo's `_id` and wins over the fallback; the fallback is
@@ -7090,10 +7112,11 @@ export default class ReactorConversationService
           responseLanguageState.responseLanguage = inheritedLanguage;
         }
         await persistResponseLanguage(ReactorConversationModel, conversation._id, this.context.user._id, responseLanguageState);
-        if (!continuation) await ReactorConversationModel.updateOne(
-          { _id: conversation._id, user: this.context.user },
-          { $set: { activeThinking: { providerId: thinkingProviderId, modelId: effectiveModelId, preference: selected } } }
+        await ReactorConversationModel.updateOne(
+          thinkingOwnerScope(this.context, conversation._id.toString()),
+          { $set: { activeThinking: thinkingSnapshot } }
         ).exec();
+        conversation.activeThinking = thinkingSnapshot;
         (conversation as any).responseLanguageState = responseLanguageState;
 
         // Get provider adapter
@@ -8310,6 +8333,13 @@ export default class ReactorConversationService
           ...tc,
           status: tc.status || 'pending',
         }));
+        if (conversation.activeThinking?.turnId && toolCallsWithStatus.length) {
+          const ids = toolCallsWithStatus.map((call: any) => call.id).filter((id: any) => typeof id === 'string');
+          await ReactorConversationModel.updateOne({ ...thinkingOwnerScope(this.context, conversation._id.toString()),
+            'activeThinking.turnId': conversation.activeThinking.turnId },
+            { $addToSet: { 'activeThinking.toolCallIds': { $each: ids } } }).exec();
+        }
+
 
         // Per-item so the mirror can receive the same object as the fallback.
         const assistantHistoryItem = {
@@ -9372,6 +9402,14 @@ export default class ReactorConversationService
       );
     }
 
+    // Capture logical origin before asynchronous tool result processing.
+    const expectedThinkingTurnId = conversation.activeThinking?.turnId;
+    const originatingCalls = conversation.activeThinking?.toolCallIds;
+    if (originatingCalls?.length && results.some(result => !originatingCalls.includes(result.toolCallId))) {
+      throw new Error('Tool result belongs to a different logical turn; continuation refused');
+    }
+
+
     // One read, after reconciliation, for both the empty-submission gate below and the
     // duplicate guard inside the loop. It has to happen after the reconciler wrote its
     // failures, or a call closed by the deadline would still look pending here.
@@ -9721,6 +9759,7 @@ export default class ReactorConversationService
             role: 'tool',
             streamingMode,
             continueAfterTools: true,
+            expectedThinkingTurnId,
           });
         } catch (err: any) {
           this.sessionLog("error", `[completeClientToolCalls] SSE continuation failed: ${err.message}`, {
@@ -9743,6 +9782,7 @@ export default class ReactorConversationService
       role: 'tool',
       streamingMode: StreamingMode.NONE,
       continueAfterTools: true,
+            expectedThinkingTurnId,
     });
   }
 
@@ -9813,10 +9853,11 @@ export default class ReactorConversationService
         // This call goes to the service directly, not through executeProviderChat.
         await this.providerService.assertModelAccess(provider, persona.modelId);
         // @ts-ignore
-        response = await this.openaiService.chat({
-          personaId,
-          chatSessionId,
-          message: "What do you see in this image?",
+        // Auxiliary image analysis uses registry/persona defaults through the same
+        // dispatch gate, not an unvalidated direct SDK call. It does not alter the
+        // user's active logical-turn snapshot or conversation preferences.
+        response = await this.executeProviderChat(provider, chatSessionId, persona, {
+          personaId, chatSessionId, message: "What do you see in this image?", role: 'user',
         });
 
         if (response.choices && response.choices.length > 0) {

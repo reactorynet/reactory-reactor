@@ -1,3 +1,4 @@
+import { assertNoThinkingRawConflict } from '../thinking';
 import { ReactorProviderConfig } from "../../../types/model.types";
 
 /**
@@ -10,6 +11,13 @@ import { ReactorProviderConfig } from "../../../types/model.types";
  */
 
 const DEFAULT_SCHEMA_NAME = "response";
+
+function rejectRawRouting(config: ReactorProviderConfig): void {
+  if (config.raw && ['model', 'modelId', 'model_id', 'messages'].some(key => key in config.raw!)) {
+    throw new Error('Raw fields cannot change authorized model routing or transcript');
+  }
+}
+
 
 /**
  * Parse a structured-output response body into a plain object.
@@ -59,6 +67,9 @@ export function toOpenAIParams(
 ): Record<string, any> {
   const out: Record<string, any> = {};
   if (!config) return out;
+  rejectRawRouting(config);
+  if (config.thinking && Object.keys(config.thinking).length && !config.resolvedThinking) throw new Error('Thinking preferences require conversation-level resolution');
+  if (config.resolvedThinking) assertNoThinkingRawConflict(config.raw);
 
   if (config.structuredOutput) {
     const { schema, name, strict } = config.structuredOutput;
@@ -101,6 +112,9 @@ export function toOllamaParams(
 ): { format?: any; options?: Record<string, any> } {
   const out: { format?: any; options?: Record<string, any> } = {};
   if (!config) return out;
+  rejectRawRouting(config);
+  if (config.thinking && Object.keys(config.thinking).length && !config.resolvedThinking) throw new Error('Thinking preferences require conversation-level resolution');
+  if (config.resolvedThinking) assertNoThinkingRawConflict(config.raw);
 
   if (config.structuredOutput) {
     out.format = config.structuredOutput.schema;
@@ -129,6 +143,9 @@ export function toGeminiConfig(
 ): Record<string, any> {
   const out: Record<string, any> = {};
   if (!config) return out;
+  rejectRawRouting(config);
+  if (config.thinking && Object.keys(config.thinking).length && !config.resolvedThinking) throw new Error('Thinking preferences require conversation-level resolution');
+  if (config.resolvedThinking) assertNoThinkingRawConflict(config.raw);
 
   if (config.structuredOutput) {
     out.responseMimeType = "application/json";
@@ -166,6 +183,9 @@ export function toAnthropicParams(config?: ReactorProviderConfig): {
 } {
   const params: Record<string, any> = {};
   if (!config) return { params };
+  rejectRawRouting(config);
+  if (config.thinking && Object.keys(config.thinking).length && !config.resolvedThinking) throw new Error('Thinking preferences require conversation-level resolution');
+  if (config.resolvedThinking) assertNoThinkingRawConflict(config.raw);
 
   if (typeof config.temperature === "number") params.temperature = config.temperature;
   if (typeof config.topP === "number") params.top_p = config.topP;
@@ -217,6 +237,9 @@ export function toBedrockConverseParams(config?: ReactorProviderConfig): {
 } {
   const inferenceConfig: { temperature?: number; topP?: number; maxTokens?: number; stopSequences?: string[] } = {};
   if (!config) return { inferenceConfig, disableTools: false };
+  rejectRawRouting(config);
+  if (config.thinking && Object.keys(config.thinking).length && !config.resolvedThinking) throw new Error('Thinking preferences require conversation-level resolution');
+  if (config.resolvedThinking) assertNoThinkingRawConflict(config.raw);
 
   if (typeof config.temperature === "number") inferenceConfig.temperature = config.temperature;
   if (typeof config.topP === "number") inferenceConfig.topP = config.topP;

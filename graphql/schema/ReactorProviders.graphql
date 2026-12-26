@@ -312,9 +312,11 @@ type ReactorThinkingPreference {
   automatic: Boolean
 }
 extend type Query {
+  ReactorEffectiveThinking(chatSessionId: String!, providerId: String!, modelId: String!): ReactorEffectiveThinking
   ReactorThinkingPreference(chatSessionId: String!, providerId: String!, modelId: String!): ReactorThinkingPreference
 }
 extend type Mutation {
+  ReactorRecoverThinkingTurn(chatSessionId: String!, expectedToken: String!): Boolean!
   ReactorSetThinkingPreference(chatSessionId: String!, providerId: String!, modelId: String!, preference: ReactorThinkingPreferenceInput!): Boolean!
 }
 
@@ -570,4 +572,14 @@ extend type Mutation {
   Synchronize baseline AI providers from YAML into PostgreSQL database
   """
   ReactorSyncAiProvidersFromYaml(overwrite: Boolean): Any!
+}
+type ReactorThinkingSources { enabled: String effort: String budgetTokens: String automatic: String }
+type ReactorEffectiveThinking {
+  enabled: Boolean
+  effort: String
+  budgetTokens: Int
+  automatic: Boolean
+  source: String!
+  sources: ReactorThinkingSources
+  explanation: String
 }

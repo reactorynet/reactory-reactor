@@ -69,7 +69,7 @@ export function thinkingPayload(
     if (p.budgetTokens === 0 && !t.canDisable) fail('zero budget would disable mandatory thinking');
   }
   if (p.automatic && (t.control !== 'budget' || !t.supportsAutoBudget)) fail('automatic budgeting is not supported');
-  const effort = p.effort ?? t.effort;
+  const effort = p.effort ?? (p.enabled === false ? undefined : t.effort);
   if (effort === 'none' && !t.canDisable) fail('none would disable mandatory thinking');
   const budget = p.budgetTokens ?? t.defaultBudget;
   const off = p.enabled === false || (p.enabled === undefined && !p.effort && p.budgetTokens === undefined && !p.automatic && t.defaultEnabled === false);
@@ -116,7 +116,7 @@ export function thinkingPayload(
 }
 
 export function assertNoThinkingRawConflict(raw?: Record<string, unknown>) {
-  if (raw && ['thinking', 'think', 'reasoning', 'reasoning_effort', 'thinkingConfig', 'output_config', 'additionalModelRequestFields', 'max_tokens', 'max_completion_tokens', 'maxOutputTokens', 'options'].some(k => k in raw)) {
+  if (raw && ['thinking', 'think', 'reasoning', 'reasoning_effort', 'thinkingConfig', 'output_config', 'additionalModelRequestFields', 'max_tokens', 'max_completion_tokens', 'maxOutputTokens', 'options', 'model', 'modelId', 'model_id', 'tool_choice', 'toolChoice', 'tools', 'messages', 'inferenceConfig'].some(k => k in raw)) {
     fail('raw provider fields conflict with validated thinking settings');
   }
 }
@@ -125,23 +125,69 @@ export function preferenceFor(entries: ThinkingEntry[] | undefined, providerId: 
   return entries?.find(e => e.providerId === providerId && e.modelId === modelId)?.preference ?? {};
 }
 
-/** Resolve explicit user choices before persona defaults, then model defaults. */
-export function resolveThinkingPreference(
-  requested: ThinkingPreference | undefined, legacyEffort: string | undefined,
-  t: ModelThinkingSupport | undefined, persona: { enableThinking?: boolean; thinkingBudget?: number; reasoningEffort?: string } = {},
-): ThinkingPreference {
-  const explicit = cleanThinkingPreference(requested ?? {});
-  if (Object.keys(explicit).length) return explicit;
-  if (t?.supported !== true) return {};
-  if (legacyEffort) return { effort: legacyEffort };
-  if (persona.enableThinking === false) return { enabled: false };
-  if (t.control === 'levels' && persona.reasoningEffort) return { effort: persona.reasoningEffort };
-  if (t.control === 'budget' && persona.thinkingBudget != null) return { budgetTokens: persona.thinkingBudget };
-  return {
-    ...(t.defaultEnabled !== undefined ? { enabled: t.defaultEnabled } : {}),
-    ...(t.defaultEnabled !== false && t.effort ? { effort: t.effort } : {}),
-    ...(t.defaultEnabled !== false && t.defaultBudget != null ? { budgetTokens: t.defaultBudget } : {}),
+export type ThinkingSource = 'provider' | 'model' | 'persona' | 'conversation' | 'turn';
+export interface EffectiveThinking extends ThinkingPreference {
+  source: ThinkingSource | 'mixed';
+  sources: Partial<Record<keyof ThinkingPreference, ThinkingSource>>;
+  explanation?: string;
+}
+
+/** Field inheritance; effort/budget/automatic form a mutually-exclusive selection group. */
+export function resolveEffectiveThinking(
+  turn: ThinkingPreference | undefined, legacyEffort: string | undefined,
+  conversation: ThinkingPreference | undefined, t: ModelThinkingSupport | undefined,
+  persona: { enableThinking?: boolean; thinkingBudget?: number; reasoningEffort?: string } = {},
+): EffectiveThinking {
+  const result: ThinkingPreference = {};
+  const sources: EffectiveThinking['sources'] = {};
+  const group = ['effort', 'budgetTokens', 'automatic'] as const;
+  const layer = (input: ThinkingPreference, source: ThinkingSource) => {
+    const value = cleanThinkingPreference(input.enabled === false ? { ...input, enabled: undefined } : input);
+    if (input.enabled === false) value.enabled = false;
+    if (group.some(key => value[key] !== undefined)) {
+      group.forEach(key => { delete result[key]; delete sources[key]; });
+      // Choosing a depth or Automatic is an affirmative enablement request,
+      // unless this same layer explicitly says Off (rejected for user input).
+      if ((value.effort !== undefined || value.budgetTokens !== undefined || value.automatic === true)
+        && value.enabled === undefined && (source === 'turn' || source === 'conversation')) {
+        value.enabled = true;
+      }
+    }
+    for (const key of Object.keys(value) as (keyof ThinkingPreference)[]) {
+      (result as any)[key] = value[key]; sources[key] = source;
+    }
   };
+  if (t?.supported === true) {
+    layer({
+      ...(t.defaultEnabled !== undefined ? { enabled: t.defaultEnabled } : {}),
+      ...(t.effort && t.control === 'levels' ? { effort: t.effort } : {}),
+      ...(t.defaultBudget != null && t.control === 'budget' ? { budgetTokens: t.defaultBudget } : {}),
+    }, 'model');
+    // An off default may still hold dormant depth defaults for a higher layer enabling thinking.
+    layer({
+      ...(persona.enableThinking !== undefined ? { enabled: persona.enableThinking } : {}),
+      ...(persona.reasoningEffort && t.control === 'levels' ? { effort: persona.reasoningEffort } : {}),
+      ...(persona.thinkingBudget != null && t.control === 'budget' ? { budgetTokens: persona.thinkingBudget } : {}),
+    }, 'persona');
+  }
+  cleanThinkingPreference(conversation ?? {});
+  cleanThinkingPreference(turn ?? {});
+  layer(conversation ?? {}, 'conversation');
+  if (legacyEffort !== undefined) layer({ effort: legacyEffort }, 'turn');
+  layer(turn ?? {}, 'turn');
+  if (result.enabled === false) group.forEach(key => { delete result[key]; delete sources[key]; });
+  const unique = new Set(Object.values(sources));
+  return { ...result, sources, source: unique.size > 1 ? 'mixed' : [...unique][0] ?? 'provider',
+    explanation: t?.supported === undefined ? 'Thinking controls are not configured; provider-native behaviour is preserved.' : undefined };
+}
+
+/** Compatibility wrapper for existing internal callers; requested denotes the highest layer. */
+export function resolveThinkingPreference(requested: ThinkingPreference | undefined, legacyEffort: string | undefined,
+  t: ModelThinkingSupport | undefined, persona: { enableThinking?: boolean; thinkingBudget?: number; reasoningEffort?: string } = {}): ThinkingPreference {
+  if (!requested || !Object.keys(requested).length) { if (t?.supported === undefined && legacyEffort) return {}; }
+  const effective = resolveEffectiveThinking(requested, legacyEffort, undefined, t, persona);
+  const { source, sources, explanation, ...preference } = effective;
+  return preference;
 }
 
 /** Used at admin save time; bad profiles must not result in controls which fail when used. */
@@ -149,6 +195,11 @@ export function validateThinkingAdapter(type: string, modelId: string, t?: Model
   validateThinkingSupport(t);
   if (t?.supported !== true) return;
   if (!t.control) fail('select an effort control');
+  if (t.control !== 'levels' && (t.levels?.length || t.effort != null)) fail('effort fields require levels control');
+  if (t.control !== 'budget' && [t.budgetMin, t.budgetMax, t.budgetStep, t.defaultBudget].some(v => v != null)) fail('budget fields require budget control');
+  const defaults = resolveThinkingPreference(undefined, undefined, t);
+  if (Object.keys(defaults).length) thinkingPayload(type, modelId, t, defaults, maxTokens);
+  if (t.control === 'none' && (t.defaultEnabled !== undefined || t.canDisable)) thinkingPayload(type, modelId, t, { enabled: t.defaultEnabled ?? true }, maxTokens);
   if (t.control === 'levels') for (const effort of t.levels ?? []) thinkingPayload(type, modelId, t, { effort }, maxTokens);
   if (t.control === 'budget') {
     thinkingPayload(type, modelId, t, { budgetTokens: t.budgetMin }, maxTokens);
@@ -165,4 +216,18 @@ export function snapshotThinkingPreference(p: ThinkingPreference, t?: ModelThink
   if (t?.control === 'levels' && !p.effort && t.effort) return { ...p, effort: t.effort };
   if (t?.control === 'budget' && p.budgetTokens === undefined && !p.automatic && t.defaultBudget != null) return { ...p, budgetTokens: t.defaultBudget };
   return p;
+}
+
+/** Last-mile invariant, checked after all provider/raw merges (including legacy requests). */
+export function validateFinalThinkingPayload(type: string, payload: Record<string, any>, expectedModel?: string): void {
+  if (expectedModel && (payload.model ?? payload.modelId) !== expectedModel) fail('raw payload cannot change validated model routing');
+  const additional = type === 'bedrock' ? payload.additionalModelRequestFields ?? {} : payload;
+  const thinking = additional.thinking;
+  if (!thinking || thinking.type === 'disabled') return;
+  const choice = type === 'bedrock' ? payload.toolConfig?.toolChoice : payload.tool_choice;
+  if (choice && !(choice === 'auto' || choice.type === 'auto' || 'auto' in Object(choice))) fail('thinking conflicts with final forced tool selection');
+  if (thinking.type === 'enabled') {
+    const limit = type === 'bedrock' ? payload.inferenceConfig?.maxTokens : payload.max_tokens;
+    if (!Number.isSafeInteger(thinking.budget_tokens) || thinking.budget_tokens < 1024 || !Number.isSafeInteger(limit) || thinking.budget_tokens >= limit) fail('thinking budget must be at least 1024 and below final output limit');
+  }
 }

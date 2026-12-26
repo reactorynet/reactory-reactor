@@ -485,6 +485,7 @@ export interface ReactorProviderConfig {
   reasoningEffort?: string;
   thinking?: import('../services/reactor/thinking').ThinkingPreference;
   /** Internal, resolved from the authorized model registry; not accepted over GraphQL. */
+  thinkingResolved?: boolean;
   resolvedThinking?: Record<string, any>;
   modelThinking?: import('../ai/providers/provider-loader').ModelThinkingSupport;
 

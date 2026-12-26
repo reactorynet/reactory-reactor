@@ -111,7 +111,7 @@ describe('ChatsMacro — ObjectId normalization', () => {
     expect(Buffer.isBuffer(id.id)).toBe(true);
     const result: any = await ChatsMacro({ action: 'list' }, state(id, { _id: id }));
     expect(result.success).toBe(true);
-    expect((find.mock.calls[0][0] as any).user).toBe(id.toHexString());
+    expect((find.mock.calls as unknown as Array<[{ user: string }]>)[0][0].user).toBe(id.toHexString());
   });
 
   it.each([
@@ -121,14 +121,14 @@ describe('ChatsMacro — ObjectId normalization', () => {
     const find = jest.spyOn(ReactorConversationModel, 'find').mockReturnValue(thenable([]) as any);
     const result: any = await ChatsMacro({ action: 'list' }, state(user));
     expect(result.success).toBe(true);
-    expect((find.mock.calls[0][0] as any).user).toBe(id.toHexString());
+    expect((find.mock.calls as unknown as Array<[{ user: string }]>)[0][0].user).toBe(id.toHexString());
   });
 
   it('authenticated context wins over a different stored conversation owner', async () => {
     const find = jest.spyOn(ReactorConversationModel, 'find').mockReturnValue(thenable([]) as any);
     const result: any = await ChatsMacro({ action: 'list' }, state({ id: new ObjectId().toHexString() }, { _id: id }));
     expect(result.success).toBe(true);
-    expect((find.mock.calls[0][0] as any).user).toBe(id.toHexString());
+    expect((find.mock.calls as unknown as Array<[{ user: string }]>)[0][0].user).toBe(id.toHexString());
   });
 
   it.each([

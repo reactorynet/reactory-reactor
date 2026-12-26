@@ -1,3 +1,4 @@
+import { validateFinalThinkingPayload } from '../thinking';
 import Reactory from "@reactorynet/reactory-core";
 import { service } from "@reactory/server-core/application/decorators/service";
 import Anthropic from "@anthropic-ai/sdk";
@@ -1190,6 +1191,7 @@ class AnthropicService extends AIProviderBase {
       (params as any).stream = true;
     }
 
+    validateFinalThinkingPayload('anthropic', params, this.modelId);
     return params;
   }
 

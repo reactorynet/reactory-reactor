@@ -1,3 +1,4 @@
+import { validateFinalThinkingPayload } from '../thinking';
 import Reactory from "@reactorynet/reactory-core";
 import { service } from "@reactory/server-core/application/decorators/service";
 import {
@@ -780,7 +781,7 @@ class AWSBedrockService extends AIProviderBase {
     const systemText = withCompactionSummaries(this.createSystemPrompt(persona).content, this.chatState?.history);
     const additional = { ...(thinkingFields || {}), ...(augmented.additionalModelRequestFields || {}), ...(providerConfig?.resolvedThinking || {}) };
 
-    return {
+    const input: ConverseCommandInput = {
       modelId: this.modelId,
       messages: outbound,
       ...(systemText && `${systemText}`.trim() ? { system: [{ text: `${systemText}` }] } : {}),
@@ -790,6 +791,8 @@ class AWSBedrockService extends AIProviderBase {
         : {}),
       ...(Object.keys(additional).length > 0 ? { additionalModelRequestFields: additional } : {}),
     };
+    validateFinalThinkingPayload('bedrock', input, this.modelId);
+    return input;
   }
 
   // ---------------------------------------------------------------------------

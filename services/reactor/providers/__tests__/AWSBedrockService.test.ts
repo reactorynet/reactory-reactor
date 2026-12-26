@@ -972,3 +972,19 @@ describe('registry-resolved thinking preferences', () => {
     })).toThrow(/forced tool/);
   });
 });
+
+describe('effective snapshot output budget', () => {
+  it('uses the resolved output ceiling rather than the cached YAML default', () => {
+    const result = createService('eu.anthropic.claude-test').buildConverseInput([{role:'user',content:[{text:'hello'}]}], persona, {
+      maxTokens: 64000,
+      resolvedThinking: { thinking: { type: 'enabled', budget_tokens: 20000 } },
+    });
+    expect(result.inferenceConfig.maxTokens).toBe(64000);
+    expect(result.additionalModelRequestFields.thinking.budget_tokens).toBe(20000);
+  });
+  it('last-mile validation rejects a resolved budget larger than the actual wire ceiling', () => {
+    expect(() => createService('eu.anthropic.claude-test').buildConverseInput([{role:'user',content:[{text:'hello'}]}], persona, {
+      maxTokens: 16000, resolvedThinking: { thinking: { type: 'enabled', budget_tokens: 20000 } },
+    })).toThrow(/final output limit/);
+  });
+});

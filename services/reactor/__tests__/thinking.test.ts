@@ -37,7 +37,7 @@ describe('thinking contract', () => {
 });
 
 import { resolveThinkingPreference, validateThinkingAdapter } from '../thinking';
-test('explicit effort wins over persona off', () => expect(resolveThinkingPreference({ effort: 'low' }, undefined, levels, { enableThinking: false })).toEqual({ effort: 'low' }));
+test('explicit depth enables thinking over inherited persona off', () => expect(resolveThinkingPreference({ effort: 'low' }, undefined, levels, { enableThinking: false })).toEqual({ enabled: true, effort: 'low' }));
 test('persona off wins over model enabled default', () => expect(resolveThinkingPreference({}, undefined, { ...levels, defaultEnabled: true }, { enableThinking: false })).toEqual({ enabled: false }));
 test('reset uses defaults, not automatic', () => expect(resolveThinkingPreference({}, undefined, budget)).toEqual({ budgetTokens: 2048 }));
 test('model default off remains off without conflicting effort', () => expect(resolveThinkingPreference({}, undefined, { ...levels, defaultEnabled: false })).toEqual({ enabled: false }));
