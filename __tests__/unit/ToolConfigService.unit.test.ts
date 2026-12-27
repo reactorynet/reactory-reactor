@@ -99,6 +99,7 @@ const makeLoader = (tools = [shellTool()], macros: any[] = [shellMacro(), playwr
 };
 
 let yamlPath = '';
+let tempDir = '';
 let service: ToolConfigService;
 let loader: ReturnType<typeof makeLoader>;
 let context: any;
@@ -124,7 +125,10 @@ describe('ToolConfigService', () => {
     modelState.docs.length = 0;
     modelState.failFind = false;
     delete process.env[TOOL_ENVIRONMENT_ENV_KEY];
-    yamlPath = path.join(os.tmpdir(), `reactor-tools-test-${Date.now()}-${Math.random()}.yaml`);
+    // mkdtempSync creates a unique, private (0700) directory — a fixed name under
+    // os.tmpdir() would be a predictable path another user could pre-create.
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reactor-tools-test-'));
+    yamlPath = path.join(tempDir, 'tools.yaml');
     process.env.REACTOR_TOOL_CONFIG_PATH = yamlPath;
     loader = makeLoader();
     context = makeContext(loader);
@@ -132,7 +136,8 @@ describe('ToolConfigService', () => {
   });
 
   afterEach(() => {
-    try { if (fs.existsSync(yamlPath)) fs.unlinkSync(yamlPath); } catch { /* ignore */ }
+    try { if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    tempDir = '';
     if (originalPath === undefined) delete process.env.REACTOR_TOOL_CONFIG_PATH;
     else process.env.REACTOR_TOOL_CONFIG_PATH = originalPath;
     if (originalEnv === undefined) delete process.env[TOOL_ENVIRONMENT_ENV_KEY];
