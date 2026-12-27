@@ -3,16 +3,20 @@
 # 1. Boots the iOS Simulator named by `input.simulator` (xcrun simctl) and waits
 #    for it to come online.
 # 2. Checks whether the browser (Chrome, `input.browserBundleId`) is installed.
-# 3. If not: opens the App Store listing, installs the browser when a simulator
-#    app package is supplied (`input.browserAppPath`), then re-lists the apps.
+# 3. If not: on a REAL device opens the App Store listing (the apps.apple.com link
+#    hands off to the App Store), installs the browser when an app package is
+#    supplied (`input.browserAppPath`), then re-lists the apps.
 # 4. When the browser is installed: launches it and opens `input.url`
 #    (google.com), then screenshots the result.
 #
 # Notes
-# - iOS Simulators have NO App Store app, so "open the App Store" means opening
-#   the App Store listing URL (Safari shows the listing on a simulator; on a real
-#   device the link hands off to the App Store app) and a simulator install uses
-#   `mobile_install_app` with a local .app/.zip package.
+# - iOS Simulators have NO App Store app: opening an apps.apple.com link on a
+#   simulator lands on "Safari cannot open the page because the address is invalid"
+#   (the universal link has no App Store to hand off to — verified on iOS 26.5).
+#   The listing is therefore opened only on a real device (deviceType === 'real');
+#   on a simulator the install path is `mobile_install_app` with an app package.
+# - Chrome for iOS is App Store only — there is no simulator .app — so on a
+#   simulator without `input.browserAppPath` the workflow ends at "not installed".
 # - `mobile_open_url` opens the device's default browser (Safari on a simulator).
 #   After launching Chrome by bundle id, the URL step navigates the browser; on a
 #   device where Chrome is the default handler it stays in Chrome.
@@ -119,11 +123,24 @@ steps:
     config:
       condition: "!(steps.apps && steps.apps.text || '').includes(input.browserBundleId)"
       thenSteps:
-        - id: openAppStore
-          name: "Open App Store Listing"
-          type: mobile_open_url
+        - id: appStoreIfRealDevice
+          name: "Open App Store (real device only)"
+          type: condition
           config:
-            url: "${input.appStoreUrl}"
+            condition: "steps.devices.outputs.deviceType === 'real'"
+            thenSteps:
+              - id: openAppStore
+                name: "Open App Store Listing"
+                type: mobile_open_url
+                config:
+                  url: "${input.appStoreUrl}"
+            elseSteps:
+              - id: logNoAppStoreOnSimulator
+                name: "No App Store On Simulator"
+                type: log
+                config:
+                  level: info
+                  message: "iOS Simulator has no App Store app — to install ${input.browserBundleId} on a simulator pass input.browserAppPath (a .app or .zip) and mobile_install_app installs it."
 
         - id: installIfPackage
           name: "Install Browser From Package"
