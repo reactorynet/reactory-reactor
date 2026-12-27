@@ -21,6 +21,11 @@ import { AIProviderError } from "./AIProviderError";
 import { resolvePromptDirectives } from "../../../ai/persona/loader/system-prompt";
 
 import { loadHistoryForContext } from "../conversationHistoryLoader";
+import {
+  filterMacrosForPolicy,
+  filterToolsForPolicy,
+  toolPolicyFromContext,
+} from "../sessionToolPolicy";
 
 abstract class AIProviderBase implements IAIProviderService {
   context: Reactory.Server.IReactoryContext;
@@ -218,6 +223,17 @@ abstract class AIProviderBase implements IAIProviderService {
         persona = undefined;
       }
       
+      // Prune the persisted set against the current environment and the caller's
+      // roles. In memory only — the stored list is left intact so switching back
+      // to the other environment restores it.
+      const sessionPolicy = toolPolicyFromContext(context, { macros: chatSession.macros || [] });
+      const storedTools = chatSession.tools as any;
+      const storedMacros = chatSession.macros as any;
+      // Preserve a null/undefined tool list: the providers treat that as “legacy session,
+      // fall back to the persona”, whereas [] means “the user cleared the toolbelt”.
+      const sessionTools = storedTools == null ? storedTools : filterToolsForPolicy(storedTools, sessionPolicy);
+      const sessionMacros = storedMacros == null ? storedMacros : filterMacrosForPolicy(storedMacros, sessionPolicy);
+
       this.chatState = {
         id: chatSession._id.toString(),
         user: context.user,
@@ -240,8 +256,8 @@ abstract class AIProviderBase implements IAIProviderService {
         persona,
         vars: chatSession.vars || {},
         sseSession: chatSession.sseSessionId,
-        macros: chatSession.macros,
-        tools: chatSession.tools,
+        macros: sessionMacros,
+        tools: sessionTools,
         files: chatSession.files || [],
         toolApprovalMode: chatSession.toolApprovalMode || (process.env.TOOL_APPROVAL_MODE as ToolApprovalMode) || ToolApprovalMode.PROMPT,
         // The per-conversation tool budget, set by `setChatMaxToolIterations`
@@ -366,8 +382,8 @@ abstract class AIProviderBase implements IAIProviderService {
           personaId: persona.id,
           persona,
           vars: {},
-          macros: persona.macros || [],
-          tools: persona.tools || [],
+          macros: filterMacrosForPolicy(persona.macros || [], toolPolicyFromContext(this.context, { macros: persona.macros || [] })),
+          tools: filterToolsForPolicy(persona.tools || [], toolPolicyFromContext(this.context, { macros: persona.macros || [] })),
           toolApprovalMode: (process.env.TOOL_APPROVAL_MODE as ToolApprovalMode) || ToolApprovalMode.PROMPT,
         };
 

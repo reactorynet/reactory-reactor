@@ -49,7 +49,12 @@ describe('HttpMacro — response header hygiene', () => {
       ])
     ) as any;
 
-    const state = createMockState({ vars: {}, user: { id: 'user-1' } });
+    const state = createMockState({
+      vars: {},
+      user: { id: 'user-1' },
+      // Role-checking context: the verb gate is fail-closed.
+      context: { hasAnyRole: (roles: string[]) => roles.includes('HTTP_TOOL_GET') } as any,
+    });
     const result = await HttpMacro(
       { url: 'https://example.com/page', method: 'GET', returnFormat: 'text', cacheToWorkspace: false },
       state

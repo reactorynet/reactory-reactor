@@ -275,7 +275,8 @@ export const ReadChatFileComponentRegister: MacroComponentDefinition<typeof Read
   version: '1.0.0',
   description: readFileSync(require.resolve('./readme.md'), 'utf-8').toString(),
   features: [],
-  roles: [],
+  // Reading a file attached to the session is a normal signed-in chat feature.
+  roles: ['USER'],
   stem: 'file',
   tags: ['macro', 'file', 'read', 'chat'],
   tools: [{

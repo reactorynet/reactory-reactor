@@ -10,6 +10,7 @@ const ReactorTypeDefinitions = loadGraphQLTypeDefinitions(
     'ReactorAIUsage',
     'ReactorContinuation',
     'ReactorProgramme',
+    'ReactorTools',
     // Instead of a single file, load all files in the new ReactorSystemGraph directory
     'ReactorSystemGraph/types',
     'ReactorSystemGraph/project',

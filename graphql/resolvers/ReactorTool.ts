@@ -121,6 +121,16 @@ class ReactorToolResolver {
   getToolCategory(tool: Partial<MacroToolDefinition>): string | null {
     return tool.category || null;
   }
+
+  @property("ReactorToolDefinition", "environment")
+  getToolEnvironment(tool: Partial<MacroToolDefinition>): string | null {
+    return (tool as any).environment || null;
+  }
+
+  @property("ReactorToolDefinition", "enabled")
+  getToolEnabled(tool: Partial<MacroToolDefinition>): boolean | null {
+    return (tool as any).enabled ?? null;
+  }
 }
 
 export default ReactorToolResolver;

@@ -7,6 +7,7 @@ import { ReactorConversationHistory } from "@reactory/server-modules/reactory-re
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp";
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio'
+import type { ToolEnvironment } from '@reactory/server-modules/reactory-reactor/ai/tool-environment';
 
 // Tool approval modes
 export enum ToolApprovalMode {
@@ -89,6 +90,14 @@ export type MacroToolDefinition = {
   roles?: string[],
   category?: string,
   /**
+   * Execution environment availability. `LOCAL` only on a local/desktop install,
+   * `CLOUD` only on a hosted deployment, `BOTH` everywhere (default).
+   *
+   * Falls back to the owning macro's `environment`, then `BOTH`. Filtered at
+   * session-collection time and enforced again at execution time.
+   */
+  environment?: ToolEnvironment,
+  /**
    * Which tool-approval modes this tool is available in.
    * Omit (or pass all four) to make the tool available in every mode.
    */
@@ -111,6 +120,11 @@ export type MacroComponentDefinition<TMacro> = Reactory.IReactoryComponentDefini
   mcp?: any
   icon?: string
   runat?: "server" | "client"
+  /**
+   * Default execution environment for this macro and every tool it declares.
+   * A tool's own `environment` always wins; absent on both means `BOTH`.
+   */
+  environment?: ToolEnvironment
   tools?: MacroToolDefinition[]
   parameters?: Schema
   category?: string
