@@ -14,6 +14,10 @@ import {
   isToolEnvironmentAllowed,
   resolveEffectiveToolEnvironment,
 } from "../../../ai/tool-environment";
+import {
+  evaluateToolPolicy,
+  toolPolicyFromContext,
+} from "../sessionToolPolicy";
 
 @service({
   id: "reactor.ReactorMacroService@1.0.0",
@@ -153,7 +157,7 @@ class ReactorMacroService implements Reactory.Service.IReactoryService {
 
   getMacro<T = unknown>(name: string): Macro<T> | undefined {
     const rawMacro = this.macroRegistry.find(m => m.name === name);
-    if (!rawMacro) { 
+    if (!rawMacro) {
       this.context.error(`Macro ${name} not found in registry`, { name }, "ReactorMacroService.getMacro");
       return undefined;
     }
@@ -191,11 +195,24 @@ class ReactorMacroService implements Reactory.Service.IReactoryService {
     const toolConfig = this.toolConfigService();
     const effectiveTool: any = rawTool && toolConfig ? toolConfig.getEffectiveTool(rawTool) : rawTool;
     const effectiveMacro: any = rawMacro && toolConfig ? toolConfig.getEffectiveMacro(rawMacro) : rawMacro;
-    if (effectiveTool && effectiveTool.enabled === false) {
-      throw new Error(`Tool ${toolName} is disabled.`);
-    }
-    const environment = resolveEffectiveToolEnvironment(effectiveTool, effectiveMacro);
-    if (!isToolEnvironmentAllowed(environment)) {
+
+    // Environment, enabled AND role — the same policy used when a session's tools
+    // are collected. MCP `tools/call` and the provider loops reach this method
+    // directly with a tool name from the caller, so filtering the *listing* by
+    // role (toolsList) is not enough: the call path must enforce it too.
+    const executionContext = (state as any)?.context || this.context;
+    const policy = toolPolicyFromContext(executionContext, {
+      macros: effectiveMacro ? [effectiveMacro] : [],
+    });
+    const verdict = evaluateToolPolicy(effectiveTool || ({} as any), policy);
+    if (!verdict.allowed) {
+      if (verdict.reason === 'disabled') {
+        throw new Error(`Tool ${toolName} is disabled.`);
+      }
+      if (verdict.reason === 'role') {
+        throw new Error(`User does not have permission to use tool ${toolName}.`);
+      }
+      const environment = resolveEffectiveToolEnvironment(effectiveTool, effectiveMacro);
       throw new Error(`Tool ${toolName} is only available in ${environment}; this server runs as ${getRuntimeEnvironment()}.`);
     }
 

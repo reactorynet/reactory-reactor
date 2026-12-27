@@ -14,8 +14,9 @@
  * there is a single source of truth for "is this the user's own machine".
  *
  * A tool is allowed in a session when its effective environment is `BOTH`, or
- * equals the runtime environment. Anything else is dropped at collection time and
- * refused at execution time.
+ * equals the runtime environment. Anything else — including an unrecognised
+ * value, which is a typo — is dropped at collection time and refused at
+ * execution time. Availability is never widened by a bad value.
  */
 
 /** Where a tool may execute. */
@@ -57,13 +58,19 @@ export const isLocalMode = (): boolean =>
   process.env.IS_DESKTOP_INSTALL === 'true' ||
   !!((process.versions as unknown) as Record<string, string | undefined>).electron;
 
+/** Trimmed upper-case text of a value, or undefined when there is nothing to read. */
+const upper = (value: unknown): string | undefined => {
+  if (value === undefined || value === null) return undefined;
+  const normalised = String(value).trim().toUpperCase();
+  return normalised.length > 0 ? normalised : undefined;
+};
+
 /** Coerce any input to a ToolEnvironment, or return the fallback. */
 export function normaliseToolEnvironment(
   value: unknown,
   fallback: ToolEnvironment = DEFAULT_TOOL_ENVIRONMENT,
 ): ToolEnvironment {
-  if (value === undefined || value === null || value === '') return fallback;
-  const normalised = String(value).trim().toUpperCase();
+  const normalised = upper(value);
   if (normalised === ToolEnvironment.LOCAL) return ToolEnvironment.LOCAL;
   if (normalised === ToolEnvironment.CLOUD) return ToolEnvironment.CLOUD;
   if (normalised === ToolEnvironment.BOTH) return ToolEnvironment.BOTH;
@@ -72,8 +79,7 @@ export function normaliseToolEnvironment(
 
 /** Type guard: is this one of the three environment values? */
 export function isToolEnvironment(value: unknown): value is ToolEnvironment {
-  if (typeof value !== 'string') return false;
-  const normalised = value.trim().toUpperCase();
+  const normalised = upper(value);
   return normalised === ToolEnvironment.LOCAL
     || normalised === ToolEnvironment.CLOUD
     || normalised === ToolEnvironment.BOTH;
@@ -84,24 +90,31 @@ export function isToolEnvironment(value: unknown): value is ToolEnvironment {
  * `BOTH`. An explicit `REACTOR_TOOL_ENVIRONMENT` wins over auto-detection.
  */
 export function getRuntimeEnvironment(): ToolEnvironment {
-  const override = process.env[TOOL_ENVIRONMENT_ENV_KEY];
-  if (override) {
-    const normalised = String(override).trim().toUpperCase();
-    if (normalised === ToolEnvironment.LOCAL) return ToolEnvironment.LOCAL;
-    if (normalised === ToolEnvironment.CLOUD) return ToolEnvironment.CLOUD;
-  }
+  const override = upper(process.env[TOOL_ENVIRONMENT_ENV_KEY]);
+  if (override === ToolEnvironment.LOCAL) return ToolEnvironment.LOCAL;
+  if (override === ToolEnvironment.CLOUD) return ToolEnvironment.CLOUD;
   return isLocalMode() ? ToolEnvironment.LOCAL : ToolEnvironment.CLOUD;
 }
 
-/** True when a tool with this environment may run in the given runtime environment. */
+/**
+ * True when a tool with this environment may run in the given runtime environment.
+ *
+ * Fail-closed on an unrecognised value: `BOTH` is the only value that means
+ * "everywhere", and `LOCAL`/`CLOUD` mean exactly that. A typo (or a value added
+ * by a newer release) is refused rather than treated as `BOTH` — an override
+ * must never silently broaden availability.
+ */
 export function isToolEnvironmentAllowed(
   environment: ToolEnvironment | string | undefined | null,
   runtime: ToolEnvironment = getRuntimeEnvironment(),
 ): boolean {
-  if (!environment) return true;
-  const normalised = normaliseToolEnvironment(environment, DEFAULT_TOOL_ENVIRONMENT);
+  const normalised = upper(environment);
+  if (normalised === undefined) return true; // nothing declared → no restriction
   if (normalised === ToolEnvironment.BOTH) return true;
-  return normalised === runtime;
+  if (normalised === ToolEnvironment.LOCAL || normalised === ToolEnvironment.CLOUD) {
+    return normalised === runtime;
+  }
+  return false;
 }
 
 /**
@@ -110,17 +123,19 @@ export function isToolEnvironmentAllowed(
  * Precedence: the tool's own `environment`, then the owning macro's environment,
  * then `BOTH`. Macro-level declaration keeps annotation small — every tool a
  * macro exposes inherits its environment unless it says otherwise.
+ *
+ * A declared but unrecognised value is returned as-is (typed as the enum) so the
+ * downstream `isToolEnvironmentAllowed` check refuses it. It is NOT coerced to
+ * `BOTH`, which would broaden availability.
  */
 export function resolveEffectiveToolEnvironment(
   tool?: { environment?: ToolEnvironment | string | null } | null,
   macro?: { environment?: ToolEnvironment | string | null } | null,
 ): ToolEnvironment {
-  if (tool?.environment !== undefined && tool?.environment !== null) {
-    return normaliseToolEnvironment(tool.environment, DEFAULT_TOOL_ENVIRONMENT);
-  }
-  if (macro?.environment !== undefined && macro?.environment !== null) {
-    return normaliseToolEnvironment(macro.environment, DEFAULT_TOOL_ENVIRONMENT);
-  }
+  const toolValue = upper(tool?.environment);
+  if (toolValue !== undefined) return toolValue as ToolEnvironment;
+  const macroValue = upper(macro?.environment);
+  if (macroValue !== undefined) return macroValue as ToolEnvironment;
   return DEFAULT_TOOL_ENVIRONMENT;
 }
 

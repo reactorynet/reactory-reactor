@@ -71,10 +71,17 @@ input ReactorToolConfigurationInput {
 
 """Where tool configuration is read from on this server."""
 type ReactorToolConfigStoreInfo {
+  """Display form of the YAML path (e.g. ~/.reactor/tools.yaml) — never an absolute server path."""
   yamlPath: String!
   yamlExists: Boolean!
   databaseCollection: String!
   databaseCount: Int!
+  """
+  True when the last database read failed. The last known good overrides stay in
+  force, so a transient error cannot silently drop a kill switch or role narrowing.
+  """
+  databaseDegraded: Boolean!
+  databaseDegradedReason: String
   runtimeEnvironment: ReactorToolEnvironment!
   """Any warnings from the last load (invalid entries, unreadable file, …)."""
   warnings: [String!]!

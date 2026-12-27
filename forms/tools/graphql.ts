@@ -67,6 +67,7 @@ const graphql: Reactory.Forms.IFormGraphDefinition = {
         'formData.enabled': 'input.enabled',
         'formData.roles': 'input.roles',
         'formData.category': 'input.category',
+        'formData.alias': 'input.alias',
         'formData.description': 'input.description',
         'formData.icon': 'input.icon',
         'formData.modes': 'input.modes',

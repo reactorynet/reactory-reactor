@@ -82,6 +82,16 @@ describe('tool-environment', () => {
     expect(resolveEffectiveToolEnvironment({}, {})).toBe(ToolEnvironment.BOTH);
   });
 
+  it('denies an unrecognised environment value rather than treating it as BOTH', () => {
+    expect(isToolEnvironmentAllowed('NONSENSE', ToolEnvironment.CLOUD)).toBe(false);
+    expect(isToolEnvironmentAllowed('NONSENSE', ToolEnvironment.LOCAL)).toBe(false);
+    // resolveEffectiveToolEnvironment keeps the bad value so the check can refuse it
+    expect(isToolEnvironmentAllowed(
+      resolveEffectiveToolEnvironment({ environment: 'NONSENSE' as any }, {}),
+      ToolEnvironment.CLOUD,
+    )).toBe(false);
+  });
+
   it('normalises and guards environment values', () => {
     expect(normaliseToolEnvironment('local')).toBe(ToolEnvironment.LOCAL);
     expect(normaliseToolEnvironment(' nope ', ToolEnvironment.CLOUD)).toBe(ToolEnvironment.CLOUD);

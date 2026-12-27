@@ -1,4 +1,6 @@
 import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { service } from '@reactory/server-core/application/decorators/service';
 import Reactory from '@reactorynet/reactory-core';
 
@@ -60,16 +62,26 @@ export interface IToolConfigurationView {
 
 /** What the admin screen needs to explain where configuration comes from. */
 export interface IToolConfigStoreInfo {
+  /** Display form of the YAML path — never an absolute server path. */
   yamlPath: string;
   yamlExists: boolean;
   databaseCollection: string;
   databaseCount: number;
+  /**
+   * True when the last database read failed. The last known good overrides are
+   * kept in force — the store never silently drops a kill switch.
+   */
+  databaseDegraded: boolean;
+  databaseDegradedReason?: string;
   runtimeEnvironment: ToolEnvironment;
   loadedAt?: Date;
   warnings: string[];
 }
 
 const DATABASE_COLLECTION = 'reactor_tool_configurations';
+
+/** How long a YAML stat result is reused before the file is checked again. */
+const YAML_STAT_TTL_MS = 2000;
 
 /**
  * `ToolConfigService` — owns the effective tool configuration.
@@ -82,8 +94,9 @@ const DATABASE_COLLECTION = 'reactor_tool_configurations';
  * A snapshot is held in memory so the (synchronous) registry read paths —
  * `PersonaLoaderService.resolveTools`, session collection — can apply overrides
  * without awaiting. `refresh()` reloads the snapshot: on startup, before an
- * admin mutation, and whenever the YAML file's mtime changes (checked cheaply on
- * read). An admin mutation also repopulates the persona loader's registries.
+ * admin mutation, and whenever the YAML file's mtime changes (checked behind a
+ * short TTL so a read path does not stat the filesystem per tool). An admin
+ * mutation also repopulates the persona loader's registries.
  */
 @service({
   id: 'reactor.ToolConfigService@1.0.0',
@@ -103,9 +116,12 @@ class ToolConfigService implements Reactory.Service.IReactoryService {
 
   private fileOverrides: ToolOverridesFile = { tools: {}, macros: {} };
   private databaseOverrides: Record<string, ToolOverride> = {};
+  private databaseDegraded = false;
+  private databaseDegradedReason?: string;
   private yamlPath: string = toolConfigPath();
   private yamlExists = false;
   private yamlMtimeMs: number | undefined;
+  private lastYamlStatAt = 0;
   private warnings: string[] = [];
   private loadedAt?: Date;
   private loaded = false;
@@ -128,6 +144,7 @@ class ToolConfigService implements Reactory.Service.IReactoryService {
 
   async onStartup(): Promise<void> {
     try {
+      await this.dropLegacyNameIndex();
       await this.refresh();
       this.context?.log?.(
         `ToolConfigService ${this.context?.colors?.green ? this.context.colors.green('STARTUP OKAY') : 'startup okay'} — ` +
@@ -141,12 +158,46 @@ class ToolConfigService implements Reactory.Service.IReactoryService {
     }
   }
 
+  /**
+   * Drop the legacy `name`-only unique index if a database was created by the
+   * first revision of this model. The record key is (name, kind): the catalog has
+   * tool/macro name collisions (http, get, post, …) and each needs its own row.
+   * Safe to run repeatedly; a missing collection is ignored.
+   */
+  private async dropLegacyNameIndex(): Promise<void> {
+    try {
+      const collection = (ToolConfigurationModel as any).collection;
+      if (!collection || typeof collection.indexes !== 'function') return;
+      const indexes: any[] = await collection.indexes();
+      const legacy = indexes.find((index) => index?.name === 'name_1' && index?.unique === true);
+      if (!legacy) return;
+      await collection.dropIndex('name_1');
+      this.context?.warn?.(
+        'ToolConfigService: dropped the legacy name-only unique index on reactor_tool_configurations; overrides are keyed by (name, kind).',
+        null, 'reactor.ToolConfigService',
+      );
+    } catch {
+      // No collection yet (fresh database) or no permission to inspect indexes.
+    }
+  }
+
   // ─── Snapshot loading ────────────────────────────────────────────────
 
   /** Reload both layers into the in-memory snapshot. */
   async refresh(): Promise<void> {
     this.loadFileLayer();
-    this.databaseOverrides = await this.readDatabaseOverrides();
+    const { overrides, ok } = await this.readDatabaseOverrides();
+    if (ok) {
+      this.databaseOverrides = overrides;
+      this.databaseDegraded = false;
+      this.databaseDegradedReason = undefined;
+    } else {
+      // Keep the last known good snapshot. Replacing it with {} would silently
+      // drop every database kill switch and role narrowing until the next
+      // successful refresh.
+      this.databaseDegraded = true;
+      this.databaseDegradedReason = 'database read failed — last known good overrides retained';
+    }
     this.loaded = true;
     this.loadedAt = new Date();
   }
@@ -163,18 +214,26 @@ class ToolConfigService implements Reactory.Service.IReactoryService {
     } catch {
       this.yamlMtimeMs = undefined;
     }
+    this.lastYamlStatAt = Date.now();
   }
 
   /**
-   * Reload the YAML layer when the file changed since it was last read. Cheap
-   * enough to call on every read: one `statSync`. A manual edit is therefore
-   * picked up without a restart.
+   * Reload the YAML layer when the file changed since it was last read. The
+   * stat is behind a short TTL: a collection path resolves many tools per turn
+   * and must not do a synchronous filesystem call for each one.
    */
   private refreshFileIfChanged(): void {
+    const now = Date.now();
+    if (now - this.lastYamlStatAt < YAML_STAT_TTL_MS) return;
+    this.lastYamlStatAt = now;
     try {
       const currentPath = toolConfigPath();
+      if (currentPath !== this.yamlPath) {
+        this.loadFileLayer();
+        return;
+      }
       const stat = fs.existsSync(currentPath) ? fs.statSync(currentPath) : undefined;
-      if (currentPath !== this.yamlPath || (stat?.mtimeMs ?? undefined) !== this.yamlMtimeMs) {
+      if ((stat?.mtimeMs ?? undefined) !== this.yamlMtimeMs) {
         this.loadFileLayer();
       }
     } catch {
@@ -182,7 +241,7 @@ class ToolConfigService implements Reactory.Service.IReactoryService {
     }
   }
 
-  private async readDatabaseOverrides(): Promise<Record<string, ToolOverride>> {
+  private async readDatabaseOverrides(): Promise<{ overrides: Record<string, ToolOverride>; ok: boolean }> {
     const result: Record<string, ToolOverride> = {};
     try {
       const docs: any[] = await (ToolConfigurationModel as any).find({}).lean();
@@ -193,10 +252,13 @@ class ToolConfigService implements Reactory.Service.IReactoryService {
         const kind: 'tool' | 'macro' = doc.kind === 'macro' ? 'macro' : 'tool';
         if (hasOverrideFields(override)) result[databaseOverrideKey(kind, doc.name)] = override;
       }
+      return { overrides: result, ok: true };
     } catch (error: any) {
-      this.warnings.push(`ToolConfigService: could not read database overrides: ${error?.message || error}`);
+      const message = `ToolConfigService: could not read database overrides: ${error?.message || error}`;
+      this.warnings.push(message);
+      this.context?.error?.(message, { error }, 'reactor.ToolConfigService');
+      return { overrides: {}, ok: false };
     }
-    return result;
   }
 
   // ─── Effective configuration (sync accessors) ────────────────────────
@@ -249,12 +311,26 @@ class ToolConfigService implements Reactory.Service.IReactoryService {
     return isToolEnvironmentAllowed(tool.environment as ToolEnvironment | undefined, getRuntimeEnvironment());
   }
 
+  /** A path that can be shown to a caller: never the server's absolute filesystem path. */
+  private displayYamlPath(): string {
+    try {
+      const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
+      const defaultPath = path.join(home, '.reactor', 'tools.yaml');
+      if (path.resolve(this.yamlPath) === path.resolve(defaultPath)) return '~/.reactor/tools.yaml';
+      return path.basename(this.yamlPath) || 'tools.yaml';
+    } catch {
+      return 'tools.yaml';
+    }
+  }
+
   getStoreInfo(): IToolConfigStoreInfo {
     return {
-      yamlPath: this.yamlPath,
+      yamlPath: this.displayYamlPath(),
       yamlExists: this.yamlExists,
       databaseCollection: DATABASE_COLLECTION,
       databaseCount: Object.keys(this.databaseOverrides).length,
+      databaseDegraded: this.databaseDegraded,
+      ...(this.databaseDegradedReason ? { databaseDegradedReason: this.databaseDegradedReason } : {}),
       runtimeEnvironment: getRuntimeEnvironment(),
       loadedAt: this.loadedAt,
       warnings: [...this.warnings],
@@ -329,6 +405,13 @@ class ToolConfigService implements Reactory.Service.IReactoryService {
     const tools: MacroToolDefinition[] = loader ? [...loader.getRegisteredTools().values()] : [];
     const macros: MacroComponentDefinition<unknown>[] = loader ? [...loader.getRegisteredMacros().values()] : [];
 
+    if (loader && tools.length === 0 && macros.length === 0) {
+      this.context?.warn?.(
+        'ToolConfigService: the tool/macro registries are empty — the persona loader may not have populated them yet.',
+        null, 'reactor.ToolConfigService',
+      );
+    }
+
     const macroByTool = new Map<string, string>();
     for (const macro of macros) {
       for (const tool of macro.tools || []) {
@@ -373,8 +456,30 @@ class ToolConfigService implements Reactory.Service.IReactoryService {
   }
 
   /**
+   * Roles an override asks for that the role catalogue does not provide. A typo
+   * here silently narrows a tool to nobody, so the save is refused instead.
+   * Skipped when there is no module list to build a catalogue from (unit tests).
+   */
+  private async unknownRoles(roles: string[] | undefined): Promise<string[]> {
+    if (!Array.isArray(roles) || roles.length === 0) return [];
+    const modules = (this.context as any)?.modules;
+    if (!Array.isArray(modules) || modules.length === 0) return [];
+    try {
+      const coreRoles: any = require('@reactory/server-modules/reactory-core/roles');
+      const catalogue = await coreRoles.resolveRoleCatalogue(this.context);
+      return coreRoles.findUnknownRoles(roles, catalogue);
+    } catch (error: any) {
+      this.context?.warn?.(
+        `ToolConfigService: role catalogue unavailable, role names not validated: ${error?.message || error}`,
+        null, 'reactor.ToolConfigService',
+      );
+      return [];
+    }
+  }
+
+  /**
    * Persist an override for one tool or macro and refresh everything that reads it.
-   * The record replaces any previous database override for that name.
+   * The record replaces any previous database override for that (name, kind) pair.
    */
   async updateConfiguration(args: {
     name: string;
@@ -391,6 +496,13 @@ class ToolConfigService implements Reactory.Service.IReactoryService {
     }
     if (!hasOverrideFields(override)) {
       throw new Error(`No valid override fields supplied for tool "${name}".`);
+    }
+
+    const unknownRoles = await this.unknownRoles(override.roles);
+    if (unknownRoles.length > 0) {
+      throw new Error(
+        `Unknown role(s) for "${name}": ${unknownRoles.join(', ')}. Use a role from the role catalogue.`,
+      );
     }
 
     const loader = this.personaLoader();
@@ -414,8 +526,10 @@ class ToolConfigService implements Reactory.Service.IReactoryService {
     const update: any = { $set };
     if (Object.keys($unset).length > 0) update.$unset = $unset;
 
+    // The key is (name, kind): the catalog has real tool/macro name collisions
+    // (http, get, post, put, delete, patch, fetch) and each needs its own record.
     await (ToolConfigurationModel as any).findOneAndUpdate(
-      { name },
+      { name, kind },
       update,
       { upsert: true, new: true, setDefaultsOnInsert: true },
     );

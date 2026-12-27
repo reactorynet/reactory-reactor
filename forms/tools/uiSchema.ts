@@ -89,7 +89,7 @@ const editUiSchema: Reactory.Schema.IFormUISchema = {
   },
   'ui:order': [
     'name', 'kind', 'defaultEnvironment', 'available', 'source', 'overriddenFields',
-    'environment', 'enabled', 'roles', 'category', 'description', 'icon', 'modes', 'safeForAutoExecution',
+    'environment', 'enabled', 'roles', 'category', 'alias', 'description', 'icon', 'modes', 'safeForAutoExecution',
   ],
   description: { 'ui:widget': 'textarea', 'ui:options': { rows: 3 } },
 };

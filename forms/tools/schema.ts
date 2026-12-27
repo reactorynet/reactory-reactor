@@ -65,6 +65,7 @@ export const toolEditSchema: Reactory.Schema.AnySchema = {
       description: 'Caller must hold at least one of these. Empty = no role restriction.',
     },
     category: { type: 'string', title: 'Category' },
+    alias: { type: 'string', title: 'Alias', description: 'Macro only: an alternative name for the macro.' },
     description: { type: 'string', title: 'Description', description: 'What the model reads about the tool.' },
     icon: { type: 'string', title: 'Icon' },
     modes: {

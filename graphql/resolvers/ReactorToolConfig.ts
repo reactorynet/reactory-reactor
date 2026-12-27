@@ -91,12 +91,13 @@ class ReactorToolConfigResolver {
   }
 
   @query('ReactorToolRuntimeEnvironment')
-  ReactorToolRuntimeEnvironment() {
+  async ReactorToolRuntimeEnvironment(_: any, __: any, context: Reactory.Server.IReactoryContext) {
+    requireSignedIn(context, 'ReactorToolRuntimeEnvironment');
     return getRuntimeEnvironment();
   }
 
   @query('ReactorToolConfigInfo')
-  ReactorToolConfigInfo(context: Reactory.Server.IReactoryContext) {
+  async ReactorToolConfigInfo(_: any, __: any, context: Reactory.Server.IReactoryContext) {
     requireSignedIn(context, 'ReactorToolConfigInfo');
     return toolConfigService(context).getStoreInfo();
   }

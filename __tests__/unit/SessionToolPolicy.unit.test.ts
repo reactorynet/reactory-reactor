@@ -5,6 +5,9 @@ import {
   filterToolsForPolicy,
   filterMacrosForPolicy,
   hasRequiredRole,
+  normaliseRoles,
+  toolNameOf,
+  buildToolMacroIndex,
   toolPolicyFromContext,
 } from '../../services/reactor/sessionToolPolicy';
 import { ToolEnvironment } from '../../ai/tool-environment';
@@ -92,5 +95,39 @@ describe('sessionToolPolicy', () => {
     expect(hasRequiredRole(['ADMIN'], () => { throw new Error('anon'); })).toBe(false);
     const policy = toolPolicyFromContext({ hasAnyRole: () => { throw new Error('anon'); } });
     expect(evaluateToolPolicy(tool({ roles: ['ADMIN'] }), policy).allowed).toBe(false);
+  });
+
+  it('fails closed when no role checker is supplied for a role-gated tool', () => {
+    // T6: a missing checker is a refusal, not a pass.
+    expect(evaluateToolPolicy(tool({ roles: ['ADMIN'] }), {})).toEqual({ allowed: false, reason: 'role' });
+    // ...but a tool with no roles needs no checker.
+    expect(evaluateToolPolicy(tool(), {}).allowed).toBe(true);
+    expect(hasRequiredRole(undefined, undefined)).toBe(true);
+    expect(hasRequiredRole(['ADMIN'], undefined)).toBe(false);
+  });
+
+  it('denies every role-gated tool when the context has no role checker', () => {
+    const policy = toolPolicyFromContext({});
+    expect(evaluateToolPolicy(tool({ roles: ['ADMIN'] }), policy).allowed).toBe(false);
+  });
+
+  it('treats a role list with non-string or blank entries as no restriction only when empty', () => {
+    expect(normaliseRoles(['ADMIN', 42 as any, '  '])).toEqual(['ADMIN']);
+    expect(normaliseRoles([42 as any, null as any])).toBeUndefined();
+    // no role names left → no restriction
+    expect(evaluateToolPolicy(tool({ roles: [42 as any] }), {}).allowed).toBe(true);
+  });
+
+  it('evaluates a nameless tool (no roles anywhere) as allowed', () => {
+    expect(evaluateToolPolicy({ type: 'function' } as any, {}).allowed).toBe(true);
+    expect(toolNameOf({ type: 'function' } as any)).toBeUndefined();
+  });
+
+  it('buildToolMacroIndex keeps the first macro that declares a tool name', () => {
+    const first = { name: 'first', tools: [{ function: { name: 'shared' } }] } as any;
+    const second = { name: 'second', tools: [{ function: { name: 'shared' } }] } as any;
+    const index = buildToolMacroIndex([first, second]);
+    expect(index.get('shared')?.name).toBe('first');
+    expect(buildToolMacroIndex(undefined).size).toBe(0);
   });
 });

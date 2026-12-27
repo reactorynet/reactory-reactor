@@ -46,14 +46,16 @@ export function normaliseRoles(roles: unknown): string[] | undefined {
   return list.length > 0 ? list : undefined;
 }
 
-/** True when the caller satisfies a role list. No roles (or no checker) = allowed. */
+/** True when the caller satisfies a role list. No roles = allowed; a role list with no checker is denied. */
 export function hasRequiredRole(
   roles: unknown,
   hasAnyRole?: (roles: string[]) => boolean,
 ): boolean {
   const required = normaliseRoles(roles);
   if (!required) return true;
-  if (typeof hasAnyRole !== 'function') return true;
+  // Fail closed: with no role checker there is no way to know the caller holds the
+  // role. Returning true here silently admitted every role-gated tool.
+  if (typeof hasAnyRole !== 'function') return false;
   try {
     return hasAnyRole(required) === true;
   } catch {
