@@ -63,17 +63,19 @@ class ReactorMessageProcessingService {
       // 5. Execute request with appropriate service based on provider
       let result;
       if (provider.id === 'openai') {
-        result = await this.openaiService.chat({
+        result = await this.context.getService<any>("reactor.ReactorConversationService@1.0.0").sendMessage({
           message: processedRequest,
           chatSessionId,
-          personaId: parameters?.personaId
+          personaId: parameters?.personaId,
+          providerId: provider.id,
+          providerConfig: parameters?.providerConfig,
         });
       } else {
         throw new Error(`Provider ${provider.id} not implemented`);
       }
       
       // 6. Adapt the response
-      return adapter.adaptResponse(result);
+      return result?.__typename ? result : adapter.adaptResponse(result);
     } catch (error) {
       this.context.error(`Error processing generic request: ${error.message}`, { error });
       return {

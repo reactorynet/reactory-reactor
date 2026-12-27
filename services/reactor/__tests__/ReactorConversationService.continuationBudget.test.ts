@@ -25,6 +25,7 @@ import ReactorConversationModel from "../../../models/ReactorChatState";
 describe("ReactorConversationService - client-tool continuation budget gate", () => {
   let service: any;
   let conversation: any;
+  let store: any;
 
   const build = (overrides: {
     refusal?: any;
@@ -41,19 +42,34 @@ describe("ReactorConversationService - client-tool continuation budget gate", ()
       modelId: "gemini-3.7-flash",
       tools: [],
       macros: [],
+      clientKey: "budget-test",
+      activeThinking: { version: 1, turnId: "budget-turn", toolCallIds: ["call_1"] },
       history: [],
     };
 
-    jest.spyOn(ReactorConversationModel, "findOne").mockReturnValue({
-      populate: () => ({ exec: async () => conversation }),
-      exec: async () => conversation,
-      lean: () => ({ exec: async () => conversation }),
-      select: () => ({ lean: () => ({ exec: async () => conversation }) }),
-    } as any);
+    const query = (work: () => any) => {
+      const q: any = { exec: async () => work() };
+      for (const key of ['populate', 'lean', 'select']) q[key] = () => q;
+      return q;
+    };
+    const matches = (filter: any) => Object.entries(filter).every(([key, value]: any) => {
+      if (key === "$or") return value.some(matches);
+      const actual = key.split('.').reduce((row, part) => row?.[part], conversation);
+      return value == null ? actual == null : String(actual) === String(value);
+    });
+    jest.spyOn(ReactorConversationModel, "findOne").mockImplementation(((filter: any) =>
+      query(() => matches(filter) ? conversation : null)) as any);
+    jest.spyOn(ReactorConversationModel, "updateOne").mockImplementation(((filter: any, update: any) => query(() => {
+      if (!matches(filter)) return { matchedCount: 0 };
+      Object.assign(conversation, update.$set || {});
+      for (const key of Object.keys(update.$unset || {})) delete conversation[key];
+      return { matchedCount: 1 };
+    })) as any);
 
     service = Object.create(ReactorConversationService.prototype);
     service.context = {
-      user: { _id: new ObjectId() },
+      user: { _id: conversation.user },
+      partner: { key: conversation.clientKey },
       warn: jest.fn(),
       info: jest.fn(),
       debug: jest.fn(),
@@ -78,16 +94,32 @@ describe("ReactorConversationService - client-tool continuation budget gate", ()
     service.sessionLog = jest.fn();
     service.validateChatSessionId = jest.fn();
     service.updateToolCallStatus = jest.fn(async () => 1);
-    service.getMessageStore = () => ({
-      replaceToolMessageByToolCallId: jest.fn(async () => 1),
-      appendToolResultToOwningMessage: jest.fn(async () => 1),
-    });
+    const pending = !!overrides.results?.length;
+    const transcript: any[] = [
+      { id: 'assistant', role: 'assistant', content: '', timestamp: new Date(),
+        tool_calls: [{ id: 'call_1', function: { name: 'chart', arguments: '{}' } }] },
+      { id: 'tool', role: 'tool', tool_call_id: 'call_1',
+        content: pending ? '[Client-side tool "chart" forwarded]' : 'already reported', tool_results: [] },
+    ];
+    store = {
+      getActiveMessages: jest.fn(async () => transcript),
+      toMessages: (rows: any) => rows,
+      replaceToolMessageByToolCallId: jest.fn(async (_id: any, callId: string, patch: any) => {
+        const row = transcript.find(row => row.role === 'tool' && row.tool_call_id === callId);
+        Object.assign(row, { content: patch.content, tool_results: patch.toolResults });
+        return 1;
+      }),
+      appendToolResultToOwningMessage: jest.fn(async (_id: any, _call: any, entry: any) => {
+        (transcript[0].tool_results ||= []).push(entry); return 1;
+      }),
+    };
+    service.getMessageStore = () => store;
 
     // The subject of the test: the gate's verdict.
     service.enforceUsageBudget = jest.fn(async () => overrides.refusal ?? null);
 
     // Anything reaching the provider proves the gate let it through. The
-    // continuation delegates to `sendMessage` (which owns the server-side AUTO
+    // continuation delegates to `sendMessageUnlocked` (which owns the server-side AUTO
     // tool loop), so that is where the sentinel is thrown: reaching it proves the
     // gate allowed the turn through.
     service.providerService = {
@@ -95,7 +127,7 @@ describe("ReactorConversationService - client-tool continuation budget gate", ()
         throw new Error("REACHED_PROVIDER");
       }),
     };
-    service.sendMessage = jest.fn(async () => {
+    service.sendMessageUnlocked = jest.fn(async () => {
       throw new Error("REACHED_PROVIDER");
     });
 
@@ -148,6 +180,7 @@ describe("ReactorConversationService - client-tool continuation budget gate", ()
 
     expect(result.__typename).toBe("ReactorErrorResponse");
     expect(service.providerService.getAdapter).not.toHaveBeenCalled();
+    expect(service.sendMessageUnlocked).not.toHaveBeenCalled();
   });
 
   it("persists the reported results before refusing", async () => {
@@ -166,6 +199,12 @@ describe("ReactorConversationService - client-tool continuation budget gate", ()
       "call_1",
       "success"
     );
+    expect(store.replaceToolMessageByToolCallId).toHaveBeenCalledTimes(1);
+    expect(store.replaceToolMessageByToolCallId.mock.invocationCallOrder[0])
+      .toBeLessThan(service.enforceUsageBudget.mock.invocationCallOrder[0]);
+    expect(store.appendToolResultToOwningMessage.mock.invocationCallOrder[0])
+      .toBeLessThan(service.enforceUsageBudget.mock.invocationCallOrder[0]);
+    expect(conversation.thinkingTurnLock).toBeUndefined();
   });
 
   it("logs the refusal so an operator can tell it apart from a plain error", async () => {
@@ -189,13 +228,15 @@ describe("ReactorConversationService - client-tool continuation budget gate", ()
 
     await expect(service.completeClientToolCalls(args)).rejects.toThrow("REACHED_PROVIDER");
     expect(service.enforceUsageBudget).toHaveBeenCalledTimes(1);
-    // The continuation must re-enter the provider loop through `sendMessage` with
+    // The continuation must re-enter the provider loop through `sendMessageUnlocked` with
     // `continueAfterTools`, so it runs the server-side AUTO tool loop rather than
     // a single provider turn. Without this, a server tool the model requested
     // after a client-tool result was never executed — the turn stalled pending
     // approval.
-    expect(service.sendMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ role: "tool", continueAfterTools: true }),
+    expect(service.sendMessageUnlocked).toHaveBeenCalledWith(
+      expect.objectContaining({ role: "tool", continueAfterTools: true, expectedThinkingTurnId: "budget-turn" }),
+      undefined,
+      expect.any(String),
     );
   });
 

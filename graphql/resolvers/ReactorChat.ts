@@ -1,3 +1,6 @@
+import { recoverOrphanThinkingTurn, getThinkingTurnLock } from '../../services/reactor/thinkingTurnLock';
+import { getThinkingPreference, getEffectiveThinking, setThinkingPreference } from '../../services/reactor/thinkingPreferences';
+import type { ThinkingPreference } from '../../services/reactor/thinking';
 import type { LanguagePreference } from '../../services/reactor/language/responseLanguage';
 import type ReactorVoiceService from '../../services/reactor/voice/ReactorVoiceService';
 import {
@@ -27,6 +30,32 @@ import resolveImageUrls from "@reactory/server-modules/reactory-reactor/utils/re
 @resolver
 class ReactorChatResolver {
   resolver: any;
+
+  @query("ReactorThinkingTurnLock")
+  async ReactorThinkingTurnLock(_: any, args: { chatSessionId: string }, context: Reactory.Server.IReactoryContext) {
+    return getThinkingTurnLock(context, args.chatSessionId);
+  }
+
+  @mutation("ReactorRecoverThinkingTurn")
+  async ReactorRecoverThinkingTurn(_: any, args: { chatSessionId: string; expectedToken: string }, context: Reactory.Server.IReactoryContext) {
+    return recoverOrphanThinkingTurn(context, args.chatSessionId, args.expectedToken);
+  }
+
+  @query("ReactorEffectiveThinking")
+  async ReactorEffectiveThinking(_: any, args: { chatSessionId: string; providerId: string; modelId: string }, context: Reactory.Server.IReactoryContext) {
+    return getEffectiveThinking(context, args.chatSessionId, args.providerId, args.modelId);
+  }
+
+  @query("ReactorThinkingPreference")
+  async ReactorThinkingPreference(_: any, args: { chatSessionId: string; providerId: string; modelId: string }, context: Reactory.Server.IReactoryContext) {
+    return getThinkingPreference(context, args.chatSessionId, args.providerId, args.modelId);
+  }
+
+  @mutation("ReactorSetThinkingPreference")
+  async ReactorSetThinkingPreference(_: any, args: { chatSessionId: string; providerId: string; modelId: string; preference: ThinkingPreference }, context: Reactory.Server.IReactoryContext) {
+    return setThinkingPreference(context, args.chatSessionId, args.providerId, args.modelId, args.preference);
+  }
+
 
   @query("ReactorConversations")
   async ReactorConversations(

@@ -21,6 +21,11 @@ const graphql: Reactory.Forms.IFormGraphDefinition = {
           contextLength
           capabilities
           supportsStreaming
+          sampling { temperature topP topK }
+          thinking {
+            mode effort display supported canDisable control levels
+            budgetMin budgetMax budgetStep supportsAutoBudget defaultEnabled defaultBudget
+          }
         }
       }`,
       variables: {
@@ -64,6 +69,11 @@ const graphql: Reactory.Forms.IFormGraphDefinition = {
           contextLength
           capabilities
           supportsStreaming
+          sampling { temperature topP topK }
+          thinking {
+            mode effort display supported canDisable control levels
+            budgetMin budgetMax budgetStep supportsAutoBudget defaultEnabled defaultBudget
+          }
         }
       }`,
       variables: {
