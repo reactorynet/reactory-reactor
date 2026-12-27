@@ -123,20 +123,46 @@ const isConversationId = (value: unknown): value is string =>
  * trade a loud failure for a much worse quiet one. The throw is caught by the macro's
  * own try/catch and returned as a normal `{ success: false, error }` envelope.
  */
+/** Never coerce ObjectId.id: that property is binary, not a user id string. */
+const normalizedUserId = (value: unknown): string | undefined => {
+  if (typeof value === 'string') {
+    const id = value.trim();
+    return /^[a-f0-9]{24}$/i.test(id) ? id.toLowerCase() : undefined;
+  }
+  if (!value || typeof value !== 'object' || ArrayBuffer.isView(value)) return undefined;
+  const candidate = value as { toHexString?: () => unknown };
+  if (typeof candidate.toHexString !== 'function') return undefined;
+  try {
+    const id = candidate.toHexString();
+    return typeof id === 'string' && /^[a-f0-9]{24}$/i.test(id) ? id.toLowerCase() : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const userReferenceId = (user: unknown): string | undefined => {
+  const direct = normalizedUserId(user);
+  if (direct) return direct;
+  if (!user || typeof user !== 'object' || ArrayBuffer.isView(user)) return undefined;
+  const document = user as { _id?: unknown; id?: unknown };
+  // A document with an invalid primary id must not fall through to another identity.
+  if (document._id != null) return normalizedUserId(document._id);
+  return normalizedUserId(document.id);
+};
+
 const actorUserId = (state: ChatState): string => {
-  const candidate =
-    (state.user as any)?.id ??
-    (state.context?.user as any)?._id ??
-    (state.context?.user as any)?.id;
-
-  const id = candidate === null || candidate === undefined ? '' : String(candidate).trim();
-
-  if (id.length === 0) {
+  // The authenticated execution context is authoritative, not the conversation's
+  // stored owner reference. In particular, an unpopulated state.user ObjectId has
+  // an .id Buffer which used to win over the valid context identity here.
+  // Preserve the legacy state-only path when there is no context user, but never
+  // use that fallback to rescue a malformed authenticated identity.
+  const authenticatedUser = state.context?.user;
+  const id = userReferenceId(authenticatedUser != null ? authenticatedUser : state.user);
+  if (!id) {
     throw new Error(
-      'No acting user: the chats tool requires an authenticated user context and could not resolve a user id. Refusing to query conversations without an owner.'
+      'No acting user: the chats tool requires a valid authenticated user id. Refusing to query conversations without an owner.'
     );
   }
-
   return id;
 };
 

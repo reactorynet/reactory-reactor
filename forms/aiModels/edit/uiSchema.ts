@@ -162,10 +162,19 @@ const uiSchema: Reactory.Schema.IFormUISchema = {
     ],
   },
   thinking: {
+    levels: { 'ui:widget': 'ChipArrayWidget', 'ui:options': { placeholder: 'Exact provider value, e.g. low', allowAdd: true, allowDelete: true } },
     'ui:options': {
       variant: 'section',
     },
     'ui:grid-layout': [
+      {
+        supported: { xs: 12, sm: 4 },
+        canDisable: { xs: 12, sm: 4 },
+        control: { xs: 12, sm: 4 },
+      },
+      { levels: { xs: 12 } },
+      { budgetMin: { xs: 12, sm: 4 }, budgetMax: { xs: 12, sm: 4 }, budgetStep: { xs: 12, sm: 4 } },
+      { supportsAutoBudget: { xs: 12, sm: 4 }, defaultEnabled: { xs: 12, sm: 4 }, defaultBudget: { xs: 12, sm: 4 } },
       {
         mode: { xs: 12, sm: 4, md: 4, lg: 4 },
         effort: { xs: 12, sm: 4, md: 4, lg: 4 },
