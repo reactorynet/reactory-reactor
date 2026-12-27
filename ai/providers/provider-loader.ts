@@ -39,12 +39,24 @@ export type ModelThinkingMode = "adaptive" | "budget" | "none";
 
 /**
  * Per-model thinking capability. `mode` selects the request shape; `effort`
- * and `display` apply only to `adaptive` mode. Absent → `mode: "none"`.
+ * and `display` retain their legacy default meanings. New controls require explicit
+ * `supported` and `control` metadata; absent means unknown, not tunable.
  */
 export interface ModelThinkingSupport {
+  supported?: boolean;
+  canDisable?: boolean;
+  control?: 'levels' | 'budget' | 'toggle' | 'none';
+  levels?: string[];
+  budgetMin?: number;
+  budgetMax?: number;
+  budgetStep?: number;
+  supportsAutoBudget?: boolean;
+  defaultEnabled?: boolean;
+  defaultBudget?: number;
+
   mode?: ModelThinkingMode;
   /** Adaptive only: thinking depth / token spend. */
-  effort?: "low" | "medium" | "high" | "xhigh" | "max";
+  effort?: string;
   /** Adaptive only: `summarized` returns readable reasoning; API default is `omitted` (empty). */
   display?: "summarized" | "omitted";
 }

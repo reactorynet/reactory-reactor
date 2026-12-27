@@ -1,0 +1,2 @@
+# Model editor work package
+Extend create/edit schema, conditional UI, grid GraphQL fields, and limits summary using the shared contract. Distinguish capabilities from defaults in labels/help. Reject invalid metadata server-side as well as client-side. Keep existing effort as default; only present allowed default enum dynamically where supported by existing form system. Unknown support must not be represented as proven unsupported. Add form schema tests. Do not change provider credentials or access policy.

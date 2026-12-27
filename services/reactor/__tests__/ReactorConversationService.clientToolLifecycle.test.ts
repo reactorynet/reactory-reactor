@@ -68,6 +68,7 @@ describe("ReactorConversationService - client tool call lifecycle", () => {
     conversation = {
       _id: new ObjectId(),
       personaId: PERSONA,
+      activeThinking: { turnId: 'lifecycle-turn', toolCallIds: [CALL_ID] },
       tools: [{ type: "function", runat: "client", function: { name: TOOL_NAME } }],
       macros: [],
       // Empty on purpose: the store is the source under test, and a non-empty history
@@ -92,8 +93,15 @@ describe("ReactorConversationService - client tool call lifecycle", () => {
       exec: async () => conversation,
     } as any);
 
+    // This fixture isolates result lifecycle; durable CAS and ownership predicates
+    // are exercised by lifecycle.thinking.test.ts against an in-memory CAS model.
+    jest.spyOn(ReactorConversationModel, 'updateOne').mockReturnValue({
+      exec: async () => ({ matchedCount: 1 }),
+    } as any);
+
     store = {
       getActiveMessages: jest.fn(async () => messages),
+      appendMessage: jest.fn(async (_id: string, entry: any) => { messages.push(entry); return { seq: messages.length, id: String(entry._id) }; }),
       toMessages: (rows: any[]) => rows,
       replaceToolMessageByToolCallId: jest.fn(
         async (_conversationId: string, callId: string, patch: any) => {
@@ -146,7 +154,7 @@ describe("ReactorConversationService - client tool call lifecycle", () => {
     });
     // The continuation is out of scope here (it is a provider turn); its presence is
     // asserted only where it must NOT happen.
-    service.sendMessage = jest.fn(async () => ({
+    service.sendMessageUnlocked = jest.fn(async () => ({
       __typename: "ReactorChatMessage",
       content: "continued",
     }));
@@ -219,7 +227,7 @@ describe("ReactorConversationService - client tool call lifecycle", () => {
       expect(zeroResult.pendingToolCalls).toEqual([
         expect.objectContaining({ toolCallId: CALL_ID, toolName: TOOL_NAME }),
       ]);
-      expect(service.sendMessage).not.toHaveBeenCalled();
+      expect(service.sendMessageUnlocked).not.toHaveBeenCalled();
 
       // The late result — the one that arrives after the empty report — persists once.
       const late = await service.completeClientToolCalls({
@@ -256,7 +264,7 @@ describe("ReactorConversationService - client tool call lifecycle", () => {
 
       expect(toolRowsFor(CALL_ID)).toHaveLength(1);
       expect(assistantMessage.tool_results).toHaveLength(1);
-      expect(service.sendMessage).not.toHaveBeenCalled();
+      expect(service.sendMessageUnlocked).not.toHaveBeenCalled();
 
       // The warning names the tool and the call id, so an operator can find it.
       expect(service.sessionLog).toHaveBeenCalledWith(

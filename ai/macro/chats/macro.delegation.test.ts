@@ -1,3 +1,9 @@
+// Identity/delegation tests do not initialize persona prompts. Keep the entire
+// macro registry (and its host-runtime side effects) out of these unit tests.
+jest.mock('@reactory/server-modules/reactory-reactor/ai/openai/chat/questions/factory', () => ({
+  getInitializerMessage: jest.fn(),
+}));
+
 import { ChatsMacro } from './macro';
 import ReactorConversationModel from '@reactory/server-modules/reactory-reactor/models/ReactorChatState';
 import { ObjectId } from 'mongodb';
@@ -86,6 +92,29 @@ describe('ChatsMacro - delegation lifecycle', () => {
   });
 
   describe('async dispatch', () => {
+    it('dispatches by agent id with an unpopulated owner and real Mongoose casting', async () => {
+      const owner = (chatState.context.user as any)._id;
+      chatState.user = owner as any;
+      expect(Buffer.isBuffer((chatState.user as any).id)).toBe(true);
+      const createSpy = jest.spyOn(ReactorConversationModel, 'create').mockImplementation((async (input: any) => {
+        // Exercise the actual schema cast, but never connect or save to Mongo.
+        const document = new ReactorConversationModel(input);
+        const validation = document.validateSync();
+        if (validation) throw validation;
+        expect(document.user.toString()).toBe(owner.toHexString());
+        return document;
+      }) as any);
+      jest.spyOn(ReactorConversationModel, 'findOneAndUpdate').mockReturnValue({ exec: async () => ({}) } as any);
+      mockSendMessage.mockImplementation(() => new Promise(() => {}));
+      const result: any = await ChatsMacro(
+        { action: 'speakto', id: 'daan', message: 'Review changes', async: true, wakeParent: false }, chatState,
+      );
+      expect(result.success).toBe(true);
+      expect(result.data).toMatchObject({ status: 'dispatched', agentId: 'daan' });
+      expect((createSpy.mock.calls[0][0] as any).user).toBe(owner.toHexString());
+      expect(mockSendMessage).toHaveBeenCalledWith(expect.objectContaining({ personaId: 'daan', message: 'Review changes' }));
+    });
+
     it('stamps the delegationId on the sub-agent session and records the full dispatch record', async () => {
       const createSpy = jest.spyOn(ReactorConversationModel, 'create').mockResolvedValue({} as any);
       const updates: any[] = [];
