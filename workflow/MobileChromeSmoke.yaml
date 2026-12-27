@@ -1,0 +1,193 @@
+# MobileChromeSmoke — sample mobile workflow (iPhone simulator).
+#
+# 1. Boots the iOS Simulator named by `input.simulator` (xcrun simctl) and waits
+#    for it to come online.
+# 2. Checks whether the browser (Chrome, `input.browserBundleId`) is installed.
+# 3. If not: opens the App Store listing, installs the browser when a simulator
+#    app package is supplied (`input.browserAppPath`), then re-lists the apps.
+# 4. When the browser is installed: launches it and opens `input.url`
+#    (google.com), then screenshots the result.
+#
+# Notes
+# - iOS Simulators have NO App Store app, so "open the App Store" means opening
+#   the App Store listing URL (Safari shows the listing on a simulator; on a real
+#   device the link hands off to the App Store app) and a simulator install uses
+#   `mobile_install_app` with a local .app/.zip package.
+# - `mobile_open_url` opens the device's default browser (Safari on a simulator).
+#   After launching Chrome by bundle id, the URL step navigates the browser; on a
+#   device where Chrome is the default handler it stays in Chrome.
+nameSpace: reactor
+name: MobileChromeSmoke
+version: 1.0.0
+description: "Sample: boot an iPhone simulator, check whether the browser is installed, open the App Store listing and install it when missing, then open the browser and go to google.com."
+author: "Reactor"
+tags: ["mobile", "ios", "simulator", "browser", "sample"]
+metadata:
+  timeout: 900000
+
+inputs:
+  simulator:
+    type: string
+    required: false
+    default: "iPhone 17 Pro"
+    description: "Name of the iOS Simulator device to boot and use."
+  url:
+    type: string
+    required: false
+    default: "https://www.google.com"
+    description: "The page to open once the browser is available."
+  browserBundleId:
+    type: string
+    required: false
+    default: "com.google.chrome.ios"
+    description: "Bundle id of the browser app (Chrome for iOS)."
+  appStoreUrl:
+    type: string
+    required: false
+    default: "https://apps.apple.com/app/google-chrome/id535886823"
+    description: "App Store listing opened when the browser is not installed."
+  browserAppPath:
+    type: string
+    required: false
+    description: "Optional path to a browser app package (.app or .zip) for the simulator. Simulators have no App Store, so mobile_install_app installs from a local package."
+
+outputs:
+  deviceId:
+    type: string
+    source: "step.devices.outputs.deviceId"
+    description: "The simulator device id that was selected."
+  screenshot:
+    type: string
+    source: "step.googleScreenshot.outputs.path"
+    description: "Path of the screenshot taken after opening the URL."
+  screenshotUrl:
+    type: string
+    source: "step.googleScreenshot.outputs.url"
+    description: "CDN URL of the screenshot."
+
+steps:
+  - id: logStart
+    name: "Log Start"
+    type: log
+    config:
+      level: info
+      message: "MobileChromeSmoke: booting simulator \"${input.simulator}\" and checking for ${input.browserBundleId}."
+
+  # ── 1. Boot the iPhone simulator ────────────────────────────────────────────
+  - id: bootSimulator
+    name: "Boot Simulator"
+    type: cli_command
+    dependsOn: logStart
+    config:
+      command: xcrun
+      args: ["simctl", "boot", "${input.simulator}"]
+      # Already booted exits non-zero ("Unable to boot device in current state:
+      # Booted") — that is not a failure for this workflow.
+      failOnError: false
+      timeout: 120000
+
+  - id: waitForBoot
+    name: "Wait For Simulator Boot"
+    type: cli_command
+    dependsOn: bootSimulator
+    config:
+      command: xcrun
+      args: ["simctl", "bootstatus", "${input.simulator}", "-b"]
+      timeout: 600000
+
+  - id: devices
+    name: "Select Simulator"
+    type: mobile_devices
+    dependsOn: waitForBoot
+    config:
+      deviceType: simulator
+      device: "${input.simulator}"
+
+  # ── 2. Is the browser installed? ────────────────────────────────────────────
+  - id: apps
+    name: "List Installed Apps"
+    type: mobile_call
+    dependsOn: devices
+    config:
+      tool: mobile_list_apps
+
+  # ── 3. Missing → open the App Store listing and install ─────────────────────
+  - id: browserMissing
+    name: "Browser Missing?"
+    type: condition
+    dependsOn: apps
+    config:
+      condition: "!(steps.apps && steps.apps.text || '').includes(input.browserBundleId)"
+      thenSteps:
+        - id: openAppStore
+          name: "Open App Store Listing"
+          type: mobile_open_url
+          config:
+            url: "${input.appStoreUrl}"
+
+        - id: installIfPackage
+          name: "Install Browser From Package"
+          type: condition
+          config:
+            condition: "!!input.browserAppPath"
+            thenSteps:
+              - id: installFromPackage
+                name: "Install Browser App Package"
+                type: mobile_call
+                config:
+                  tool: mobile_install_app
+                  args:
+                    path: "${input.browserAppPath}"
+
+        - id: appsAfterInstall
+          name: "List Installed Apps Again"
+          type: mobile_call
+          config:
+            tool: mobile_list_apps
+
+  # ── 4. Installed → open the browser and go to google.com ────────────────────
+  - id: browserInstalled
+    name: "Browser Installed?"
+    type: condition
+    dependsOn: browserMissing
+    config:
+      condition: "(steps.apps && steps.apps.text || '').includes(input.browserBundleId) || (steps.appsAfterInstall && steps.appsAfterInstall.text || '').includes(input.browserBundleId)"
+      thenSteps:
+        - id: launchBrowser
+          name: "Launch Browser"
+          type: mobile_launch_app
+          config:
+            packageName: "${input.browserBundleId}"
+
+        - id: openGoogle
+          name: "Open Google"
+          type: mobile_open_url
+          config:
+            url: "${input.url}"
+
+        - id: foregroundApp
+          name: "Foreground App"
+          type: mobile_call
+          config:
+            tool: mobile_get_foreground_app
+
+        - id: googleScreenshot
+          name: "Google Screenshot"
+          type: mobile_screenshot
+          config:
+            name: google
+      elseSteps:
+        - id: logNotInstalled
+          name: "Browser Not Installed"
+          type: log
+          config:
+            level: warn
+            message: "MobileChromeSmoke: ${input.browserBundleId} is still not installed — open the App Store listing (${input.appStoreUrl}) and install it, or pass input.browserAppPath with a simulator app package."
+
+  - id: logDone
+    name: "Log Completion"
+    type: log
+    dependsOn: browserInstalled
+    config:
+      level: info
+      message: "MobileChromeSmoke finished on simulator \"${input.simulator}\"."

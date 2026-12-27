@@ -28,6 +28,21 @@ import {
   PlaywrightStep,
   BasePlaywrightStep,
 } from './playwright';
+import {
+  mobileWorkflowStepProviders,
+  MobileDevicesStep,
+  MobileElementsStep,
+  MobileScreenshotStep,
+  MobileClickStep,
+  MobileTypeStep,
+  MobilePressButtonStep,
+  MobileLaunchAppStep,
+  MobileOpenUrlStep,
+  MobileLogsStep,
+  MobileRecordStep,
+  MobileCallStep,
+  BaseMobileStep,
+} from './mobile';
 
 /**
  * Local provider shape extending the published IWorkflowStepProvider with the
@@ -220,6 +235,7 @@ const providers: ReactorStepProvider[] = [
     },
   },
   ...playwrightWorkflowStepProviders,
+  ...mobileWorkflowStepProviders,
 ];
 
 export const workflowSteps: Reactory.Workflow.IWorkflowStepProvider[] = providers;
@@ -236,6 +252,18 @@ export {
   PlaywrightInspectStep,
   PlaywrightScreenshotStep,
   PlaywrightStep,
+  BaseMobileStep,
+  MobileDevicesStep,
+  MobileElementsStep,
+  MobileScreenshotStep,
+  MobileClickStep,
+  MobileTypeStep,
+  MobilePressButtonStep,
+  MobileLaunchAppStep,
+  MobileOpenUrlStep,
+  MobileLogsStep,
+  MobileRecordStep,
+  MobileCallStep,
 };
 
 export default workflowSteps;
