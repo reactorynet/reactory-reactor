@@ -19,7 +19,18 @@ describe('promptCache', () => {
       // Converse refuses a cachePoint for these.
       ['bedrock', 'global.openai.gpt-5.6-sol', 'none'],
       ['bedrock', 'qwen.qwen3-32b-v1:0', 'none'],
-      ['some-gateway', 'claude-opus-4-8', 'none'],
+      ['openai', 'gpt-5.4', 'openai-key'],
+      ['openai', 'gpt-4o', 'openai-key'],
+      ['openai', 'gpt-5.6-sol', 'openai-breakpoints'],
+      ['openai', 'gpt-6-luna', 'openai-breakpoints'],
+      ['xai', 'grok-4.5', 'xai'],
+      ['ollama', 'qwen3.6', 'ollama'],
+      // These cache on their own, or may refuse a field they do not know.
+      ['google', 'gemini-3.8-flash', 'none'],
+      ['deepseek', 'deepseek-chat', 'none'],
+      ['azure-openai', 'gpt-5.4', 'none'],
+      ['copilot', 'gpt-4o', 'none'],
+      ['some-gateway', 'gpt-5.6-sol', 'none'],
     ])('caches by default: %s %s -> %s', (type, modelId, dialect) => {
       expect(resolve({ type, modelId }).dialect).toBe(dialect);
     });
@@ -38,6 +49,16 @@ describe('promptCache', () => {
       const modelId = 'arn:aws:bedrock:eu-west-1:000000000000:application-inference-profile/abc';
       expect(resolve({ type: 'bedrock', modelId }).dialect).toBe('none');
       expect(resolve({ type: 'bedrock', modelId, model: { mode: 'explicit' } }).dialect).toBe('bedrock-claude');
+    });
+
+    it.each([
+      ['gw-openai-gpt-5.6-terra', 'openai-breakpoints'],
+      ['gpt-oss-120b', 'openai-key'],
+      ['some-model', 'openai-key'],
+    ])('sends OpenAI cache fields to another endpoint only when told to: %s', (modelId, dialect) => {
+      expect(resolve({ type: 'gateway', modelId }).dialect).toBe('none');
+      expect(resolve({ type: 'gateway', modelId, provider: { mode: 'explicit' } }).dialect).toBe(dialect);
+      expect(resolve({ type: 'google', modelId, provider: { mode: 'explicit' } }).dialect).toBe('none');
     });
 
     it.each(['off', 'false', '0', ' OFF '])('is turned off for the server by REACTOR_PROMPT_CACHING=%s', (value) => {

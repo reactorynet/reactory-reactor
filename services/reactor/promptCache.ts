@@ -1,3 +1,5 @@
+import { createHash } from 'crypto';
+
 /**
  * Prompt caching: whether a request is cached, and with which provider's syntax.
  *
@@ -19,7 +21,10 @@ export interface PromptCachingSettings {
    * - `off`: send nothing cache related.
    */
   mode?: PromptCachingMode;
-  /** Lifetime of the long-lived markers on Claude. The provider default is `5m`. */
+  /**
+   * Lifetime of the long-lived markers on Claude, where the default is `5m`. On Ollama, how long
+   * the model stays loaded; left out, the Ollama server decides.
+   */
   ttl?: PromptCachingTtl;
   /** Prompt sizes, in tokens, at which a long conversation gets a fixed marker. */
   anchors?: number[];
@@ -33,13 +38,23 @@ export interface PromptCachingSettings {
  * - `bedrock-nova`: `cachePoint` in system. Tools are not allowed, a TTL is refused, and at most
  *   20K tokens are cached, so messages get no marker.
  * - `bedrock-system-tools`: `cachePoint` in system and tools only (Amazon Ergo).
- * - `none`: nothing is sent.
+ * - `openai-breakpoints`: `prompt_cache_key`, and `prompt_cache_breakpoint` on content parts
+ *   (gpt-5.6 and later). The provider places the tail marker itself, and keeps an entry for at
+ *   least 30 minutes; a shorter lifetime cannot be asked for.
+ * - `openai-key`: `prompt_cache_key` only. Earlier OpenAI models cache on their own.
+ * - `xai`: the `x-grok-conv-id` header, which keeps a conversation on the server that cached it.
+ * - `ollama`: `keep_alive`. Ollama reuses the prompt of the loaded model while it stays loaded.
+ * - `none`: nothing is sent. Gemini, DeepSeek and others still cache on their own.
  */
 export type PromptCacheDialect =
   | 'anthropic'
   | 'bedrock-claude'
   | 'bedrock-nova'
   | 'bedrock-system-tools'
+  | 'openai-breakpoints'
+  | 'openai-key'
+  | 'xai'
+  | 'ollama'
   | 'none';
 
 export interface ResolvedPromptCaching {
@@ -47,6 +62,8 @@ export interface ResolvedPromptCaching {
   ttl: PromptCachingTtl;
   /** Prompt sizes, in tokens, that get a fixed marker, smallest first. */
   anchors: number[];
+  /** The lifetime was configured, rather than being the default. */
+  ttlConfigured?: boolean;
   /** Identifies the endpoint and model when it refuses cache markers. */
   key: string;
 }
@@ -96,6 +113,14 @@ export function promptCachingDisabled(env: Record<string, string | undefined> = 
   return /^(off|false|0|no)$/i.test(`${env.REACTOR_PROMPT_CACHING ?? ''}`.trim());
 }
 
+/** gpt-5.6 and later take explicit breakpoints; earlier models refuse the field. */
+function takesBreakpoints(modelId: string): boolean {
+  const version = /(?:^|[^a-z])gpt-(\d+)(?:\.(\d+))?(?![\da-z])/i.exec(modelId);
+  if (!version) return false;
+  const major = Number(version[1]);
+  return major > 5 || (major === 5 && Number(version[2] ?? 0) >= 6);
+}
+
 function dialectFor(type: string, modelId: string, mode: PromptCachingMode): PromptCacheDialect {
   if (mode === 'off' || mode === 'implicit') return 'none';
   if (type === 'anthropic') return 'anthropic';
@@ -107,6 +132,12 @@ function dialectFor(type: string, modelId: string, mode: PromptCachingMode): Pro
     // inference profile ARN, whose id does not name the model.
     return mode === 'explicit' ? 'bedrock-claude' : 'none';
   }
+  if (type === 'ollama') return 'ollama';
+  if (type === 'xai') return 'xai';
+  if (type === 'google') return 'none';
+  // Everything else is served through the OpenAI-compatible service. Only OpenAI itself is known
+  // to accept these fields; another endpoint may answer an unknown field with an error.
+  if (type === 'openai' || mode === 'explicit') return takesBreakpoints(modelId) ? 'openai-breakpoints' : 'openai-key';
   return 'none';
 }
 
@@ -133,6 +164,7 @@ export function resolvePromptCaching(args: ResolvePromptCachingArgs): ResolvedPr
   return {
     dialect: disabled ? 'none' : dialectFor(`${args.type}`.toLowerCase(), modelId, settings.mode ?? 'auto'),
     ttl: settings.ttl ?? '5m',
+    ttlConfigured: settings.ttl !== undefined,
     anchors: anchorsFor(args.contextLength, settings.anchors),
     key,
   };
@@ -171,6 +203,40 @@ export function isMarkerRefusal(error: any): boolean {
     status === 400 || status === 403 || status === 422 ||
     /^(ValidationException|AccessDeniedException)$/.test(`${error?.name ?? ''}`);
   return refused && /cache_control|cache_?point|prompt[ _-]?cach/i.test(`${error?.message ?? ''}`);
+}
+
+// ── OpenAI-compatible requests ─────────────────────────────────────────────
+
+/** The same opaque value for every request of a conversation. A hash, so that no id leaves. */
+export function conversationCacheKey(conversationId: string): string {
+  return `reactor-${createHash('sha256').update(conversationId).digest('hex').slice(0, 32)}`;
+}
+
+const BREAKPOINT = { mode: 'explicit' } as const;
+
+/**
+ * Marks one text part of a message, turning plain text into parts. A message whose part is not
+ * text is returned unchanged.
+ */
+export function withBreakpoint(message: any, part: number): any {
+  const content = typeof message?.content === 'string' ? [{ type: 'text', text: message.content }] : message?.content;
+  if (!Array.isArray(content) || content[part]?.type !== 'text') return message;
+  return {
+    ...message,
+    content: content.map((entry, i) => (i === part ? { ...entry, prompt_cache_breakpoint: BREAKPOINT } : entry)),
+  };
+}
+
+/** A copy of an OpenAI request without any cache field. */
+export function withoutCacheFields<T extends Record<string, any>>(request: T): T {
+  const { prompt_cache_key, prompt_cache_options, ...rest } = request as any;
+  if (Array.isArray(rest.messages)) {
+    rest.messages = rest.messages.map((message: any) =>
+      Array.isArray(message?.content) && message.content.some((part: any) => part?.prompt_cache_breakpoint)
+        ? { ...message, content: message.content.map(({ prompt_cache_breakpoint, ...part }: any) => part) }
+        : message);
+  }
+  return rest;
 }
 
 // ── Request parts ──────────────────────────────────────────────────────────

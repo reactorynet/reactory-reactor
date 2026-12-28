@@ -6036,6 +6036,7 @@ export default class ReactorConversationService
           await this.ollamaService.initialize(chatSessionId, routedPersona, chatArgs.responseLanguageState);
           await this.assertLoadedModelAccess(provider, persona?.modelId, this.ollamaService);
           this.ollamaService.excludeInFlightTurn(chatArgs.currentTurnMessageId);
+          this.ollamaService.configurePromptCaching(promptCaching);
           return await this.ollamaService.chat({
             ...chatArgs,
             persistState: false, // Don't persist here since we handle it in ReactorConversationService
@@ -6083,10 +6084,15 @@ export default class ReactorConversationService
           await this.openaiService.initialize(chatSessionId, routedPersona, chatArgs.responseLanguageState);
           await this.assertLoadedModelAccess(provider, persona?.modelId, this.openaiService);
           this.openaiService.excludeInFlightTurn(chatArgs.currentTurnMessageId);
-          return await this.openaiService.chat({
-            ...chatArgs,
-            persistState: false, // Don't persist here since we handle it in ReactorConversationService
-          });
+          this.openaiService.configurePromptCaching(promptCaching);
+          {
+            const completion = await this.openaiService.chat({
+              ...chatArgs,
+              persistState: false, // Don't persist here since we handle it in ReactorConversationService
+            });
+            await this.savePromptCache(chatSessionId, this.openaiService.takePromptCacheState());
+            return completion;
+          }
       }
     } finally {
       if (this.context?.telemetry) {
