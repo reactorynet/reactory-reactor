@@ -12,6 +12,8 @@ import {
 } from "../../../types/model.types";
 import AIPersonaProvider from "../AIPersonaProvider";
 import AIProviderBase from "./AIProviderBase";
+import { unnamedFilesNote } from "./sessionFiles";
+import { sortByName } from "../promptCache";
 import { AIProviderError } from "./AIProviderError";
 import {
   toOllamaParams,
@@ -116,7 +118,7 @@ class OllamaAIService extends AIProviderBase {
       }
     });
 
-    return tools;
+    return sortByName(tools, (tool) => tool.function?.name ?? "");
   }
 
   // --- Message building ---
@@ -212,18 +214,12 @@ class OllamaAIService extends AIProviderBase {
       }
     });
 
-    if (this.chatState.files && this.chatState.files.length > 0) {
-      const fileManifest = this.chatState.files
-        .map(
-          (f: any) =>
-            `- id: "${f._id || f.id}", filename: "${f.filename}", path: "${f.path || "N/A"}", type: "${f.mimetype || "unknown"}", size: ${f.size || 0}`
-        )
-        .join("\n");
-
-      messages.push({
-        role: "system",
-        content: `The user has the following files attached to this chat session. You can read their contents using the readChatFile tool with the file id.\n\nAttached files:\n${fileManifest}`,
-      });
+    // The attachment message in the history already lists a file. A file no message names is
+    // listed after the leading system messages, where it does not move from turn to turn.
+    const filesNote = unnamedFilesNote(history, this.chatState.files);
+    if (filesNote) {
+      const firstTurn = messages.findIndex((entry) => entry.role !== "system");
+      messages.splice(firstTurn < 0 ? messages.length : firstTurn, 0, { role: "system", content: filesNote });
     }
 
     const current = this.toOllamaContent(userMessage);

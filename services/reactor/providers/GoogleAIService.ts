@@ -28,6 +28,8 @@ import {
 } from "../../../types/service.types";
 import AIPersonaProvider from "../AIPersonaProvider";
 import AIProviderBase from "./AIProviderBase";
+import { placeFileContents, unnamedFilesNote } from "./sessionFiles";
+import { sortByName } from "../promptCache";
 import { AIProviderError } from "./AIProviderError";
 import {
   toGeminiConfig,
@@ -669,7 +671,7 @@ class GoogleAIService extends AIProviderBase {
         //     googleMaps?: GoogleMaps;
         //     /** Optional. CodeExecution tool type. Enables the model to execute code as part of generation. This field is only used by the Gemini Developer API services. */
         //     codeExecution?: ToolCodeExecution;
-        functionDeclarations: functions,
+        functionDeclarations: sortByName(functions, (declaration) => declaration.name ?? ""),
       },
     ];
   }
@@ -878,16 +880,12 @@ class GoogleAIService extends AIProviderBase {
   }
 
   /**
-   * Reads files attached to the current chatState session and converts supported
-   * file types (PDFs, images, audio, text) to Google GenAI inlineData parts.
+   * Reads session files and converts supported file types (PDFs, images, audio,
+   * text) to Google GenAI inlineData parts.
    */
-  private getFilePartsForSession(): any[] {
+  private filePartsFor(files: any[]): any[] {
     const fileParts: any[] = [];
-    if (!this.chatState?.files || !Array.isArray(this.chatState.files)) {
-      return fileParts;
-    }
-
-    for (const f of this.chatState.files) {
+    for (const f of files) {
       const filePath = (f as any).path || (f as any).location;
       if (filePath && fs.existsSync(filePath)) {
         try {
@@ -949,16 +947,18 @@ class GoogleAIService extends AIProviderBase {
       tool_call_id?: string;
       tool_results?: ReactorToolResult[];
     },
-    isLatestUserMessage: boolean = false
+    files: any[] = []
   ): any[] {
-    const parts = this.convertMessageToGoogleParts(msg.content as string | any[]);
-    if (isLatestUserMessage) {
-      const fileParts = this.getFilePartsForSession();
-      if (fileParts.length > 0) {
-        parts.push(...fileParts);
-      }
-    }
-    return parts;
+    return [...this.convertMessageToGoogleParts(msg.content as string | any[]), ...this.filePartsFor(files)];
+  }
+
+  /** Parts that belong in the user turn about to be sent; set by `createChatSession`. */
+  private adjacentUserParts: { before: any[]; after: any[] } = { before: [], after: [] };
+
+  /** The current user message with the parts that belong in the same turn. */
+  private currentUserParts(message: string | any[]): any[] {
+    const { before, after } = this.adjacentUserParts;
+    return [...before, ...this.convertMessageToGoogleParts(message), ...after];
   }
 
   private async createChatSession(
@@ -1016,13 +1016,8 @@ class GoogleAIService extends AIProviderBase {
         );
       }
 
-      if (this.chatState?.files && this.chatState.files.length > 0) {
-        const fileManifest = this.chatState.files.map((f: any) =>
-          `- id: "${f._id || f.id}", filename: "${f.filename}", path: "${f.path || 'N/A'}", type: "${f.mimetype || 'unknown'}", size: ${f.size || 0}`
-        ).join("\n");
-
-        systemInstruction += `\n## Attached Files\nThe user has the following files attached to this chat session. You can read their contents using the readChatFile tool with the file id.\n\n${fileManifest}\n`;
-      }
+      const filesNote = unnamedFilesNote(history, this.chatState?.files);
+      if (filesNote) systemInstruction += `\n## Attached Files\n${filesNote}\n`;
 
       // googleHistory.push({
       //   role: "user",
@@ -1035,7 +1030,7 @@ class GoogleAIService extends AIProviderBase {
       //   parts: [{ text: "I'm ready to help you with your request." }],
       // });
 
-      const lastUserMsgIdx = history.map((m) => m?.role).lastIndexOf("user");
+      const { byMessage: filesByMessage, unnamed } = placeFileContents(history, this.chatState?.files);
 
       history.forEach((msg, idx) => {
         if (!msg) {
@@ -1099,7 +1094,7 @@ class GoogleAIService extends AIProviderBase {
           if (msg.role === "system") return; // system is handled via systemInstruction
           googleRole = "user";
           //@ts-ignore
-          parts = this.getPartsForUserMessage(msg, idx === lastUserMsgIdx);
+          parts = this.getPartsForUserMessage(msg, filesByMessage.get(idx));
         }
 
         if (parts.length === 0) {
@@ -1116,12 +1111,17 @@ class GoogleAIService extends AIProviderBase {
         }
       });
 
-      // Gemini requires strict user/model role alternation. If googleHistory ends
-      // with a "user" role (e.g. from an interrupted/canceled turn), remove trailing
-      // user entries so that sendMessageStream(userMessage) alternates cleanly as model -> user.
+      // Gemini requires strict user/model role alternation, and the message about to be sent is
+      // a user turn. A user turn that ends the history (an attachment, or a turn that was
+      // interrupted) is therefore sent as the start of that message. It used to be dropped, so a
+      // file attached just before a message was missing from it, and the next request, which
+      // does include the turn, no longer matched this one.
+      const carried: any[] = [];
       while (googleHistory.length > 0 && googleHistory[googleHistory.length - 1].role === "user") {
-        googleHistory.pop();
+        carried.unshift(...googleHistory.pop().parts);
       }
+      // Files with no user message to belong to follow the message being sent, which is the first.
+      this.adjacentUserParts = { before: carried, after: this.filePartsFor(unnamed) };
 
       // Create chat session with generation config
       const isImageModel = await this.isImageGenerationModel();
@@ -1778,18 +1778,19 @@ class GoogleAIService extends AIProviderBase {
         if (this.streamingMode === StreamingMode.SSE && !isImageModel) {
           result = await this.handleStreamingRequest({
             sessionId: this.chatState.id,
-            message,
+            message: this.currentUserParts(message),
             persona,
             history: this.chatState.history,
             chat: chat,
             messageId,
+            rawParts: true,
           });
         } else {
           // Image generation models do not support streaming — use sendMessage
           // and emit SSE events manually so the client receives the result.
           result = await chat.sendMessage({
             config: persona.messageConfig,
-            message: this.convertMessageToGoogleParts(message as string | any[]),
+            message: this.currentUserParts(message as string | any[]),
           });
 
           if (this.streamingMode === StreamingMode.SSE && isImageModel) {

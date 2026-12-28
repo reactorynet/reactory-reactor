@@ -41,6 +41,7 @@ import { AIProviderError } from "./AIProviderError";
 import { findRegistryProvider } from "./registryEndpoint";
 import { orderToolResultsAfterCalls } from "./toolResultOrder";
 import { sendWithThinkingRecovery } from "./thinkingRecovery";
+import { fallbackToolId, placeFileContents } from "./sessionFiles";
 import { bedrockMarker, sortByName } from "../promptCache";
 import { BedrockTextSplitter, writesInlineThinkingTags } from "./bedrockTextSplitter";
 import {
@@ -361,15 +362,16 @@ class AWSBedrockService extends AIProviderBase {
   }
 
   /**
-   * Files attached to the session (images and documents) as Converse blocks,
-   * added to the latest user turn.
+   * Session files (images and documents) as Converse blocks. A document without a
+   * usable name is numbered by its place in the session, so the name is the same
+   * in every request.
    */
-  private getFileContentBlocksForSession(): ContentBlock[] {
+  private fileContentBlocks(files: any[]): ContentBlock[] {
     const blocks: ContentBlock[] = [];
-    const files = this.chatState?.files;
-    if (!Array.isArray(files)) return blocks;
+    const attached: any[] = Array.isArray(this.chatState?.files) ? this.chatState.files : [];
 
-    files.forEach((f: any, index: number) => {
+    files.forEach((f: any) => {
+      const index = attached.indexOf(f);
       const filePath = f?.path || f?.location;
       if (!filePath || typeof filePath !== "string") return;
       const mimeType = `${f.mimetype || (filePath.endsWith(".pdf") ? "application/pdf" : "")}`.toLowerCase();
@@ -438,7 +440,7 @@ class AWSBedrockService extends AIProviderBase {
     history = orderToolResultsAfterCalls(history);
     const messages: Message[] = [];
     const seenToolResultIds = new Set<string>();
-    const lastUserMsgIdx = history.map((m) => m?.role).lastIndexOf("user");
+    const { byMessage: filesByMessage } = placeFileContents(history, this.chatState?.files);
 
     for (let idx = 0; idx < history.length; idx++) {
       const msg = history[idx];
@@ -448,13 +450,13 @@ class AWSBedrockService extends AIProviderBase {
         const blocks: ContentBlock[] = [];
         const text = this.extractTextContent(msg.content);
         if (text) blocks.push({ text } as ContentBlock);
-        for (const toolCall of (msg as any).tool_calls || []) {
+        for (const [position, toolCall] of ((msg as any).tool_calls || []).entries()) {
           const name = toolCall?.function?.name || toolCall?.name;
           if (!name) continue;
           const rawArgs = toolCall.function?.arguments ?? toolCall.arguments ?? {};
           blocks.push({
             toolUse: {
-              toolUseId: toolCall.id || toolCall.tool_call_id || new ObjectId().toHexString(),
+              toolUseId: toolCall.id || toolCall.tool_call_id || fallbackToolId(msg, idx, position),
               name,
               input: typeof rawArgs === "string" ? this.safeParseJSON(rawArgs || "{}") : rawArgs,
             },
@@ -496,8 +498,8 @@ class AWSBedrockService extends AIProviderBase {
       }
 
       let blocks = this.toConverseContentBlocks(msg.content);
-      if (idx === lastUserMsgIdx) {
-        blocks = [...blocks, ...this.getFileContentBlocksForSession()];
+      if (filesByMessage.has(idx)) {
+        blocks = [...blocks, ...this.fileContentBlocks(filesByMessage.get(idx)!)];
       }
       if (blocks.length > 0) messages.push({ role: "user", content: blocks });
     }

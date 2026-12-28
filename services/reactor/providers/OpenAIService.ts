@@ -17,6 +17,8 @@ import {
 import OpenAI, { ClientOptions } from "openai";
 import AIPersonaProvider from "../AIPersonaProvider";
 import AIProviderBase from "./AIProviderBase";
+import { unnamedFilesNote } from "./sessionFiles";
+import { sortByName } from "../promptCache";
 import { AIProviderError } from "./AIProviderError";
 import {
   toOpenAIParams,
@@ -382,7 +384,7 @@ class OpenAIService extends AIProviderBase {
       }
     });
 
-    return tools;
+    return sortByName(tools, (tool: any) => tool.function.name);
   }
 
   // --- Prompt building ---
@@ -441,18 +443,11 @@ class OpenAIService extends AIProviderBase {
       }
     });
 
-    // File manifest must be a system message — keep it with other system messages
-    // at the front so providers that enforce "system first" (Jinja templates) don't reject it.
-    if (chatState.files && chatState.files.length > 0) {
-      const fileManifest = chatState.files.map((f: any) =>
-        `- id: "${f._id || f.id}", filename: "${f.filename}", path: "${f.path || 'N/A'}", type: "${f.mimetype || 'unknown'}", size: ${f.size || 0}`
-      ).join("\n");
-
-      systemMessages.push({
-        role: "system",
-        content: `The user has the following files attached to this chat session. You can read their contents using the readChatFile tool with the file id.\n\nAttached files:\n${fileManifest}`,
-      });
-    }
+    // The attachment message in the history already lists a file, so only files no message names
+    // are listed here. System messages stay at the front, because some providers enforce "system
+    // first" (Jinja templates).
+    const filesNote = unnamedFilesNote(history, chatState.files);
+    if (filesNote) systemMessages.push({ role: "system", content: filesNote });
 
     // System messages first, then conversation history, then the current user turn.
     const messages: ChatCompletionMessageParam[] = [
