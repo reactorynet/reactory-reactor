@@ -1,5 +1,14 @@
 import { isProviderReplayUnsafe } from './providers/providerReplaySafety';
-import { acquireThinkingTurn, thinkingLockDescriptor, releaseThinkingTurn } from './thinkingTurnLock';
+import {
+  acquireThinkingTurn,
+  thinkingLockDescriptor,
+  releaseThinkingTurn,
+  releaseLeakedThinkingTurn,
+  healOrphanedThinkingTurn,
+  isThinkingTurnLockError,
+  CONVERSATION_LOCKED_ORPHANED,
+  sweepOrphanedThinkingTurns,
+} from './thinkingTurnLock';
 import { thinkingExecutionScope } from './thinkingAccess';
 import { buildThinkingSnapshot, applyThinkingSnapshot, resumeThinkingSnapshot, type ThinkingSnapshot } from './thinkingSnapshot';
 import { preferenceFor } from './thinking';
@@ -165,6 +174,16 @@ enum ReactorErrorCode {
    * ends up inside an earlier turn's tool batch — a transcript no provider will accept.
    */
   CONVERSATION_PROCESSING = "CONVERSATION_PROCESSING",
+  /**
+   * The conversation is still locked by a turn whose worker is provably gone (its
+   * pid no longer exists on this host), and the lock could not be cleared inline.
+   *
+   * Distinct from `CONVERSATION_PROCESSING` on purpose: there is no turn to wait for,
+   * so "wait for the active turn to finish" is never true. See the 2026-12-28
+   * incident — a worker killed mid-turn left a conversation that refused every send
+   * and every settings edit.
+   */
+  CONVERSATION_LOCKED_ORPHANED = "CONVERSATION_LOCKED_ORPHANED",
   PERSONA_NOT_FOUND = "PERSONA_NOT_FOUND",
   USER_NOT_FOUND = "USER_NOT_FOUND",
   MACRO_NOT_FOUND = "MACRO_NOT_FOUND",
@@ -729,6 +748,45 @@ export default class ReactorConversationService
   }
 
   /**
+   * Startup: clear durable turn locks left behind by workers that died mid-turn.
+   *
+   * `thinkingTurnLock` is only ever released by the in-process `finally` of the turn
+   * that took it, so a crash / kill / restart leaves the field set with no owner and
+   * every later send and every settings edit refused. The 2026-12-28 incident: a
+   * worker was killed between the user's Stop (which clears `processing` on purpose,
+   * expecting the running turn to release the lock) and that `finally`.
+   *
+   * The sweep only clears a descriptor this host wrote for another worker instance
+   * whose pid is provably gone (ESRCH) — the same death proof admin recovery demands
+   * — and never by age. It runs after the service registry is up, so the system
+   * context and the model connection exist, and it never throws: a failed sweep must
+   * not take the server's boot down with it.
+   */
+  async onStartup(context?: Reactory.Server.IReactoryContext): Promise<any> {
+    const log = context ?? this.context;
+    try {
+      const result = await sweepOrphanedThinkingTurns();
+      if (result.cleared.length) {
+        log?.warn?.(
+          `[onStartup] Cleared ${result.cleared.length} orphaned thinking turn lock(s) left by a worker that is no longer running`,
+          { cleared: result.cleared, skipped: result.skipped.length, failed: result.failed.length, truncated: result.truncated },
+          'ReactorConversationService.onStartup'
+        );
+      } else if (result.failed.length || result.truncated) {
+        log?.warn?.(
+          `[onStartup] Thinking turn orphan sweep left ${result.failed.length} lock(s) uncleared${result.truncated ? ' (query capped)' : ''}`,
+          { failed: result.failed, truncated: result.truncated },
+          'ReactorConversationService.onStartup'
+        );
+      }
+      return result;
+    } catch (error: any) {
+      log?.warn?.(`[onStartup] Thinking turn orphan sweep failed: ${error?.message}`, {}, 'ReactorConversationService.onStartup');
+      return { scanned: 0, cleared: [], skipped: [], failed: [], truncated: false, error: error?.message };
+    }
+  }
+
+  /**
    * Estimates the token count for a single conversation history item,
    * including content, tool_calls arguments, tool_results, tool_errors, and thinking.
    * Uses the same chars/4 heuristic as the chunking service.
@@ -1124,6 +1182,7 @@ export default class ReactorConversationService
 
     const resourceErrors = [
       ReactorErrorCode.CONVERSATION_NOT_FOUND,
+      ReactorErrorCode.CONVERSATION_LOCKED_ORPHANED,
       ReactorErrorCode.PERSONA_NOT_FOUND,
       ReactorErrorCode.USER_NOT_FOUND,
       ReactorErrorCode.MACRO_NOT_FOUND,
@@ -1151,6 +1210,7 @@ export default class ReactorConversationService
    */
   private isRecoverableError(code: ReactorErrorCode): boolean {
     const recoverableErrors = [
+      ReactorErrorCode.CONVERSATION_LOCKED_ORPHANED,
       ReactorErrorCode.AI_PROVIDER_ERROR,
       ReactorErrorCode.AI_PROVIDER_TIMEOUT,
       ReactorErrorCode.AI_PROVIDER_RATE_LIMIT,
@@ -1182,6 +1242,8 @@ export default class ReactorConversationService
         "Please check the conversation ID and try again",
       [ReactorErrorCode.CONVERSATION_PROCESSING]:
         "A response is still being generated for this conversation, please wait for it to finish",
+      [ReactorErrorCode.CONVERSATION_LOCKED_ORPHANED]:
+        "Retry the message: the orphaned lock is re-checked and cleared on every send. If it is still refused, run ReactorRecoverThinkingTurn with the token from ReactorThinkingTurnLock.",
       [ReactorErrorCode.PERSONA_NOT_FOUND]: "Please select a valid AI persona",
       [ReactorErrorCode.USER_NOT_FOUND]:
         "User session may have expired, please log in again",
@@ -3254,11 +3316,49 @@ export default class ReactorConversationService
       }, chatSessionId, personaId);
     }
 
-    // Clear processing flag immediately
-    await ReactorConversationModel.findOneAndUpdate(
+    // Clear processing flag immediately.
+    //
+    // The document returned is the PRE-update one (mongoose's default), and the $set
+    // does not touch thinkingTurnLock, so it carries the descriptor this interrupt
+    // was aimed at. That is what the leaked-lock check below reads — no second read.
+    const interrupted: any = await ReactorConversationModel.findOneAndUpdate(
       { _id: chatSessionId },
       { $set: { processing: false, updated: new Date() } }
     ).exec();
+
+    // Release a durable turn lock this worker owns but no turn is holding any more.
+    //
+    // The interrupt deliberately does not clear thinkingTurnLock: the running turn is
+    // supposed to release it in its `finally` once it observes the interrupt. When the
+    // turn is already gone from this process (no active turn, and its token is no
+    // longer live here — e.g. the end of the turn returned through a path that leaked
+    // the lock), that release never comes and the conversation stays locked for
+    // everyone. Only a lock this worker owns AND does not hold a live token for is
+    // released: a turn that is still running — including another worker's — is never
+    // disturbed. See docs/thinking-effort/10-operations-runbook.md.
+    if (!ReactorConversationService.activeTurns.has(chatSessionId)) {
+      try {
+        const leaked = await releaseLeakedThinkingTurn(this.context, chatSessionId, interrupted?.thinkingTurnLock);
+        if (leaked.released) {
+          this.sessionLog(
+            "warn",
+            "Released a durable thinking turn lock this worker owned but no turn was holding it any more",
+            { chatSessionId, personaId, lockToken: leaked.token, proof: leaked.proof, reason },
+            chatSessionId,
+            personaId
+          );
+        }
+      } catch (lockReleaseError: any) {
+        // Best-effort: an interrupt must still clear processing and notify the client.
+        this.sessionLog(
+          "warn",
+          `Could not release a leaked thinking turn lock while interrupting: ${lockReleaseError?.message}`,
+          { chatSessionId, personaId },
+          chatSessionId,
+          personaId
+        );
+      }
+    }
 
     // Cancel any pending approval tasks in user queue
     try {
@@ -3899,11 +3999,34 @@ export default class ReactorConversationService
       }
     }
 
-    const chatState = await ReactorConversationModel.findOneAndUpdate(
-      { ...thinkingExecutionScope(this.context, chatSessionId), thinkingTurnLock: null },
+    const scope = thinkingExecutionScope(this.context, chatSessionId);
+    const writeScope: Record<string, any> = { ...scope, thinkingTurnLock: null };
+    let chatState = await ReactorConversationModel.findOneAndUpdate(
+      writeScope,
       { $set: update },
       { new: true }
     ).exec();
+
+    if (!chatState) {
+      // The same durable turn lock a send takes also gates this edit, so a worker
+      // killed mid-turn blocked model/provider changes too (2026-12-28 incident).
+      // Clear a lock whose worker is provably gone and retry the write once; a live
+      // turn — or an unverifiable descriptor — still gets the refusal below.
+      const heal = await healOrphanedThinkingTurn(writeScope);
+      if (heal.cleared) {
+        this.sessionLog(
+          "warn",
+          "[setChatModelProvider] Cleared an orphaned thinking turn lock before retrying the settings write",
+          { chatSessionId, lockToken: heal.lock?.token ?? null, proof: heal.proof },
+          chatSessionId
+        );
+        chatState = await ReactorConversationModel.findOneAndUpdate(
+          writeScope,
+          { $set: update },
+          { new: true }
+        ).exec();
+      }
+    }
 
     if (!chatState) {
       throw new Error(
@@ -6419,6 +6542,24 @@ export default class ReactorConversationService
     try {
       if (lockId) durable = await acquireThinkingTurn(this.context, lockId);
       return await this.sendMessageUnlocked(args, (id, token) => { created = { id, token }; }, durable?.token);
+    } catch (error: any) {
+      // A lock refusal is an answer, not an unhandled failure. It used to reach the
+      // resolver and be flattened into MESSAGE_PROCESSING_ERROR with "try rephrasing
+      // your message" — wrong advice for a live turn and useless for an orphaned lock.
+      if (isThinkingTurnLockError(error)) {
+        return this.createErrorResponse(
+          error.orphaned ? ReactorErrorCode.CONVERSATION_LOCKED_ORPHANED : ReactorErrorCode.CONVERSATION_PROCESSING,
+          error.message,
+          {
+            operation: 'sendMessage',
+            conversationId: lockId,
+            recoverable: true,
+            suggestion: error.suggestion,
+            details: { lockToken: error.lockToken ?? null, ...(error.details || {}) },
+          },
+        );
+      }
+      throw error;
     } finally {
       try {
         await durable?.release();
