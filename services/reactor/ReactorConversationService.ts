@@ -4012,7 +4012,10 @@ export default class ReactorConversationService
       // killed mid-turn blocked model/provider changes too (2026-12-28 incident).
       // Clear a lock whose worker is provably gone and retry the write once; a live
       // turn — or an unverifiable descriptor — still gets the refusal below.
-      const heal = await healOrphanedThinkingTurn(writeScope);
+      // `scope` — NOT `writeScope` — is what the heal must inspect: writeScope carries
+      // `thinkingTurnLock: null`, which matches only a document with no lock and so
+      // could never see the descriptor that caused the refusal (B1, review 2026-12-28).
+      const heal = await healOrphanedThinkingTurn(scope);
       if (heal.cleared) {
         this.sessionLog(
           "warn",

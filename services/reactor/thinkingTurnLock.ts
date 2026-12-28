@@ -201,6 +201,26 @@ interface OrphanHeal {
 }
 
 /**
+ * Best-effort WARN through whichever logger the caller's context offers. A self-heal
+ * replaces an ADMIN incident operation, so it has to leave a trace; a context with no
+ * logger (unit tests, CLI) records nothing.
+ */
+export function logLockEvent(
+  context: any,
+  level: 'warn' | 'info',
+  message: string,
+  meta: Record<string, any>,
+  source = 'thinkingTurnLock',
+): void {
+  try {
+    const log = context?.[level] ?? context?.log ?? context?.warn;
+    if (typeof log === 'function') log.call(context, message, meta, source);
+  } catch {
+    // Logging must never turn a recovery into a failure.
+  }
+}
+
+/**
  * Owner-scoped self-heal: read the descriptor for this conversation and clear it
  * when its death is provable on this host.
  *
@@ -230,7 +250,7 @@ export async function healOrphanedThinkingTurn(scope: Record<string, any>): Prom
 
 /** Durable CAS exclusion. Never steal based on elapsed time: that cannot prove a
  * worker stopped inference. When the lock is held, the holder is inspected and a
- * provably orphaned lock is cleared (and logged by the caller) before refusing, so a
+ * provably orphaned lock is cleared and logged at WARN before refusing, so a
  * conversation whose worker died mid-turn is usable again without an operator.
  */
 export async function acquireThinkingTurn(context: any, id: string) {
@@ -245,6 +265,15 @@ export async function acquireThinkingTurn(context: any, id: string) {
   const heal = await healOrphanedThinkingTurn(filter);
   if (heal.orphaned) {
     if (heal.cleared) {
+      // The self-heal stands in for an ADMIN incident operation, so it must be
+      // visible: which conversation, which descriptor, and on what proof it went.
+      logLockEvent(context, 'warn', 'Cleared an orphaned thinking turn lock before acquiring the turn', {
+        chatSessionId: id,
+        lockToken: heal.lock?.token ?? null,
+        host: heal.lock?.host ?? null,
+        pid: heal.lock?.pid ?? null,
+        proof: heal.proof,
+      }, 'thinkingTurnLock.acquireThinkingTurn');
       token = new ObjectId().toHexString();
       if (await tryAcquireTurnLock(filter, token)) return turnLockHandle(context, id, token);
       throw orphanedError(id, heal.lock, 'the orphaned lock was cleared but the conversation could not be re-locked');

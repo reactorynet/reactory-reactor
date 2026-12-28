@@ -37,7 +37,13 @@ workerInstance) with `processing: false`:
    and clear it when death is provable, then proceed. The scope is the caller's own owner + tenant
    scope, so this grants the conversation owner what the mutation restricts to ADMIN — over their
    own conversation only, and only behind the same ESRCH / local-release proof. Nothing is cleared
-   for a lock that cannot be proved dead.
+   for a lock that cannot be proved dead. The heal inspects that owner + tenant scope *without* the
+   write's `thinkingTurnLock: null` guard (the guard matches only a null or absent lock, so an
+   inspection carrying it could never see the descriptor that caused the refusal); the writes
+   themselves keep the guard, so a live turn is never raced. Each self-heal logs at WARN with the
+   conversation id, lock token, host, pid and the proof it acted on
+   (`thinkingTurnLock.acquireThinkingTurn`, `thinkingPreferences.setThinkingPreference`,
+   `[setChatModelProvider]`), so a recovered conversation is visible in the log rather than silent.
 3. **Interrupt path** — `interruptToolExecution` releases a lock owned by this worker whose token is
    no longer live in this process (no active turn, and its release was attempted or never ran). It
    never releases a lock a running turn — including another worker's, in this process or elsewhere —

@@ -1,6 +1,6 @@
 import { buildThinkingSnapshot, SavedThinkingPreferenceError } from './thinkingSnapshot';
 import { thinkingOwnerScope } from './thinkingAccess';
-import { healOrphanedThinkingTurn } from './thinkingTurnLock';
+import { healOrphanedThinkingTurn, logLockEvent } from './thinkingTurnLock';
 import type { EffectiveThinking } from './thinking';
 import ReactorConversationModel from '../../models/ReactorChatState';
 import type ReactorProviderService from './ReactorProviderService';
@@ -34,6 +34,15 @@ export async function setThinkingPreference(context: any, id: string, providerId
     if (conversation.thinkingTurnLock) {
       const heal = await healOrphanedThinkingTurn(filter);
       if (heal.cleared) {
+        // A self-heal stands in for an ADMIN incident operation, so say so: which
+        // conversation, which descriptor and on what proof it went.
+        logLockEvent(context, 'warn', 'Cleared an orphaned thinking turn lock before changing thinking settings', {
+          chatSessionId: id,
+          lockToken: heal.lock?.token ?? null,
+          host: heal.lock?.host ?? null,
+          pid: heal.lock?.pid ?? null,
+          proof: heal.proof,
+        }, 'thinkingPreferences.setThinkingPreference');
         conversation = await ReactorConversationModel.findOne(filter, { processing: 1, thinkingTurnLock: 1, personaId: 1 }).lean().exec();
         if (!conversation) throw new Error('Conversation not found');
       }
