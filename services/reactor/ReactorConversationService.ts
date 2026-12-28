@@ -14,6 +14,7 @@ import { buildThinkingSnapshot, applyThinkingSnapshot, resumeThinkingSnapshot, t
 import { preferenceFor } from './thinking';
 import { thinkingModel } from './thinkingPreferences';
 import { resolvePromptCaching, type ResolvedPromptCaching } from './promptCache';
+import { resetPromptCacheUpdate, savePromptCacheUpdate, type PromptCacheState } from './promptCacheMarkers';
 import { nextResponseLanguage, LanguagePreference, persistResponseLanguage } from './language/responseLanguage';
 import Reactory from "@reactorynet/reactory-core";
 import { service } from "@reactory/server-core/application/decorators/service";
@@ -2105,6 +2106,7 @@ export default class ReactorConversationService
     ).exec();
 
     await this.mirrorArchivedMessages(conversationId, messagesToMove, "truncated");
+    if (messagesToMove.length > 0) await this.resetPromptCache(conversationId, "truncated");
 
     this.sessionLog("info", `Truncated conversation ${conversationId}`, {
       originalTokens: currentTokens,
@@ -2424,6 +2426,7 @@ export default class ReactorConversationService
       return { success: false, messagesArchived: 0, tokensBefore: currentTokens, tokensAfter: currentTokens, usedFallback: false };
     }
     await this.mirrorArchivedMessages(conversationId, [...messagesToArchive, ...previousSummaryMessages], "compacted");
+    await this.resetPromptCache(conversationId, "compacted");
 
     // Recalculate token count with forceReset=true so the reduced history is reflected
     const tokensAfter = await this.updateConversationTokenCount(conversationId, undefined, true);
@@ -5923,8 +5926,31 @@ export default class ReactorConversationService
     const model = entry?.models?.find((candidate: { id: string }) => candidate.id === modelId);
     return resolvePromptCaching({
       type, providerId, modelId, oneShot,
-      provider: entry?.promptCaching, model: model?.promptCaching,
+      provider: entry?.promptCaching, model: model?.promptCaching, contextLength: model?.contextLength,
     });
+  }
+
+  /**
+   * Forgets where the conversation's cache markers were, after messages were archived. Never
+   * throws: a marker left behind no longer matches the transcript and is dropped when it is used.
+   */
+  private async resetPromptCache(conversationId: string, reason: string): Promise<void> {
+    try {
+      await ReactorConversationModel.updateOne({ _id: conversationId }, resetPromptCacheUpdate(reason)).exec();
+    } catch (error: any) {
+      this.sessionLog("warn", "Prompt cache markers were not reset", { conversationId, reason, error: error?.message }, conversationId);
+    }
+  }
+
+  /** Stores where a turn left the cache markers. Costs a cache miss, never the turn, if it fails. */
+  private async savePromptCache(conversationId: string | undefined, state?: PromptCacheState): Promise<void> {
+    if (!conversationId || !state) return;
+    try {
+      const { filter, update } = savePromptCacheUpdate(conversationId, state);
+      await ReactorConversationModel.updateOne(filter, update).exec();
+    } catch (error: any) {
+      this.sessionLog("warn", "Prompt cache markers were not saved", { conversationId, error: error?.message }, conversationId);
+    }
   }
 
   private async executeProviderChat(
@@ -6031,19 +6057,27 @@ export default class ReactorConversationService
           await this.bedrockService.initialize(chatSessionId, routedPersona, chatArgs.responseLanguageState);
           this.bedrockService.excludeInFlightTurn(chatArgs.currentTurnMessageId);
           this.bedrockService.configurePromptCaching(promptCaching);
-          return await this.bedrockService.chat({
-            ...chatArgs,
-            persistState: false, // Don't persist here since we handle it in ReactorConversationService
-          });
+          {
+            const completion = await this.bedrockService.chat({
+              ...chatArgs,
+              persistState: false, // Don't persist here since we handle it in ReactorConversationService
+            });
+            await this.savePromptCache(chatSessionId, this.bedrockService.takePromptCacheState());
+            return completion;
+          }
         case "anthropic":
           // Anthropic service implementation
           await this.anthropicService.initialize(chatSessionId, routedPersona, chatArgs.responseLanguageState);
           this.anthropicService.excludeInFlightTurn(chatArgs.currentTurnMessageId);
           this.anthropicService.configurePromptCaching(promptCaching);
-          return await this.anthropicService.chat({
-            ...chatArgs,
-            persistState: false, // Don't persist here since we handle it in ReactorConversationService
-          });
+          {
+            const completion = await this.anthropicService.chat({
+              ...chatArgs,
+              persistState: false, // Don't persist here since we handle it in ReactorConversationService
+            });
+            await this.savePromptCache(chatSessionId, this.anthropicService.takePromptCacheState());
+            return completion;
+          }
         default:
           // x-ai, openai, copilot, and azure-openai use the same OpenAI-compatible service
           await this.openaiService.initialize(chatSessionId, routedPersona, chatArgs.responseLanguageState);

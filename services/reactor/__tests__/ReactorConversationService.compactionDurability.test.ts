@@ -134,6 +134,8 @@ describe("ReactorConversationService - compaction durability", () => {
         ),
         jest.spyOn(ReactorConversationModel, "findOneAndUpdate").mockImplementation(() => execable({}) as any),
       );
+      const reset = jest.spyOn(ReactorConversationModel, "updateOne").mockImplementation(() => execable({}) as any);
+      spies.push(reset);
       service.validateConversationDocument = jest.fn();
       service.loadActiveHistory = jest.fn(async () => history);
       const archived: any[] = [];
@@ -153,6 +155,7 @@ describe("ReactorConversationService - compaction durability", () => {
       // The old selection kept 1,071 tokens of a 650,000 target.
       expect(result.remainingTokens).toBeGreaterThan(600_000);
       expect(result.remainingTokens).toBeLessThanOrEqual(650_000);
+      expect((reset.mock.calls as any[])[0][1].$set["promptCache.lastReset"].reason).toBe("truncated");
       // Whole steps only: an archived call takes its result with it.
       for (const message of archived) {
         if (message.role === "assistant") expect(archivedIds.has(`t${message.id.slice(1)}`)).toBe(true);
@@ -169,6 +172,7 @@ describe("ReactorConversationService - compaction durability", () => {
       spies.push(
         jest.spyOn(ReactorConversationModel, "findOne").mockImplementation(() => execable(conversation) as any),
         jest.spyOn(ReactorConversationModel, "findOneAndUpdate").mockImplementation(() => execable({}) as any),
+        jest.spyOn(ReactorConversationModel, "updateOne").mockImplementation(() => execable({}) as any),
       );
       service.loadActiveHistory = jest.fn(async () => history);
       service.generateCompactionSummary = jest.fn(async () => "The user is investigating the back button.");
@@ -204,6 +208,37 @@ describe("ReactorConversationService - compaction durability", () => {
       const [, , options] = service.generateCompactionSummary.mock.calls[0];
       expect(options.previousSummaries).toEqual([expect.stringContaining("The user set up Bedrock.")]);
       expect(options.maxTokens).toBe(100_000);
+    });
+
+    it("forgets the prompt cache markers once messages were archived, and only then", async () => {
+      const resets = async (summaryStored: boolean) => {
+        const { service, conversation, order } = setUp(summaryStored);
+        const update = jest.spyOn(ReactorConversationModel, "updateOne").mockImplementation((() => {
+          order.push("reset");
+          return execable({});
+        }) as any);
+        spies.push(update);
+        update.mockClear();
+        await service.compactConversationHistory(String(conversation._id), 95_000, 100_000);
+        return { order, calls: update.mock.calls as any[], id: String(conversation._id) };
+      };
+      const done = await resets(true);
+      expect(done.order).toEqual(["summary", "archive", "reset"]);
+      expect(done.calls[0][0]).toEqual({ _id: done.id });
+      expect(done.calls[0][1]).toMatchObject({
+        $inc: { "promptCache.epoch": 1 },
+        $unset: { "promptCache.anchors": 1, "promptCache.tail": 1 },
+        $set: { "promptCache.lastReset": { reason: "compacted" } },
+      });
+      expect((await resets(false)).order).toEqual(["summary"]);
+    });
+
+    it("still compacts when the markers cannot be reset", async () => {
+      const { service, conversation } = setUp(true);
+      spies.push(jest.spyOn(ReactorConversationModel, "updateOne").mockImplementation((() => ({
+        exec: async () => { throw new Error("offline"); },
+      })) as any));
+      expect((await service.compactConversationHistory(String(conversation._id), 95_000, 100_000)).success).toBe(true);
     });
 
     it("archives nothing when the summary could not be stored", async () => {

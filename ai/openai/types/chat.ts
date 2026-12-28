@@ -296,6 +296,9 @@ export type ChatState = {
    */
   maxToolIterations?: number
 
+  /** Where the provider's prompt cache markers were in the last request of this conversation. */
+  promptCache?: import('../../../services/reactor/promptCacheMarkers').PromptCacheState
+
   /**
    * A list of MCP Clients
    */

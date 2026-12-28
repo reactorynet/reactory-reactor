@@ -102,7 +102,7 @@ describe('prompt cache markers: Anthropic', () => {
     }) } };
     const completion = await svc.getAIResponse('hi', 'user');
     expect(completion.choices[0].message.content).toBe('hello');
-    expect(sent.map(markerCount)).toEqual([1, 0]);
+    expect(sent.map(markerCount)).toEqual([2, 0]);
     expect(markersRefused('test/claude-opus-4-8')).toBe(true);
     expect(resolvePromptCaching({ type: 'anthropic', providerId: 'test', modelId: 'claude-opus-4-8', env: {} }).dialect).toBe('none');
   });
@@ -146,6 +146,104 @@ describe('prompt cache markers: Anthropic', () => {
   });
 });
 
+describe('prompt cache markers on messages', () => {
+  beforeEach(() => forgetMarkerRefusals());
+  const long = { type: 'anthropic', contextLength: 1_000_000 };
+  const answer = (usage: any, toolCall = false) => ({
+    content: toolCall ? [{ type: 'tool_use', id: `t${Math.random()}`, name: 'exec', input: {} }] : [{ type: 'text', text: 'done' }],
+    stop_reason: toolCall ? 'tool_use' : 'end_turn', usage: { output_tokens: 1, input_tokens: 0, ...usage },
+  });
+  const markedBlocks = (messages: any[], field: string) =>
+    messages.flatMap((message: any, m: number) => (Array.isArray(message.content) ? message.content : [])
+      .map((block: any, b: number) => (block[field] ? `${m}.${b}` : '')).filter(Boolean));
+
+  it('Anthropic: the marker moves with each round of a tool loop, and earlier rounds stay as they were sent', async () => {
+    const svc = anthropic(long);
+    const sent: any[] = [];
+    let round = 0;
+    svc.anthropic = { messages: { create: jest.fn(async (params: any) => {
+      sent.push(JSON.parse(JSON.stringify(params)));
+      round++;
+      return answer({ cache_read_input_tokens: round > 1 ? 1_000 * (round - 1) : 0, cache_creation_input_tokens: 1_000 }, round < 4);
+    }) } };
+    svc.chatState.history = [];
+    await svc.getAIResponse('hi', 'user');
+
+    expect(sent.map((params) => markedBlocks(params.messages, 'cache_control')))
+      .toEqual([['0.0'], ['0.0', '2.0'], ['2.0', '4.0'], ['4.0', '6.0']]);
+    for (const params of sent) expect(markerCount(params)).toBeLessThanOrEqual(4);
+    const unmarked = (messages: any[]) => JSON.stringify(messages, (key, value) => (key === 'cache_control' ? undefined : value));
+    for (let i = 1; i < sent.length; i++) {
+      const same = sent[i].messages.slice(0, sent[i - 1].messages.length);
+      const blocksOnly = (messages: any[]) => messages.map((m: any) => (typeof m.content === 'string' ? { ...m, content: [{ type: 'text', text: m.content }] } : m));
+      expect(unmarked(blocksOnly(same))).toBe(unmarked(blocksOnly(sent[i - 1].messages)));
+    }
+
+    const state = svc.takePromptCacheState();
+    expect(state).toMatchObject({ epoch: 0, key: 'test/claude-opus-4-8', lastUsage: { read: 3_000, written: 1_000, prompt: 4_000 } });
+    expect(state.tail).toMatchObject({ message: 6, block: 0, promptTokens: 4_000 });
+    // Once per turn.
+    expect(svc.takePromptCacheState()).toBeUndefined();
+  });
+
+  it('Anthropic: a caller that sets its own markers still gets no more than four', () => {
+    const svc = anthropic(long);
+    const params = svc.buildRequestParams([{ role: 'user', content: 'hi' }], persona, { providerConfig: { raw: {
+      cache_control: { type: 'ephemeral' },
+      system: [1, 2, 3].map((n) => ({ type: 'text', text: `part ${n}`, cache_control: { type: 'ephemeral' } })),
+    } } });
+    expect(params.system).toHaveLength(3);
+    expect(markerCount(params)).toBe(4);
+    expect(markedBlocks(params.messages, 'cache_control')).toEqual([]);
+  });
+
+  it('Anthropic: streaming records its request too', async () => {
+    const svc = anthropic(long);
+    svc.streamingMode = StreamingMode.SSE;
+    svc.chatState.history = [];
+    async function* events() {
+      yield { type: 'message_start', message: { usage: { input_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 500, output_tokens: 1 } } };
+      yield { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } };
+      yield { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'hello' } };
+      yield { type: 'content_block_stop', index: 0 };
+      yield { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 2 } };
+    }
+    svc.anthropic = { messages: { create: jest.fn(async () => events()) } };
+    await svc.getAIResponse('hi', 'user');
+    expect(svc.takePromptCacheState()).toMatchObject({ tail: { promptTokens: 510 }, lastUsage: { written: 500 } });
+  });
+
+  it('keeps no state for a request that was sent without markers', async () => {
+    const svc = anthropic({ type: 'anthropic', oneShot: true });
+    svc.anthropic = { messages: { create: jest.fn(async () => answer({ input_tokens: 5 })) } };
+    await svc.getAIResponse('hi', 'user');
+    expect(svc.takePromptCacheState()).toBeUndefined();
+  });
+
+  it('Bedrock: a point follows the last block, and the loop keeps its own messages unmarked', async () => {
+    const svc = bedrock('eu.anthropic.claude-opus-5', { type: 'bedrock', contextLength: 1_000_000 });
+    svc.chatState.history = [];
+    const sent: any[] = [];
+    svc.bedrockClient = { send: jest.fn(async (command: any) => {
+      sent.push(JSON.parse(JSON.stringify(command.input)));
+      const more = sent.length < 3;
+      return {
+        output: { message: { role: 'assistant', content: more ? [{ toolUse: { toolUseId: `t${sent.length}`, name: 'exec', input: {} } }] : [{ text: 'done' }] } },
+        stopReason: more ? 'tool_use' : 'end_turn', usage: { inputTokens: 0, cacheWriteInputTokens: 800, outputTokens: 1 },
+      };
+    }) };
+    await svc.getAIResponse('hi', 'user');
+    expect(sent.map((input) => markedBlocks(input.messages, 'cachePoint'))).toEqual([['0.1'], ['0.1', '2.1'], ['2.1', '4.1']]);
+    for (const input of sent) expect(markerCount(input)).toBeLessThanOrEqual(4);
+    expect(svc.takePromptCacheState()).toMatchObject({ key: 'test/eu.anthropic.claude-opus-5', tail: { message: 4, block: 0, promptTokens: 800 } });
+  });
+
+  it('Bedrock Nova: messages are not marked', () => {
+    const input = bedrock('eu.amazon.nova-pro-v1:0').buildConverseInput([{ role: 'user', content: [{ text: 'hi' }] }], persona);
+    expect(markerCount(input.messages)).toBe(0);
+  });
+});
+
 describe('prompt cache points: Bedrock', () => {
   beforeEach(() => forgetMarkerRefusals());
   const turn = [{ role: 'user', content: [{ text: 'hi' }] }];
@@ -156,7 +254,8 @@ describe('prompt cache points: Bedrock', () => {
     expect(input.system[0]).toEqual({ text: 'You are helpful.' });
     expect(input.system[1]).toEqual(point);
     expect(input.system[2].text).toContain('The user is debugging.');
-    expect(markerCount(input)).toBe(1);
+    // One on the system prompt, one on the last message.
+    expect(markerCount(input)).toBe(2);
     expect(input.toolConfig.tools.map((t: any) => t.toolSpec.name)).toEqual(['exec', 'write']);
   });
 
@@ -194,7 +293,7 @@ describe('prompt cache points: Bedrock', () => {
       return { output: { message: { role: 'assistant', content: [{ text: 'hello' }] } }, stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1 } };
     }) };
     const completion = await svc.getAIResponse('hi', 'user');
-    expect(counts).toEqual([1, 0]);
+    expect(counts).toEqual([2, 0]);
     expect(completion.choices[0].message.content).toBe('hello');
   });
 });

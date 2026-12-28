@@ -1,5 +1,5 @@
 import {
-  anthropicMarker, bedrockMarker, forgetMarkerRefusals, isMarkerRefusal, markersRefused,
+  anchorsFor, anthropicMarker, bedrockMarker, forgetMarkerRefusals, isMarkerRefusal, markersRefused,
   normalizePromptCaching, rememberMarkerRefusal, resolvePromptCaching, sortByName,
 } from '../promptCache';
 
@@ -47,6 +47,20 @@ describe('promptCache', () => {
     it('does not mark a prompt that is never sent again', () => {
       expect(resolve({ oneShot: true }).dialect).toBe('none');
     });
+  });
+
+  it.each([
+    [1_000_000, undefined, [300_000, 600_000]],
+    [500_000, undefined, [300_000]], // compacts at 475k, before 600k
+    [499_999, undefined, []],
+    [200_000, undefined, []],
+    [undefined, undefined, []],
+    [1_000_000, [200_000, 990_000], [200_000]],
+    [200_000, [100_000], [100_000]], // set on purpose for a smaller model
+    [1_000_000, [], []],
+  ])('context %s with configured anchors %j gets %j', (contextLength, configured, expected) => {
+    expect(anchorsFor(contextLength as any, configured as any)).toEqual(expected);
+    expect(resolve({ contextLength: contextLength as any, model: { anchors: configured as any } }).anchors).toEqual(expected);
   });
 
   it('normalizes settings and leaves out what is invalid', () => {

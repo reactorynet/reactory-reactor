@@ -22,6 +22,8 @@
 #   promptCaching:
 #     mode: auto    # auto (default) | explicit | implicit | off
 #     ttl: 5m       # 5m (default) | 1h, Claude only; a 1h write costs 2x input instead of 1.25x
+#     anchors: [300000, 600000]  # prompt sizes that get a fixed marker in a long conversation;
+#                               # this is the default for models with 500k context or more
 # auto sends cache markers where the provider type and model are known to accept them. Use
 # explicit for a Claude model behind a Bedrock inference profile ARN, and off for an endpoint
 # that refuses the fields. REACTOR_PROMPT_CACHING=off turns caching off for the whole server.

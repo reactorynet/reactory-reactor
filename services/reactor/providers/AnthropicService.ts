@@ -56,6 +56,7 @@ import { orderToolResultsAfterCalls } from "./toolResultOrder";
 import { fallbackToolId, placeFileContents } from "./sessionFiles";
 import { isThinkingBindingMessage, sendWithThinkingRecovery } from "./thinkingRecovery";
 import { anthropicMarker, sortByName } from "../promptCache";
+import { blocksOf } from "../promptCacheMarkers";
 import {
   resolveMaxToolIterations,
   TOOL_LOOP_TRUNCATED_FINISH_REASON,
@@ -1191,29 +1192,47 @@ class AnthropicService extends AIProviderBase {
       (params as any).stream = true;
     }
 
-    // A system prompt set through `raw` replaces ours, and is the caller's to mark.
-    if (providerConfig?.raw?.system === undefined) this.markPromptCache(params, persona);
+    this.markPromptCache(params, persona, providerConfig?.raw?.system === undefined);
     validateFinalThinkingPayload('anthropic', params, this.modelId);
     return params;
   }
 
   /**
-   * Adds the cache markers. The static marker ends the part of the system prompt that every
-   * conversation shares; tools come before it in the prompt, so it covers them too.
+   * Adds the cache markers. The static one ends the part of the system prompt that every
+   * conversation shares; tools come before it in the prompt, so it covers them too. The others
+   * go on messages: see promptCacheMarkers.ts.
    */
-  private markPromptCache(params: Anthropic.Messages.MessageCreateParams, persona: IAIPersona): void {
+  private markPromptCache(params: Anthropic.Messages.MessageCreateParams, persona: IAIPersona, ownSystem: boolean): void {
     if (this.promptCaching?.dialect !== "anthropic") return;
     const cache_control = anthropicMarker(this.promptCaching.ttl);
-    const { stable, session } = this.systemSections(persona);
+    // A system prompt set through `raw` replaces ours, and is the caller's to mark.
+    const { stable, session } = ownSystem ? this.systemSections(persona) : { stable: "", session: "" };
     if (stable) {
       params.system = [
         { type: "text", text: stable, cache_control },
         ...(session ? [{ type: "text" as const, text: session }] : []),
       ];
-    } else if (params.tools?.length) {
+    } else if (ownSystem && params.tools?.length) {
       const last = params.tools.length - 1;
       params.tools = params.tools.map((tool: any, i: number) => (i === last ? { ...tool, cache_control } : tool)) as typeof params.tools;
     }
+
+    const { messages, ...head } = params;
+    const headMarkers = (JSON.stringify([head.tools, head.system]).match(/"cache_control":\{/g) || []).length
+      + ((params as any).cache_control ? 1 : 0);
+    const markers = this.planMessageMarkers(messages, [head.tools, head.system], headMarkers, {
+      cacheable: (block) => block?.type !== "thinking" && block?.type !== "redacted_thinking"
+        && !(block?.type === "text" && !`${block.text ?? ""}`.trim()),
+    });
+    if (markers.length === 0) return;
+    // The caller keeps `messages` for the next round of a tool loop, so only copies are marked.
+    const marked = [...messages];
+    for (const { message, block, ttl } of markers) {
+      const content = [...blocksOf(marked[message].content)];
+      content[block] = { ...content[block], cache_control: anthropicMarker(ttl) };
+      marked[message] = { ...marked[message], content };
+    }
+    params.messages = marked;
   }
 
   /** Sends a request built from `messages`, with the recoveries a refused request allows. */
@@ -1471,6 +1490,7 @@ class AnthropicService extends AIProviderBase {
     // The full prompt is input + cache read + cache write; Anthropic's
     // `input_tokens` alone excludes both cache buckets.
     promptTokens = nonCachedInputTokens + cacheReadTokens + cacheCreationTokens;
+    this.recordPromptCache({ promptTokens, cacheHitTokens: cacheReadTokens, cacheWriteTokens: cacheCreationTokens });
     totalTokens = promptTokens + completionTokens;
 
     // A turn cut off at the output limit would otherwise read as a finished (or
@@ -1621,6 +1641,9 @@ class AnthropicService extends AIProviderBase {
         totalCompletionTokens += rawUsage.output_tokens || 0;
         totalCacheHitTokens += cacheRead;
         totalCacheMissTokens += nonCachedInput + cacheCreation;
+        this.recordPromptCache({
+          promptTokens: nonCachedInput + cacheRead + cacheCreation, cacheHitTokens: cacheRead, cacheWriteTokens: cacheCreation,
+        });
         totalCacheWriteTokens += cacheCreation;
         totalCacheLongWriteTokens += rawUsage.cache_creation?.ephemeral_1h_input_tokens || 0;
         lastRequestTokens = nonCachedInput + cacheRead + cacheCreation + (rawUsage.output_tokens || 0);

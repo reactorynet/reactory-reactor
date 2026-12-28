@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, jest } from "@jest/globals";
 import { ObjectId } from "mongodb";
+import ReactorConversationModel from "../../../models/ReactorChatState";
 import ReactorConversationService from "../ReactorConversationService";
 
 /**
@@ -192,6 +193,7 @@ describe("ReactorConversationService - provider resolution", () => {
       initialize: jest.fn(async () => undefined),
       excludeInFlightTurn: jest.fn(),
       configurePromptCaching: jest.fn(),
+      takePromptCacheState: jest.fn(),
       chat: jest.fn(async () => ({ servedBy: name })),
     });
 
@@ -243,6 +245,29 @@ describe("ReactorConversationService - provider resolution", () => {
       expect(await cachingFor({ promptCaching: { ttl: "1h" }, models: [model] })).toMatchObject({ dialect: "anthropic", ttl: "1h" });
       expect(await cachingFor({ models: [{ ...model, promptCaching: { mode: "off" } }] })).toMatchObject({ dialect: "none" });
       expect(await cachingFor({ models: [model] }, { oneShot: true })).toMatchObject({ dialect: "none" });
+    });
+
+    it("stores where the turn left the cache markers, and answers even if that fails", async () => {
+      const state = { epoch: 2, key: "claude-gateway/claude-haiku-5-5", anchors: [] as any[], ratio: 1.2 };
+      service.anthropicService = { ...fakeService("anthropic"), takePromptCacheState: jest.fn(() => state) };
+      service.providerService = {
+        assertModelAccess: jest.fn(async (): Promise<void> => undefined),
+        resolveServiceType: jest.fn(async () => "anthropic"),
+      };
+      const persona = { id: "p1", providerId: "claude-gateway", modelId: "claude-haiku-5-5", config: {} };
+      const chat = () => service.executeProviderChat("claude-gateway", "c1", persona, {
+        personaId: "p1", message: "hi", providerConfig: { thinkingResolved: true },
+      });
+      const update = jest.spyOn(ReactorConversationModel, "updateOne").mockReturnValue({ exec: async () => ({}) } as any);
+
+      expect(await chat()).toEqual({ servedBy: "anthropic" });
+      const [filter, change] = update.mock.calls[0] as any[];
+      expect(filter).toEqual({ _id: "c1", "promptCache.epoch": 2 });
+      expect(change.$set).toMatchObject({ "promptCache.key": state.key, "promptCache.ratio": 1.2 });
+
+      update.mockReturnValue({ exec: async () => { throw new Error("offline"); } } as any);
+      expect(await chat()).toEqual({ servedBy: "anthropic" });
+      update.mockRestore();
     });
 
     it("calls no provider when the user may not use the model", async () => {
