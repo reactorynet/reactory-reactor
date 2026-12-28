@@ -826,3 +826,183 @@ describe('ProcessAITicket reviewer schema — R6 the gate never publishes what c
     }
   });
 });
+
+/* ---------------------------------------------------------------------------
+ * REACTORY-302016408/20261228/2964774098 — the reviewer verdict vocabulary.
+ *
+ * Two of eleven runs halted in `findingsHaltTask` on a review that had APPROVED
+ * the work, because the verdict was written outside the schema vocabulary:
+ *
+ *   RS-01  …/20261227/894945561  "decision": {"outcome":"accept","rationale":…}
+ *                                (an OBJECT, beside a separate "verdict":"approve")
+ *   P0-04  …/20261228/456239442  "decision": "approved_with_minor_followups"
+ *                                (a word outside the table, beside "verdict":"approve")
+ *
+ * Both artefacts are copied byte-for-byte from the run worktrees and pinned by
+ * sha256. The parser now reads every answer to the verdict question as a
+ * candidate in precedence order (canonical `decision` first, then `verdict` and
+ * `outcome`, wrapper before root), unwraps an object candidate by its own
+ * decision key, and accepts a small set of synonyms — the same list the reviewer
+ * prompt states, so the prompt and the parser cannot drift apart again.
+ * ------------------------------------------------------------------------- */
+
+const FIXTURE_RS01_OUTCOME_ACCEPT = 'review-rs01-decision-outcome-accept.json';
+const FIXTURE_P004_MINOR_FOLLOWUPS = 'review-p004-approved-with-minor-followups.json';
+
+describe('ProcessAITicket reviewer schema — the verdict vocabulary (REACTORY-302016408/20261228/2964774098)', () => {
+  const capture = scriptFor('captureReview');
+  const publishable = scriptFor('readPublishable');
+
+  it('ships the recorded artefacts of both halted runs, pinned by sha256', () => {
+    expect(loadFixture(FIXTURE_RS01_OUTCOME_ACCEPT).sha256).toBe(
+      'feb04de8f14ada6de5c89f9513380433626e11b8f82c89a9daa45ec28fc37aac',
+    );
+    expect(loadFixture(FIXTURE_P004_MINOR_FOLLOWUPS).sha256).toBe(
+      '361b6910180e5bcf7e77a76ee8c9fe853e2c8aa36701811eea98a0701c2e367b',
+    );
+  });
+
+  it('RS-01: the recorded {"outcome":"accept"} verdict is an approval, not a halt', () => {
+    const { review } = loadFixture(FIXTURE_RS01_OUTCOME_ACCEPT);
+    // The artefact answers the verdict question with an OBJECT under `decision`,
+    // and carries a perfectly good `verdict: "approve"` beside it - 1.4.8 read
+    // neither and called it unrecognised.
+    expect(typeof review.decision).toBe('object');
+    expect(review.decision.outcome).toBe('accept');
+    expect(review.verdict).toBe('approve');
+
+    const dir = repoWithWork();
+    try {
+      installReview(dir, review);
+      const result = runJson(capture, { WT: dir }, dir);
+
+      expect(result.verdict).toBe('approved');
+      expect(result.verdictSource).toBe('accept');
+      expect(result.findingsResolved).toBe(true);
+      expect(result.findingsUnresolvedReason).toBe('');
+      expect(String(result.headline)).toContain('RS-01 findings document is complete');
+
+      // The review's own `nonBlockingNits` is still outside the schema: reported as
+      // drift (informational), and it does not block the approval.
+      expect(result.schemaProblems.join(' ')).toContain('nonBlockingNits');
+      expect(runScript(publishable, { WT: dir }, dir).trim()).toBe('true');
+    } finally {
+      removeDir(dir);
+    }
+  });
+
+  it('P0-04: the recorded "approved_with_minor_followups" decision is an approval, not a halt', () => {
+    const { review } = loadFixture(FIXTURE_P004_MINOR_FOLLOWUPS);
+    expect(review.decision).toBe('approved_with_minor_followups');
+
+    const dir = repoWithWork();
+    try {
+      installReview(dir, review);
+      const result = runJson(capture, { WT: dir }, dir);
+
+      expect(result.verdict).toBe('approved');
+      expect(result.verdictSource).toBe('approved_with_minor_followups');
+      expect(result.findingsResolved).toBe(true);
+      expect(result.findingsUnresolvedReason).toBe('');
+
+      // Nothing blocking: the follow-ups are observations, not a fix cycle.
+      expect(result.blockingFindings).toEqual([]);
+      expect(result.requiredChanges).toEqual([]);
+      // `recommendedActions` is outside the schema: reported, not silently dropped.
+      expect(result.schemaProblems.join(' ')).toContain('recommendedActions');
+      expect(runScript(publishable, { WT: dir }, dir).trim()).toBe('true');
+    } finally {
+      removeDir(dir);
+    }
+  });
+
+  it('all three verdict readers agree, and the recorded approval is publishable', () => {
+    [FIXTURE_RS01_OUTCOME_ACCEPT, FIXTURE_P004_MINOR_FOLLOWUPS].forEach((name) => {
+      const { review } = loadFixture(name);
+      const dir = repoWithWork();
+      try {
+        installReview(dir, review);
+        expect(runJson(capture, { WT: dir }, dir).verdict).toBe('approved');
+        expect(runScript(scriptFor('readVerdict'), { WT: dir }, dir).trim()).toBe('approved');
+        expect(runScript(publishable, { WT: dir }, dir).trim()).toBe('true');
+        expect(publishDecisionOf(dir).outcome).toBe('approved');
+      } finally {
+        removeDir(dir);
+      }
+    });
+  });
+
+  it('a genuine changes_requested still blocks and still starts a fix cycle', () => {
+    const review = {
+      decision: 'changes_requested',
+      headline: 'The guard is never called from the new path, so the defect is still reachable.',
+      blocking_issues: [
+        { id: 'B1', severity: 'critical', title: 'The guard is not on the new path', file: 'src/guard.ts:12' },
+      ],
+      non_blocking_issues: [],
+      required_actions_next_cycle: ['Call the guard from the new path and add a test that fails without it.'],
+    };
+    const dir = repoWithWork();
+    try {
+      installReview(dir, review);
+      const result = runJson(capture, { WT: dir }, dir);
+      expect(result.verdict).toBe('rejected');
+      expect(result.verdictSource).toBe('changes_requested');
+      expect(result.findingsResolved).toBe(true);
+      expect(result.blockingFindings.length).toBe(1);
+      expect(result.requiredChanges.length).toBe(1);
+      expect(runScript(scriptFor('readVerdict'), { WT: dir }, dir).trim()).toBe('rejected');
+      expect(runScript(publishable, { WT: dir }, dir).trim()).toBe('false');
+      // The fix cycle is still opened: reviewRequiredWork drives verdictBranch.
+      expect(runScript(scriptFor('readRequiredWork'), { WT: dir }, dir).trim()).toBe('true');
+    } finally {
+      removeDir(dir);
+    }
+  });
+
+  it('a verdict word outside the vocabulary is still a halt, not a guess', () => {
+    // approved_with_comments is the pinned control for "a verdict this workflow
+    // does not know": accepting it would be a judgement about what the reviewer
+    // meant, not a synonym for a recorded payload.
+    const { review } = loadFixture(FIXTURE_UNRECOGNISED_VERDICT);
+    const dir = repoWithWork();
+    try {
+      installReview(dir, review);
+      const result = runJson(capture, { WT: dir }, dir);
+      expect(result.verdict).toBe('rejected');
+      expect(result.findingsUnresolvedReason).toBe('unrecognised_verdict');
+      expect(result.schemaProblems.join(' ')).toContain('approved_with_comments');
+      expect(runScript(publishable, { WT: dir }, dir).trim()).toBe('false');
+    } finally {
+      removeDir(dir);
+    }
+  });
+
+  it('the reviewer prompt names every word the parser accepts, and nothing it rejects', () => {
+    const prompt = String(stepById('review').config!.instructions);
+
+    // The two claims the ticket quoted are gone: the prompt no longer describes a
+    // parser that cannot read a synonym, nor one that honours only `decision`.
+    expect(prompt).not.toContain('cannot guess a synonym');
+    expect(prompt).not.toContain('is the ONLY verdict key');
+
+    // Every normalised word in VERDICT_WORDS appears in the prompt, so a word
+    // added to the parser without the prompt - or the reverse - fails here.
+    const table = scriptFor('captureReview').match(/const VERDICT_WORDS = \{([\s\S]*?)\n\s*\};/)!;
+    expect(table).not.toBeNull();
+    const words: string[] = [];
+    Array.from(table[1].matchAll(/(approved|rejected): \[([\s\S]*?)\]/g)).forEach((entry) => {
+      Array.from(entry[2].matchAll(/'([a-z0-9]+)'/g)).forEach((m) => words.push(m[1]));
+    });
+    expect(words.length).toBeGreaterThan(10);
+    const promptWords = new Set(
+      Array.from(prompt.matchAll(/[A-Za-z][A-Za-z_]+/g)).map((m) => m[0].toLowerCase().replace(/[^a-z0-9]/g, '')),
+    );
+    words.forEach((word) => {
+      expect(promptWords.has(word)).toBe(true);
+    });
+
+    // And the word that still halts is named as such.
+    expect(prompt).toContain('approved_with_comments');
+  });
+});

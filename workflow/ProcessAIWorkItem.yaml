@@ -4616,9 +4616,13 @@ steps:
 
                           given to you as "REVIEW PATH", using EXACTLY this shape. The pipeline
 
-                          validates these key names, and it cannot guess a synonym, so a renamed key
+                          validates these key names and the two verdict values below. It reads no
 
-                          means your findings are discarded and the run is blocked:
+                          vocabulary outside them and it will not guess at one, so a renamed key or an
+
+                          invented verdict word stops the run for a human and your findings never reach
+
+                          the engineer:
 
                           {
                             "decision": "approved" | "changes_requested",
@@ -4643,9 +4647,41 @@ steps:
 
                           Rules:
 
-                          - `decision` is the ONLY verdict key. Do not write `verdict`, and do not nest
+                          - `decision` is the verdict key, and `"approved"` and `"changes_requested"`
 
-                            these keys under `review`.
+                            are the two values this pipeline is built around. Answer with ONE of those
+
+                            two words verbatim: they are the vocabulary this prompt and the parser
+
+                            share. For reviewers already in the field the parser also reads these
+
+                            synonyms - approval: approved, approve, pass, passed, accept, accepted, ok,
+
+                            approved_with_minor_followups; rejection: rejected, reject, fail, failed,
+
+                            declined, changes_requested, request_changes, needs_changes, needs_work.
+
+                            An approval that merely names follow-ups (`approved_with_minor_followups`)
+
+                            IS an approval: put those follow-ups in `non_blocking_issues` and approve.
+
+                            Any word outside this list (for example `approved_with_comments`) is
+
+                            reported as a pipeline/parser fault and the run stops for a human - the
+
+                            pipeline will not guess which cycle you meant.
+
+                          - Write these keys at the top level of the file, exactly as written.
+
+                            `decision` is the canonical verdict key; `verdict` and `outcome` are read as
+
+                            aliases for it, and a single `review` wrapper is unwrapped, because
+
+                            reviewers in the field have written both. That is tolerance for artefacts
+
+                            already in existence, not an alternative shape: write `decision`, do not
+
+                            nest these keys under `review`, and do not rename any other key.
 
                           - EVERY issue you want fixed goes in `blocking_issues`. An approval is
 
@@ -5040,13 +5076,19 @@ steps:
                             // confident, false reason, on a valid approval.
                             const normaliseKey = (k) => String(k == null ? '' : k).toLowerCase().replace(/[^a-z0-9]/g, '');
                             const REVIEW_SCHEMA = {
-                              decision: ['decision', 'verdict'],
+                              // `outcome` (REACTORY-302016408/20261228/2964774098, RS-01): a reviewer wrote
+                              // {"outcome":"accept","rationale":...}. With no recognised verdict key the review
+                              // was "a review that stated nothing" and was then reported to the ticket as a
+                              // REJECTION with no findings - a false reading of an approval. `outcome` answers
+                              // the same question as `decision`, so it is an alias of it, and `rationale` is
+                              // the same sentence as `headline`.
+                              decision: ['decision', 'verdict', 'outcome'],
                               blocking: ['blocking_issues', 'blockingIssues', 'blockingFindings', 'blocking_findings', 'blockers'],
                               nonBlocking: ['non_blocking_issues', 'nonBlockingIssues', 'nonBlockingFindings', 'non_blocking_findings'],
                               requiredActions: ['required_actions_next_cycle', 'requiredActions', 'requiredChanges', 'required_changes', 'changes'],
                               acceptance: ['acceptance_criteria_assessment', 'acceptanceCriteria', 'acceptance_criteria'],
                               findings: ['findings', 'observations'],
-                              headline: ['headline', 'verdictSummary', 'summary', 'reason'],
+                              headline: ['headline', 'verdictSummary', 'summary', 'reason', 'rationale'],
                             };
                             const schemaAliases = (name) => REVIEW_SCHEMA[name] || [];
                             // Every spelling of one field that is PRESENT in obj, in schema order. One field can
@@ -5134,8 +5176,29 @@ steps:
                             };
                             // The reviewer's words for a verdict, normalised once, so 'changes-requested',
                             // 'changes_requested' and 'Changes Requested' are one word in all three call sites.
+                            // THE VERDICT VOCABULARY. This table is the ONE list of verdict words the pipeline
+                            // accepts, and the reviewer prompt (step `review`, instructions, Rules bullet 1)
+                            // names every word in it verbatim. The prompt is not a paraphrase and this table is
+                            // not a guess at the prompt: the reviewer-schema test reads BOTH out of this file and
+                            // fails when they disagree, so the two cannot drift apart again. That is what the
+                            // prompt meant by "the vocabulary this prompt and the parser share".
+                            //
+                            // REACTORY-302016408/20261228/2964774098. `approved_with_minor_followups` (recorded
+                            // payload P0-04) is an APPROVAL: the reviewer approved the work in substance and
+                            // named only non-blocking follow-ups, and the pipeline halted the run for a human on
+                            // a synonym for a verdict it already understood. The work is publishable and the
+                            // follow-ups stay non-blocking observations.
+                            //
+                            // This is a list, not a prefix rule. `approved_with_comments` is the pinned control
+                            // for "a verdict in a vocabulary this workflow does not know" in the reviewer-schema
+                            // suite; accepting it would be a decision about what that reviewer meant, not a
+                            // synonym for a recorded payload.
                             const VERDICT_WORDS = {
-                              approved: ['approved', 'approve', 'pass', 'passed', 'accept', 'accepted', 'ok'],
+                              // The entries in this table are NORMALISED words (lower case, no punctuation),
+                              // because that is what resolveVerdict compares against. The reviewer writes
+                              // `approved_with_minor_followups`; the entry is 'approvedwithminorfollowups'.
+                              approved: ['approved', 'approve', 'pass', 'passed', 'accept', 'accepted', 'ok',
+                                'approvedwithminorfollowups'],
                               rejected: ['rejected', 'reject', 'fail', 'failed', 'declined', 'changesrequested', 'requestchanges', 'needschanges', 'needswork'],
                               review_unavailable: ['reviewunavailable', 'capturefailed'],
                             };
@@ -5158,18 +5221,51 @@ steps:
                             //                                     never turned into a blind fix cycle.
                             // Precedence is identical in every caller: the wrapper's own fields win, and inside
                             // one object `decision` (the canonical key) beats `verdict` (its alias).
+                            //
+                            // REACTORY-302016408/20261228/2964774098. Two recorded artefacts halted on this:
+                            //   RS-01  "decision": {"outcome":"accept","rationale":"..."} - `decision` was an
+                            //          OBJECT, so the only thing this resolver saw was a JSON blob and an approval
+                            //          was reported as "a verdict this workflow does not know";
+                            //   P0-04  "verdict":"approve" beside "decision":"approved_with_minor_followups" -
+                            //          `decision` was answered in a word the table does not list, and the plain
+                            //          `approve` sitting next to it was never read.
+                            // So every answer to the verdict question is a CANDIDATE, in precedence order, and the
+                            // first candidate that resolves to a known class wins. An object candidate is unwrapped
+                            // the same way (its own decision/verdict/outcome key). A review whose candidates are
+                            // ALL unrecognised is still reported as unrecognised: precedence is not weakened, since
+                            // a recognised `decision` is met first and wins.
+                            const verdictCandidates = (obj) => {
+                              const out = [];
+                              schemaEntries(obj, 'decision').forEach((entry) => {
+                                const value = entry.value;
+                                if (isEmptyValue(value)) return;
+                                if (value && typeof value === 'object' && !Array.isArray(value)) {
+                                  const nested = schemaEntries(value, 'decision').filter((entry2) => !isEmptyValue(entry2.value));
+                                  if (nested.length) nested.forEach((entry2) => out.push(entry2.value));
+                                  else out.push(value);
+                                  return;
+                                }
+                                out.push(value);
+                              });
+                              return out;
+                            };
                             const resolveVerdict = (raw) => {
                               const inner = (raw && typeof raw.review === 'object' && !Array.isArray(raw.review) && raw.review) ? raw.review : raw;
-                              let value = schemaValue(inner, 'decision');
-                              if (isEmptyValue(value) && inner !== raw) value = schemaValue(raw, 'decision');
-                              const source = showValue(value).trim().toLowerCase();
-                              const norm = normaliseKey(source);
-                              if (!norm) return { verdict: '', source: '', stated: false };
+                              let candidates = verdictCandidates(inner);
+                              if (inner !== raw) candidates = candidates.concat(verdictCandidates(raw));
                               const classes = Object.keys(VERDICT_WORDS);
-                              for (let i = 0; i < classes.length; i += 1) {
-                                if (VERDICT_WORDS[classes[i]].indexOf(norm) !== -1) return { verdict: classes[i], source: source, stated: true };
+                              let firstSource = '';
+                              for (let i = 0; i < candidates.length; i += 1) {
+                                const candidate = showValue(candidates[i]).trim().toLowerCase();
+                                const norm = normaliseKey(candidate);
+                                if (!norm) continue;
+                                if (!firstSource) firstSource = candidate;
+                                for (let j = 0; j < classes.length; j += 1) {
+                                  if (VERDICT_WORDS[classes[j]].indexOf(norm) !== -1) return { verdict: classes[j], source: candidate, stated: true };
+                                }
                               }
-                              return { verdict: '', source: source, stated: true };
+                              if (!firstSource) return { verdict: '', source: '', stated: false };
+                              return { verdict: '', source: firstSource, stated: true };
                             };
                             // <<< shared review schema
                             // >>> shared findings rendering (byte-identical in captureReview,
@@ -5395,7 +5491,7 @@ steps:
                             // any verdict fallback, because the fallback used to run first and made
                             // the "not a recognised verdict" problem below unreachable (B3).
                             const schemaProblems = [];
-                            if (!verdictResolved.stated) schemaProblems.push('review.json has no "decision" (or "verdict") key');
+                            if (!verdictResolved.stated) schemaProblems.push('review.json has no "decision" (or "verdict" or "outcome") key');
                             else if (!verdict) schemaProblems.push('"decision" was "' + norm + '", which is not a recognised verdict');
 
                             // EVERY spelling present is read and concatenated, from BOTH objects. Taking
@@ -6105,13 +6201,19 @@ steps:
                             // confident, false reason, on a valid approval.
                             const normaliseKey = (k) => String(k == null ? '' : k).toLowerCase().replace(/[^a-z0-9]/g, '');
                             const REVIEW_SCHEMA = {
-                              decision: ['decision', 'verdict'],
+                              // `outcome` (REACTORY-302016408/20261228/2964774098, RS-01): a reviewer wrote
+                              // {"outcome":"accept","rationale":...}. With no recognised verdict key the review
+                              // was "a review that stated nothing" and was then reported to the ticket as a
+                              // REJECTION with no findings - a false reading of an approval. `outcome` answers
+                              // the same question as `decision`, so it is an alias of it, and `rationale` is
+                              // the same sentence as `headline`.
+                              decision: ['decision', 'verdict', 'outcome'],
                               blocking: ['blocking_issues', 'blockingIssues', 'blockingFindings', 'blocking_findings', 'blockers'],
                               nonBlocking: ['non_blocking_issues', 'nonBlockingIssues', 'nonBlockingFindings', 'non_blocking_findings'],
                               requiredActions: ['required_actions_next_cycle', 'requiredActions', 'requiredChanges', 'required_changes', 'changes'],
                               acceptance: ['acceptance_criteria_assessment', 'acceptanceCriteria', 'acceptance_criteria'],
                               findings: ['findings', 'observations'],
-                              headline: ['headline', 'verdictSummary', 'summary', 'reason'],
+                              headline: ['headline', 'verdictSummary', 'summary', 'reason', 'rationale'],
                             };
                             const schemaAliases = (name) => REVIEW_SCHEMA[name] || [];
                             // Every spelling of one field that is PRESENT in obj, in schema order. One field can
@@ -6199,8 +6301,29 @@ steps:
                             };
                             // The reviewer's words for a verdict, normalised once, so 'changes-requested',
                             // 'changes_requested' and 'Changes Requested' are one word in all three call sites.
+                            // THE VERDICT VOCABULARY. This table is the ONE list of verdict words the pipeline
+                            // accepts, and the reviewer prompt (step `review`, instructions, Rules bullet 1)
+                            // names every word in it verbatim. The prompt is not a paraphrase and this table is
+                            // not a guess at the prompt: the reviewer-schema test reads BOTH out of this file and
+                            // fails when they disagree, so the two cannot drift apart again. That is what the
+                            // prompt meant by "the vocabulary this prompt and the parser share".
+                            //
+                            // REACTORY-302016408/20261228/2964774098. `approved_with_minor_followups` (recorded
+                            // payload P0-04) is an APPROVAL: the reviewer approved the work in substance and
+                            // named only non-blocking follow-ups, and the pipeline halted the run for a human on
+                            // a synonym for a verdict it already understood. The work is publishable and the
+                            // follow-ups stay non-blocking observations.
+                            //
+                            // This is a list, not a prefix rule. `approved_with_comments` is the pinned control
+                            // for "a verdict in a vocabulary this workflow does not know" in the reviewer-schema
+                            // suite; accepting it would be a decision about what that reviewer meant, not a
+                            // synonym for a recorded payload.
                             const VERDICT_WORDS = {
-                              approved: ['approved', 'approve', 'pass', 'passed', 'accept', 'accepted', 'ok'],
+                              // The entries in this table are NORMALISED words (lower case, no punctuation),
+                              // because that is what resolveVerdict compares against. The reviewer writes
+                              // `approved_with_minor_followups`; the entry is 'approvedwithminorfollowups'.
+                              approved: ['approved', 'approve', 'pass', 'passed', 'accept', 'accepted', 'ok',
+                                'approvedwithminorfollowups'],
                               rejected: ['rejected', 'reject', 'fail', 'failed', 'declined', 'changesrequested', 'requestchanges', 'needschanges', 'needswork'],
                               review_unavailable: ['reviewunavailable', 'capturefailed'],
                             };
@@ -6223,18 +6346,51 @@ steps:
                             //                                     never turned into a blind fix cycle.
                             // Precedence is identical in every caller: the wrapper's own fields win, and inside
                             // one object `decision` (the canonical key) beats `verdict` (its alias).
+                            //
+                            // REACTORY-302016408/20261228/2964774098. Two recorded artefacts halted on this:
+                            //   RS-01  "decision": {"outcome":"accept","rationale":"..."} - `decision` was an
+                            //          OBJECT, so the only thing this resolver saw was a JSON blob and an approval
+                            //          was reported as "a verdict this workflow does not know";
+                            //   P0-04  "verdict":"approve" beside "decision":"approved_with_minor_followups" -
+                            //          `decision` was answered in a word the table does not list, and the plain
+                            //          `approve` sitting next to it was never read.
+                            // So every answer to the verdict question is a CANDIDATE, in precedence order, and the
+                            // first candidate that resolves to a known class wins. An object candidate is unwrapped
+                            // the same way (its own decision/verdict/outcome key). A review whose candidates are
+                            // ALL unrecognised is still reported as unrecognised: precedence is not weakened, since
+                            // a recognised `decision` is met first and wins.
+                            const verdictCandidates = (obj) => {
+                              const out = [];
+                              schemaEntries(obj, 'decision').forEach((entry) => {
+                                const value = entry.value;
+                                if (isEmptyValue(value)) return;
+                                if (value && typeof value === 'object' && !Array.isArray(value)) {
+                                  const nested = schemaEntries(value, 'decision').filter((entry2) => !isEmptyValue(entry2.value));
+                                  if (nested.length) nested.forEach((entry2) => out.push(entry2.value));
+                                  else out.push(value);
+                                  return;
+                                }
+                                out.push(value);
+                              });
+                              return out;
+                            };
                             const resolveVerdict = (raw) => {
                               const inner = (raw && typeof raw.review === 'object' && !Array.isArray(raw.review) && raw.review) ? raw.review : raw;
-                              let value = schemaValue(inner, 'decision');
-                              if (isEmptyValue(value) && inner !== raw) value = schemaValue(raw, 'decision');
-                              const source = showValue(value).trim().toLowerCase();
-                              const norm = normaliseKey(source);
-                              if (!norm) return { verdict: '', source: '', stated: false };
+                              let candidates = verdictCandidates(inner);
+                              if (inner !== raw) candidates = candidates.concat(verdictCandidates(raw));
                               const classes = Object.keys(VERDICT_WORDS);
-                              for (let i = 0; i < classes.length; i += 1) {
-                                if (VERDICT_WORDS[classes[i]].indexOf(norm) !== -1) return { verdict: classes[i], source: source, stated: true };
+                              let firstSource = '';
+                              for (let i = 0; i < candidates.length; i += 1) {
+                                const candidate = showValue(candidates[i]).trim().toLowerCase();
+                                const norm = normaliseKey(candidate);
+                                if (!norm) continue;
+                                if (!firstSource) firstSource = candidate;
+                                for (let j = 0; j < classes.length; j += 1) {
+                                  if (VERDICT_WORDS[classes[j]].indexOf(norm) !== -1) return { verdict: classes[j], source: candidate, stated: true };
+                                }
                               }
-                              return { verdict: '', source: source, stated: true };
+                              if (!firstSource) return { verdict: '', source: '', stated: false };
+                              return { verdict: '', source: firstSource, stated: true };
                             };
                             // <<< shared review schema
 
@@ -7424,13 +7580,19 @@ steps:
                       // confident, false reason, on a valid approval.
                       const normaliseKey = (k) => String(k == null ? '' : k).toLowerCase().replace(/[^a-z0-9]/g, '');
                       const REVIEW_SCHEMA = {
-                        decision: ['decision', 'verdict'],
+                        // `outcome` (REACTORY-302016408/20261228/2964774098, RS-01): a reviewer wrote
+                        // {"outcome":"accept","rationale":...}. With no recognised verdict key the review
+                        // was "a review that stated nothing" and was then reported to the ticket as a
+                        // REJECTION with no findings - a false reading of an approval. `outcome` answers
+                        // the same question as `decision`, so it is an alias of it, and `rationale` is
+                        // the same sentence as `headline`.
+                        decision: ['decision', 'verdict', 'outcome'],
                         blocking: ['blocking_issues', 'blockingIssues', 'blockingFindings', 'blocking_findings', 'blockers'],
                         nonBlocking: ['non_blocking_issues', 'nonBlockingIssues', 'nonBlockingFindings', 'non_blocking_findings'],
                         requiredActions: ['required_actions_next_cycle', 'requiredActions', 'requiredChanges', 'required_changes', 'changes'],
                         acceptance: ['acceptance_criteria_assessment', 'acceptanceCriteria', 'acceptance_criteria'],
                         findings: ['findings', 'observations'],
-                        headline: ['headline', 'verdictSummary', 'summary', 'reason'],
+                        headline: ['headline', 'verdictSummary', 'summary', 'reason', 'rationale'],
                       };
                       const schemaAliases = (name) => REVIEW_SCHEMA[name] || [];
                       // Every spelling of one field that is PRESENT in obj, in schema order. One field can
@@ -7518,8 +7680,29 @@ steps:
                       };
                       // The reviewer's words for a verdict, normalised once, so 'changes-requested',
                       // 'changes_requested' and 'Changes Requested' are one word in all three call sites.
+                      // THE VERDICT VOCABULARY. This table is the ONE list of verdict words the pipeline
+                      // accepts, and the reviewer prompt (step `review`, instructions, Rules bullet 1)
+                      // names every word in it verbatim. The prompt is not a paraphrase and this table is
+                      // not a guess at the prompt: the reviewer-schema test reads BOTH out of this file and
+                      // fails when they disagree, so the two cannot drift apart again. That is what the
+                      // prompt meant by "the vocabulary this prompt and the parser share".
+                      //
+                      // REACTORY-302016408/20261228/2964774098. `approved_with_minor_followups` (recorded
+                      // payload P0-04) is an APPROVAL: the reviewer approved the work in substance and
+                      // named only non-blocking follow-ups, and the pipeline halted the run for a human on
+                      // a synonym for a verdict it already understood. The work is publishable and the
+                      // follow-ups stay non-blocking observations.
+                      //
+                      // This is a list, not a prefix rule. `approved_with_comments` is the pinned control
+                      // for "a verdict in a vocabulary this workflow does not know" in the reviewer-schema
+                      // suite; accepting it would be a decision about what that reviewer meant, not a
+                      // synonym for a recorded payload.
                       const VERDICT_WORDS = {
-                        approved: ['approved', 'approve', 'pass', 'passed', 'accept', 'accepted', 'ok'],
+                        // The entries in this table are NORMALISED words (lower case, no punctuation),
+                        // because that is what resolveVerdict compares against. The reviewer writes
+                        // `approved_with_minor_followups`; the entry is 'approvedwithminorfollowups'.
+                        approved: ['approved', 'approve', 'pass', 'passed', 'accept', 'accepted', 'ok',
+                          'approvedwithminorfollowups'],
                         rejected: ['rejected', 'reject', 'fail', 'failed', 'declined', 'changesrequested', 'requestchanges', 'needschanges', 'needswork'],
                         review_unavailable: ['reviewunavailable', 'capturefailed'],
                       };
@@ -7542,18 +7725,51 @@ steps:
                       //                                     never turned into a blind fix cycle.
                       // Precedence is identical in every caller: the wrapper's own fields win, and inside
                       // one object `decision` (the canonical key) beats `verdict` (its alias).
+                      //
+                      // REACTORY-302016408/20261228/2964774098. Two recorded artefacts halted on this:
+                      //   RS-01  "decision": {"outcome":"accept","rationale":"..."} - `decision` was an
+                      //          OBJECT, so the only thing this resolver saw was a JSON blob and an approval
+                      //          was reported as "a verdict this workflow does not know";
+                      //   P0-04  "verdict":"approve" beside "decision":"approved_with_minor_followups" -
+                      //          `decision` was answered in a word the table does not list, and the plain
+                      //          `approve` sitting next to it was never read.
+                      // So every answer to the verdict question is a CANDIDATE, in precedence order, and the
+                      // first candidate that resolves to a known class wins. An object candidate is unwrapped
+                      // the same way (its own decision/verdict/outcome key). A review whose candidates are
+                      // ALL unrecognised is still reported as unrecognised: precedence is not weakened, since
+                      // a recognised `decision` is met first and wins.
+                      const verdictCandidates = (obj) => {
+                        const out = [];
+                        schemaEntries(obj, 'decision').forEach((entry) => {
+                          const value = entry.value;
+                          if (isEmptyValue(value)) return;
+                          if (value && typeof value === 'object' && !Array.isArray(value)) {
+                            const nested = schemaEntries(value, 'decision').filter((entry2) => !isEmptyValue(entry2.value));
+                            if (nested.length) nested.forEach((entry2) => out.push(entry2.value));
+                            else out.push(value);
+                            return;
+                          }
+                          out.push(value);
+                        });
+                        return out;
+                      };
                       const resolveVerdict = (raw) => {
                         const inner = (raw && typeof raw.review === 'object' && !Array.isArray(raw.review) && raw.review) ? raw.review : raw;
-                        let value = schemaValue(inner, 'decision');
-                        if (isEmptyValue(value) && inner !== raw) value = schemaValue(raw, 'decision');
-                        const source = showValue(value).trim().toLowerCase();
-                        const norm = normaliseKey(source);
-                        if (!norm) return { verdict: '', source: '', stated: false };
+                        let candidates = verdictCandidates(inner);
+                        if (inner !== raw) candidates = candidates.concat(verdictCandidates(raw));
                         const classes = Object.keys(VERDICT_WORDS);
-                        for (let i = 0; i < classes.length; i += 1) {
-                          if (VERDICT_WORDS[classes[i]].indexOf(norm) !== -1) return { verdict: classes[i], source: source, stated: true };
+                        let firstSource = '';
+                        for (let i = 0; i < candidates.length; i += 1) {
+                          const candidate = showValue(candidates[i]).trim().toLowerCase();
+                          const norm = normaliseKey(candidate);
+                          if (!norm) continue;
+                          if (!firstSource) firstSource = candidate;
+                          for (let j = 0; j < classes.length; j += 1) {
+                            if (VERDICT_WORDS[classes[j]].indexOf(norm) !== -1) return { verdict: classes[j], source: candidate, stated: true };
+                          }
                         }
-                        return { verdict: '', source: source, stated: true };
+                        if (!firstSource) return { verdict: '', source: '', stated: false };
+                        return { verdict: '', source: firstSource, stated: true };
                       };
                       // <<< shared review schema
 

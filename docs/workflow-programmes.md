@@ -270,7 +270,7 @@ Create a programme from any signed-in user's context:
 const service = context.getService('reactor.WorkflowProgrammeService@1.0.0');
 await service.createProgramme({
   name: 'Reactor hardening',
-  childWorkflowId: 'core.ProcessAITicket@1.4.8',
+  childWorkflowId: 'core.ProcessAITicket@1.4.9',
   childInputDefaults: { agentId: 'ReactorAIPersona' },
   packages: [
     { id: 'schema', title: 'Schema migration', input: { ticketReference: 'ACME-1' } },

@@ -1,0 +1,146 @@
+{
+  "reviewer": "qualityquinn",
+  "ticket": {
+    "reference": "REACTORY-302016408/20261228/456239442",
+    "title": "[LMS Readiness] P0-04 Add the commerce hook-point (productId) to ReactoryClassroomCourse",
+    "type": "feature-request"
+  },
+  "reviewCycle": 0,
+  "reviewedAt": "2026-12-28T06:10:00.000Z",
+  "verdict": "approve",
+  "decision": "approved_with_minor_followups",
+  "blockingFindings": [],
+  "summary": "Verified independently against the worktree, not just the report. The change is correct, minimal and in the right places: nullable indexed product_id on the entity, an idempotent migration whose hand-written TypeORM index name I recomputed and cross-checked against the baseline migration, productId exposed on the GraphQL course type and both create/update inputs (SDL parses, 30 definitions), and productId typed on the service input interfaces and persisted by createCourse and updateCourse. I re-ran the affected suite (26/26 green, exit 0) and confirmed the worktree's tests/unit baseline redness is environmental (worktree path depth breaks '../../../database/tenant/ClientKeyColumn'; the one assertion failure reads a reactory-pwa-client file by path), plus a pre-existing failure in the primary module (course_create_mode.test.ts, route \"class-create\" not found) that is unrelated to this change. No price/currency field was added. No blocking issues; four non-blocking observations are recorded below.",
+  "acceptanceCriteria": [
+    {
+      "criterion": "ReactoryClassroomCourse.productId exists (nullable, indexed) and the column is created.",
+      "status": "met",
+      "evidence": "models/ReactoryClassroomCourse.ts:54-56 `@Column({ name: 'product_id', type: 'varchar', nullable: true }) @Index() productId: string;` directly after organizationId. migrations/typeorm/20261228000000-CourseProductId.ts adds the column and the index, both IF NOT EXISTS; filename matches the CLASSROOM_MIGRATIONS glob '[0-9]*-*.ts' and sorts after the 20260924 tenancy migration."
+    },
+    {
+      "criterion": "productId is selectable on the GraphQL course type and accepted on the create/update course inputs; createCourse / updateCourse persist it.",
+      "status": "met",
+      "evidence": "graphql/types/ReactoryClassroom.graphql:84 (ReactoryClassroomCourse), :284 (CreateReactoryClassroomCourseInput), :302 (UpdateReactoryClassroomCourseInput). Re-parsed with graphql.parse: valid, productId present on all three. Service: CreateReactoryClassroomCourseInput/UpdateReactoryClassroomCourseInput gained productId?: string; createCourse maps productId: input.productId into repository.create(); updateCourse merges via the existing Object.assign(course, input) so null clears. Resolver passes params.input straight through and spreads ...course on return, so no resolver change is required."
+    },
+    {
+      "criterion": "Existing courses (null productId) are unaffected.",
+      "status": "met",
+      "evidence": "Column is nullable with no default and no backfill; no query path filters on productId; updateCourse only writes it when supplied. All 26 existing + new course service tests pass unchanged (the one strict create expectation was extended with productId: undefined rather than loosened)."
+    },
+    {
+      "criterion": "Scoped npx tsc --noEmit clean; classroom jest passes.",
+      "status": "met_with_caveat",
+      "evidence": "I reproduced the scoped tsc run against /tmp/tsconfig.worktree-check.json: 2229 raw error lines repository-wide, none attributable to productId usage or the new migration; the changed files only carry the pre-existing error shapes (ClientKeyColumn path resolution in the worktree, organizationId/roles on IMembershipDocument, testHelpers on Global, mock objects not being full entities). Course service suite 26/26 green, exit 0. Whole tests/unit in the worktree is 10 failed / 11 passed suites with 1 failed test — all environmental, detailed below — so the literal 'classroom jest passes' cannot be demonstrated end-to-end from a worktree; the primary module run is 19/20 suites green with the single pre-existing unrelated course_create_mode.test.ts failure."
+    },
+    {
+      "criterion": "No price/currency field added (price is resolved from the Product at checkout).",
+      "status": "met",
+      "evidence": "grep for productId/product_id across the worktree shows only the entity column, the migration, the three SDL fields, the two input interface fields, the one create mapping and the two new tests. No price/currency column, GraphQL field, input or service mapping."
+    }
+  ],
+  "verifiedClaims": [
+    {
+      "claim": "ReactoryClassroomCourseService suite 26/26 green, exit 0.",
+      "verified": true,
+      "how": "Re-ran run-worktree-tests.js with --module-root <worktree> and the absolute test path: 'Test Suites: 1 passed, 1 total / Tests: 26 passed, 26 total', exit code 0. Both new tests ('should persist the commerce productId when one is provided', 'should set and clear the commerce productId on update') executed and passed."
+    },
+    {
+      "claim": "Migration index name IDX_76aac12517d2ef0167fab2fe0f matches TypeORM's DefaultNamingStrategy.",
+      "verified": true,
+      "how": "Recomputed IDX_ + sha1('<table>_<column>').substr(0,26) for reactory_classroom_course_product_id -> IDX_76aac12517d2ef0167fab2fe0f; cross-checked the same formula reproduces the baseline migration's IDX_f93d96247b0aeaf8865a36a2f0 (instructor_id) and IDX_eb91b8911b3532f865d056284a (organization_id). No custom NamingStrategy is configured in the classroom DataSource or in src/database/connectionOptions.ts."
+    },
+    {
+      "claim": "GraphQL SDL remains valid and productId is on the type and both inputs.",
+      "verified": true,
+      "how": "Parsed the file with graphql.parse: 30 definitions, productId: String present on ReactoryClassroomCourse, CreateReactoryClassroomCourseInput and UpdateReactoryClassroomCourseInput."
+    },
+    {
+      "claim": "Whole worktree tests/unit failures are pre-existing environment problems.",
+      "verified": true,
+      "how": "Reproduced: 10 suites fail to load with \"Cannot find module '../../../database/tenant/ClientKeyColumn' from .../ai-reactory-302016408-20261228-456239442/models/ReactoryClassroomCourse.ts\" — a path-depth artefact of the worktree mount (src/modules/reactory-worktrees/<id> is one level deeper than src/modules/<module>). The single assertion failure ('custom grid toolbars bind the live search text') is ENOENT on /Users/wernerw/Projects/reactory/reactory-express-server/reactory-pwa-client/...MaterialTableWidget.tsx, unrelated to this change. Both are unaffected by the diff (the import line and that file read are untouched)."
+    },
+    {
+      "claim": "Primary reactory-classroom module is green apart from pre-existing failures.",
+      "verified": true,
+      "how": "Ran the same harness against the unmodified primary module: 19/20 suites, 293/294 tests pass; the single failure is course_create_mode.test.ts 'the class routes keep their explicit mode wiring' — 'route \"class-create\" not found in src/data/clientConfigs/booktutor/routes/index.ts' — pre-existing on master and unrelated to productId."
+    },
+    {
+      "claim": "tsc error set is identical before and after (138 unique signatures, empty diff).",
+      "verified": "partially",
+      "how": "No new error LOCATION is introduced in production code and no productId usage is mistyped, but the signature set is not strictly byte-identical: because productId is declared as a non-optional `productId: string`, the pre-existing 'is missing the following properties from type ReactoryClassroomCourse' errors now list productId too (e.g. 'clientKey, instructorIds, organizationId, productId, and 15 more'), and the test file gained the one error location the engineer acknowledged. Same error class, wider message, plus one duplicate location — not a regression, but the '138 identical signatures' wording overstates the equality."
+    },
+    {
+      "claim": "Branch commit 7ce36cc.",
+      "verified": false,
+      "how": "7ce36cc exists ('AI engineering run: REACTORY-302016408/20261228/456239442', parent f49209a) and its tree is identical to the staged diff, but no branch contains it and it is not an ancestor of HEAD. The feature branch is still at f49209a with the five changes staged and uncommitted, which matches the pipeline's expectation (0 commits ahead, uncommitted worktree changes), so publication is fine — only the report's commit reference is stale."
+    }
+  ],
+  "nonBlockingFindings": [
+    {
+      "id": "NB-1",
+      "severity": "low",
+      "category": "consistency / shadow type",
+      "file": "types/classroom.types.ts",
+      "detail": "The module carries a hand-maintained duplicate of the course shape (types/classroom.types.ts:3-27, ReactoryClassroomCourse with organizationId?: string etc.) that is now out of sync — it has no productId. It is exported from types/index.ts and referenced by IReactoryClassroomCourseService; today only IReactoryClassroomClassService is imported elsewhere, so nothing breaks. Risk is P3 picking up this DTO and finding no productId.",
+      "recommendation": "Add `productId?: string;` next to organizationId in types/classroom.types.ts (one line, no behaviour change), or note it as a P3 follow-up."
+    },
+    {
+      "id": "NB-2",
+      "severity": "low",
+      "category": "test coverage / drift guard",
+      "file": "tests/unit/services/ReactoryClassroomCourseService.test.ts",
+      "detail": "There is no test anywhere asserting that the migration's hard-coded index name still equals what TypeORM derives for the @Index() on the entity. The engineer verified it by hand (and I reproduced it), but a future regeneration of the migration or a naming change would silently desync synchronize and migrations.",
+      "recommendation": "Optional ~6-line unit test comparing the migration's CREATE INDEX name against DefaultNamingStrategy.indexName('reactory_classroom_course', ['product_id']) (or asserting the migration file contains the expected name)."
+    },
+    {
+      "id": "NB-3",
+      "severity": "trivial",
+      "category": "migration consistency",
+      "file": "migrations/typeorm/20261228000000-CourseProductId.ts",
+      "detail": "down() drops the index with a schema-qualified name (\"public\".\"IDX_...\") while up() creates it unqualified, and neither the baseline nor the tenancy migration schema-qualifies. Harmless in practice because the following DROP COLUMN removes the index anyway, but it is an inconsistency inside the module's migration style.",
+      "recommendation": "Drop the \"public\". prefix in down() to match the rest of the migrations directory."
+    },
+    {
+      "id": "NB-4",
+      "severity": "trivial",
+      "category": "report accuracy",
+      "file": ".ai-agent/report.json",
+      "detail": "Two report statements are imprecise: (a) branch.commit '7ce36cc' points at an unreachable duplicate commit — the branch HEAD is f49209a with the work staged; (b) 'normalised error-signature set identical, 138 -> 138, diff empty' hides the fact that the existing 'missing properties' tsc messages now include productId because the entity field is non-optional (consistent with organizationId, so the code choice is fine).",
+      "recommendation": "Correct the commit reference and soften the tsc wording in the next report revision. No code change required."
+    }
+  ],
+  "notes": [
+    "Entity field is declared `productId: string` (non-optional) rather than `productId?: string`. This matches the neighbouring nullable columns (organizationId, thumbnailUrl, gradeLevel are all `string`) and is the house style for this entity, so it is accepted as-is; the only effect is that loosely-typed test mocks now also need productId.",
+    "updateCourse clears via the existing Object.assign(course, input); the GraphQL Update input is `productId: String` (nullable), so null-clearing is reachable from the API, and the new test asserts both set and clear.",
+    "Scope discipline is correct: no forms/UI, no seed change, no validation beyond the type, no price/currency, no resolver change needed.",
+    "Neither the worktree-relative ClientKeyColumn resolution gap nor the primary-module course_create_mode.test.ts failure is caused by this change; both are worth separate tickets, not this PR."
+  ],
+  "recommendedActions": [
+    {
+      "priority": "P3",
+      "action": "Add `productId?: string` to the shadow course DTO in types/classroom.types.ts (NB-1).",
+      "owner": "engineer (optional, in this branch or the P3 branch)"
+    },
+    {
+      "priority": "P3",
+      "action": "Add a drift test pinning the migration index name to DefaultNamingStrategy.indexName (NB-2).",
+      "owner": "engineer / QA"
+    },
+    {
+      "priority": "P3",
+      "action": "Remove the \"public\". schema prefix from the down() DROP INDEX (NB-3).",
+      "owner": "engineer"
+    },
+    {
+      "priority": "P4",
+      "action": "Fix the report's branch.commit and tsc wording (NB-4) before publication.",
+      "owner": "engineer"
+    },
+    {
+      "priority": "P4",
+      "action": "Separate ticket: worktree jest resolver does not re-anchor relative specifiers that escape the module root ('../../../database/...'), which is why 10 classroom suites cannot load from a worktree. Also record the pre-existing course_create_mode.test.ts 'class-create' route failure on master.",
+      "owner": "ReactorAIPersona / QA"
+    }
+  ],
+  "recommendedMergeState": "merge-ready"
+}
