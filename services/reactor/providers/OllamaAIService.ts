@@ -121,6 +121,15 @@ class OllamaAIService extends AIProviderBase {
     return sortByName(tools, (tool) => tool.function?.name ?? "");
   }
 
+  /**
+   * How long Ollama keeps the model, and with it the prompt it can reuse, after a request. Sent
+   * only when configured: the server has its own setting, which a request would override.
+   */
+  private keepAlive(): { keep_alive?: string } {
+    const caching = this.promptCaching;
+    return caching?.dialect === "ollama" && caching.ttlConfigured ? { keep_alive: caching.ttl } : {};
+  }
+
   // --- Message building ---
 
   /**
@@ -271,6 +280,7 @@ class OllamaAIService extends AIProviderBase {
         messages,
         tools: tools.length > 0 ? tools : undefined,
         stream: true,
+        ...this.keepAlive(),
         ...(extra?.format !== undefined ? { format: extra.format } : {}),
         ...(extra?.options ? { options: extra.options } : {}),
       });
@@ -426,6 +436,7 @@ class OllamaAIService extends AIProviderBase {
       messages,
       tools: tools.length > 0 ? tools : undefined,
       stream: false,
+      ...this.keepAlive(),
       ...(extra?.format !== undefined ? { format: extra.format } : {}),
       ...(extra?.options ? { options: extra.options } : {}),
     });

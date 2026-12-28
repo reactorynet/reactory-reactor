@@ -276,6 +276,24 @@ describe("ReactorConversationService - provider resolution", () => {
       update.mockRestore();
     });
 
+    it("caches for the stored model on the OpenAI-compatible service, and knows xAI by its declared type", async () => {
+      service.openaiService = { ...fakeService("openai"), requestModelId: "stored-model", chatState: { modelId: "stored-model" } };
+      service.providerService = {
+        assertModelAccess: jest.fn(async (): Promise<void> => undefined),
+        resolveServiceType: jest.fn(async () => "grok-gateway"),
+        getProvider: jest.fn(async () => ({
+          id: "grok-gateway", providerType: "xai", models: [{ id: "stored-model", contextLength: 1_000_000 }, { id: "grok-4.5" }],
+        })),
+      };
+      const persona = { id: "p1", providerId: "grok-gateway", modelId: "grok-4.5", config: {} };
+      await service.executeProviderChat("grok-gateway", undefined, persona, {
+        personaId: "p1", message: "hi", providerConfig: { thinkingResolved: true },
+      });
+      expect(service.openaiService.configurePromptCaching).toHaveBeenCalledWith(
+        expect.objectContaining({ dialect: "xai", key: "grok-gateway/stored-model", anchors: [300_000, 600_000] }),
+      );
+    });
+
     it("uses the cache settings of the model the service will send, not the persona's", async () => {
       service.anthropicService = { ...fakeService("anthropic"), requestModelId: "sent-model" };
       service.providerService = {

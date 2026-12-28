@@ -1,6 +1,8 @@
 import { ObjectId } from 'mongodb';
 import AnthropicService from '../AnthropicService';
 import AWSBedrockService from '../AWSBedrockService';
+import OllamaAIService from '../OllamaAIService';
+import OpenAIService from '../OpenAIService';
 import { StreamingMode } from '../../types/streaming.types';
 import { forgetMarkerRefusals, markersRefused, resolvePromptCaching } from '../../promptCache';
 import { nextResponseLanguage } from '../../language/responseLanguage';
@@ -298,6 +300,131 @@ describe('prompt cache points: Bedrock', () => {
   });
 });
 
+describe('OpenAI-compatible requests', () => {
+  beforeEach(() => forgetMarkerRefusals());
+  const system = 'You are helpful.\n<reactory-response-language>\nRespond in en.\n</reactory-response-language>';
+  const openai = (caching: any, modelId = 'gpt-5.6-sol') => {
+    const svc = prepare(new OpenAIService({ apiKey: 'x' } as any, context()), modelId, caching);
+    svc.modelSupportsFunctionCalling = async () => true;
+    svc.chatState.modelId = modelId;
+    svc.chatState.history = [{ id: 's', role: 'system', content: system }];
+    return svc;
+  };
+  const breakpoints = (messages: any[]) => messages.flatMap((message: any, m: number) =>
+    (Array.isArray(message.content) ? message.content : []).map((part: any, p: number) => (part.prompt_cache_breakpoint ? `${m}.${p}` : '')).filter(Boolean));
+
+  it('gpt-5.6 and later: a key, and a breakpoint after the shared system text', async () => {
+    const prompt = await openai({ type: 'openai' }).createPrompt('hi');
+    expect(prompt.prompt_cache_key).toMatch(/^reactor-[0-9a-f]{32}$/);
+    expect(prompt.prompt_cache_key).not.toContain('c1');
+    expect(prompt.messages[0].content[0]).toEqual({ type: 'text', text: 'You are helpful.', prompt_cache_breakpoint: { mode: 'explicit' } });
+    expect(prompt.messages[0].content[1].text).toContain('Respond in en.');
+    expect(breakpoints(prompt.messages)).toEqual(['0.0']);
+  });
+
+  it('earlier models: only the key, the same for every request of a conversation', async () => {
+    const svc = openai({ type: 'openai' }, 'gpt-5.4');
+    const [one, two] = [await svc.createPrompt('hi'), await svc.createPrompt('again')];
+    expect(one.prompt_cache_key).toBe(two.prompt_cache_key);
+    expect(breakpoints(one.messages)).toEqual([]);
+    expect(one.messages[0].content).toBe(system);
+    svc.chatState.id = 'c2';
+    expect((await svc.createPrompt('hi')).prompt_cache_key).not.toBe(one.prompt_cache_key);
+  });
+
+  it.each([['azure-openai'], ['some-gateway']])('%s: nothing it might refuse', async (type) => {
+    const prompt = await openai({ type }).createPrompt('hi');
+    expect(prompt).not.toHaveProperty('prompt_cache_key');
+    expect(JSON.stringify(prompt)).not.toContain('prompt_cache');
+  });
+
+  it('a long conversation gets breakpoints at 300k and 600k, which then stay', async () => {
+    const svc = openai({ type: 'openai', contextLength: 1_050_000 });
+    // About 50k tokens each.
+    const turn = (i: number) => [
+      { id: `u${i}`, role: 'user', content: `${i}:`.padEnd(100_000, 'u') },
+      { id: `a${i}`, role: 'assistant', content: `${i}:`.padEnd(100_000, 'a') },
+    ];
+    svc.chatState.history = [{ id: 's', role: 'system', content: system }, ...Array.from({ length: 14 }, (_, i) => turn(i)).flat()];
+    svc.ai = { chat: { completions: { create: jest.fn(async () => ({
+      choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 700_000, completion_tokens: 1, total_tokens: 700_001, prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 700_000 } },
+    })) } } };
+    const prompt = await svc.createPrompt('next');
+    const marks = breakpoints(prompt.messages);
+    expect(marks).toHaveLength(3);
+    expect(marks[0]).toBe('0.0');
+    await svc.getAIResponse(prompt);
+    const state = svc.takePromptCacheState();
+    expect(state.anchors.map((anchor: any) => anchor.threshold)).toEqual([300_000, 600_000]);
+    expect(state.lastUsage).toMatchObject({ prompt: 700_000, written: 700_000 });
+
+    svc.chatState.history.push({ id: 'u', role: 'user', content: 'next' }, { id: 'a', role: 'assistant', content: 'ok' });
+    expect(breakpoints((await svc.createPrompt('more')).messages)).toEqual(marks);
+  });
+
+  it('answers without cache fields when the endpoint refuses them', async () => {
+    const svc = openai({ type: 'openai' });
+    const sent: any[] = [];
+    svc.ai = { chat: { completions: { create: jest.fn(async (request: any) => {
+      sent.push(request);
+      if (JSON.stringify(request).includes('prompt_cache')) {
+        throw Object.assign(new Error('Unrecognized request argument supplied: prompt_cache_key'), { status: 400 });
+      }
+      return { choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }] };
+    }) } } };
+    const response = await svc.getAIResponse(await svc.createPrompt('hi'));
+    expect(response.choices[0].message.content).toBe('ok');
+    expect(sent).toHaveLength(2);
+    expect(sent[1].messages.map((m: any) => m.role)).toEqual(sent[0].messages.map((m: any) => m.role));
+    expect(svc.takePromptCacheState()).toBeUndefined();
+  });
+
+  it.each([[{ type: 'azure-openai' }], [{ type: 'openai', provider: { mode: 'off' } }]])('keeps a cache field the caller set: %j', async (caching) => {
+    const svc = openai(caching);
+    svc.ai = { chat: { completions: { create: jest.fn(async () => ({ choices: [{ index: 0, message: { role: 'assistant', content: 'ok' } }] })) } } };
+    await svc.getAIResponse(await svc.createPrompt('hi', { raw: { prompt_cache_key: 'mine' } }));
+    expect(svc.ai.chat.completions.create.mock.calls[0][0].prompt_cache_key).toBe('mine');
+  });
+
+  it('sends no key or header without a conversation, rather than one that all of them share', async () => {
+    for (const type of ['openai', 'xai']) {
+      const svc = openai({ type });
+      svc.chatState.id = undefined;
+      svc.ai = { chat: { completions: { create: jest.fn(async () => ({ choices: [{ index: 0, message: { role: 'assistant', content: 'ok' } }] })) } } };
+      await svc.getAIResponse(await svc.createPrompt('hi'));
+      const [request, options] = svc.ai.chat.completions.create.mock.calls[0];
+      expect(request).not.toHaveProperty('prompt_cache_key');
+      expect(options).toBeUndefined();
+    }
+  });
+
+  it('xAI: the conversation header, and no field in the body', async () => {
+    const svc = openai({ type: 'xai' }, 'grok-4.5');
+    svc.ai = { chat: { completions: { create: jest.fn(async () => ({ choices: [{ index: 0, message: { role: 'assistant', content: 'ok' } }] })) } } };
+    const prompt = await svc.createPrompt('hi');
+    expect(JSON.stringify(prompt)).not.toContain('prompt_cache');
+    await svc.getAIResponse(prompt);
+    const [, options] = svc.ai.chat.completions.create.mock.calls[0];
+    expect(options.headers['x-grok-conv-id']).toMatch(/^reactor-[0-9a-f]{32}$/);
+  });
+});
+
+describe('Ollama', () => {
+  const ollama = async (settings?: any) => {
+    const svc = prepare(new OllamaAIService({} as any, context()), 'qwen3.6', { type: 'ollama', provider: settings });
+    svc.ai = { chat: jest.fn(async () => ({ message: { role: 'assistant', content: 'ok' } })) };
+    await svc.handleNonStreamingRequest('qwen3.6', [{ role: 'user', content: 'hi' }], []);
+    return svc.ai.chat.mock.calls[0][0];
+  };
+
+  it('keeps the model loaded as configured, and otherwise leaves it to the server', async () => {
+    expect(await ollama()).not.toHaveProperty('keep_alive');
+    expect(await ollama({ ttl: '1h' })).toHaveProperty('keep_alive', '1h');
+    expect(await ollama({ ttl: '1h', mode: 'off' })).not.toHaveProperty('keep_alive');
+  });
+});
+
 describe('requestModelId', () => {
   it('is the model the request names, even when the conversation stores another one', () => {
     const claude = anthropic();
@@ -306,5 +433,14 @@ describe('requestModelId', () => {
     const converse = bedrock();
     converse.chatState.modelId = 'stored-model';
     expect(converse.buildConverseInput([{ role: 'user', content: [{ text: 'hi' }] }], persona).modelId).toBe(converse.requestModelId);
+  });
+
+  it('is the stored model for OpenAI-compatible and Ollama requests, which send that one', async () => {
+    const stored = (svc: any) => { svc.chatState.modelId = 'stored-model'; svc.chatState.history = []; return svc; };
+    const openai = stored(prepare(new OpenAIService({ apiKey: 'x' } as any, context()), 'persona-model', { type: 'openai' }));
+    openai.modelSupportsFunctionCalling = async () => false;
+    expect(openai.requestModelId).toBe('stored-model');
+    expect((await openai.createPrompt('hi')).model).toBe('stored-model');
+    expect(stored(prepare(new OllamaAIService({} as any, context()), 'persona-model')).requestModelId).toBe('stored-model');
   });
 });
