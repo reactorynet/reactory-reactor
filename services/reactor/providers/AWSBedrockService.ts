@@ -233,6 +233,11 @@ class AWSBedrockService extends AIProviderBase {
     this.streamingMode = props.streamingMode || StreamingMode.NONE;
   }
 
+  /** Requests name the persona's model (see `initializeClient`), not the conversation's. */
+  public get requestModelId(): string | undefined {
+    return this.modelId;
+  }
+
   async getStreamingCapabilities(): Promise<AIStreamingCapabilities> {
     return {
       supportsTokenStreaming: true,
