@@ -7,6 +7,10 @@
 #
 # Pricing and limits metadata fields:
 # - inputCostPerTokenUsdCents / outputCostPerTokenUsdCents: USD cents per token
+# - cacheHitCostPerTokenUsdCents: prompt tokens read from the provider's cache.
+#   Left out: billed at the input rate
+# - cacheWriteCostPerTokenUsdCents: prompt tokens written to the cache.
+#   Left out: 1.25x the input rate
 # - rpm: requests per minute
 # - itpm: input tokens per minute
 # - otpm: output tokens per minute
@@ -71,6 +75,7 @@ providers:
         otpm: null
         inputCostPerTokenUsdCents: 0.00025
         outputCostPerTokenUsdCents: 0.0015
+        cacheHitCostPerTokenUsdCents: 0.000025
         supportsStreaming: true
         supportedTools:
           - function-calling
@@ -91,6 +96,7 @@ providers:
         otpm: null
         inputCostPerTokenUsdCents: 0.000075
         outputCostPerTokenUsdCents: 0.00045
+        cacheHitCostPerTokenUsdCents: 0.0000075
         supportsStreaming: true
         supportedTools:
           - function-calling
@@ -110,6 +116,7 @@ providers:
         otpm: null
         inputCostPerTokenUsdCents: 0.00002
         outputCostPerTokenUsdCents: 0.000125
+        cacheHitCostPerTokenUsdCents: 0.000002
         supportsStreaming: true
         supportedTools:
           - function-calling
@@ -716,6 +723,7 @@ providers:
         otpm: null
         inputCostPerTokenUsdCents: 0.0002
         outputCostPerTokenUsdCents: 0.0012
+        cacheHitCostPerTokenUsdCents: 0.00002
         supportsStreaming: true
         supportedTools:
           - function-calling
@@ -738,6 +746,7 @@ providers:
         otpm: null
         inputCostPerTokenUsdCents: 0.00005
         outputCostPerTokenUsdCents: 0.0003
+        cacheHitCostPerTokenUsdCents: 0.000005
         supportsStreaming: true
         supportedTools:
           - function-calling
@@ -760,6 +769,7 @@ providers:
         otpm: null
         inputCostPerTokenUsdCents: 0.000025
         outputCostPerTokenUsdCents: 0.00015
+        cacheHitCostPerTokenUsdCents: 0.0000025
         supportsStreaming: true
         supportedTools:
           - function-calling
@@ -782,6 +792,7 @@ providers:
         otpm: null
         inputCostPerTokenUsdCents: 0.000125
         outputCostPerTokenUsdCents: 0.001
+        cacheHitCostPerTokenUsdCents: 0.0000125
         supportsStreaming: true
         supportedTools:
           - function-calling
@@ -804,6 +815,7 @@ providers:
         otpm: null
         inputCostPerTokenUsdCents: 0.00003
         outputCostPerTokenUsdCents: 0.00025
+        cacheHitCostPerTokenUsdCents: 0.000003
         supportsStreaming: true
         supportedTools:
           - function-calling
@@ -1119,6 +1131,8 @@ providers:
         otpm: 8000
         inputCostPerTokenUsdCents: 0.001
         outputCostPerTokenUsdCents: 0.005
+        cacheHitCostPerTokenUsdCents: 0.0001
+        cacheWriteCostPerTokenUsdCents: 0.00125
         supportsStreaming: true
         supportedTools:
           - function-calling
@@ -1150,6 +1164,8 @@ providers:
         otpm: 8000
         inputCostPerTokenUsdCents: 0.0005
         outputCostPerTokenUsdCents: 0.0025
+        cacheHitCostPerTokenUsdCents: 0.00005
+        cacheWriteCostPerTokenUsdCents: 0.000625
         supportsStreaming: true
         supportedTools:
           - function-calling
@@ -1181,6 +1197,8 @@ providers:
         otpm: 8000
         inputCostPerTokenUsdCents: 0.0005
         outputCostPerTokenUsdCents: 0.0025
+        cacheHitCostPerTokenUsdCents: 0.00005
+        cacheWriteCostPerTokenUsdCents: 0.000625
         supportsStreaming: true
         supportedTools:
           - function-calling
@@ -1245,6 +1263,8 @@ providers:
         otpm: 8000
         inputCostPerTokenUsdCents: 0.0003
         outputCostPerTokenUsdCents: 0.0015
+        cacheHitCostPerTokenUsdCents: 0.00003
+        cacheWriteCostPerTokenUsdCents: 0.000375
         supportsStreaming: true
         supportedTools:
           - function-calling
@@ -1276,6 +1296,8 @@ providers:
         otpm: 10000
         inputCostPerTokenUsdCents: 0.0001
         outputCostPerTokenUsdCents: 0.0005
+        cacheHitCostPerTokenUsdCents: 0.00001
+        cacheWriteCostPerTokenUsdCents: 0.000125
         supportsStreaming: true
         supportedTools:
           - function-calling

@@ -74,6 +74,11 @@ function applyModelFields(model: ReactoryAiModel, m: ProviderModelConfig, sortOr
   model.supportedMediaTypes = m.supportedMediaTypes || ['text'];
   model.inputCostPerTokenUsdCents = m.inputCostPerTokenUsdCents ?? undefined;
   model.outputCostPerTokenUsdCents = m.outputCostPerTokenUsdCents ?? undefined;
+  // Undefined leaves a stored rate alone, so a sync does not erase cache rates
+  // an administrator set for a model the YAML has none for.
+  model.cacheHitCostPerTokenUsdCents = m.cacheHitCostPerTokenUsdCents ?? undefined;
+  model.cacheMissCostPerTokenUsdCents = m.cacheMissCostPerTokenUsdCents ?? undefined;
+  model.cacheWriteCostPerTokenUsdCents = m.cacheWriteCostPerTokenUsdCents ?? undefined;
   model.costPerToken = m.costPerToken ?? undefined;
   model.rpm = m.rpm ?? undefined;
   model.itpm = m.itpm ?? undefined;

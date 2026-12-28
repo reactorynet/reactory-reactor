@@ -73,6 +73,12 @@ export interface ProviderModelConfig {
   outputCostPerToken?: number;
   inputCostPerTokenUsdCents?: number | null;
   outputCostPerTokenUsdCents?: number | null;
+  /** Prompt tokens read from the provider's cache. Absent: billed as plain input. */
+  cacheHitCostPerTokenUsdCents?: number | null;
+  /** Prompt tokens not read from the cache. Absent: the input rate. */
+  cacheMissCostPerTokenUsdCents?: number | null;
+  /** Prompt tokens written to the cache. Absent: 1.25x the input rate. */
+  cacheWriteCostPerTokenUsdCents?: number | null;
   rpm?: number | null;
   itpm?: number | null;
   otpm?: number | null;

@@ -49,6 +49,14 @@ describe('ReactorAIUsageService', () => {
       expect(cost.costUsdCents).toBeCloseTo(1.25, 2);
     });
 
+    it('prices cache reads and writes at their own rates', () => {
+      // claude-opus-4-8: 800 read, 150 written, 50 plain input, 100 output
+      const cost = service.calculateCost('anthropic', 'claude-opus-4-8', 1000, 100, {
+        hitTokens: 800, missTokens: 200, writeTokens: 150,
+      });
+      expect(cost.costUsdCents).toBeCloseTo(800 * 0.00005 + 150 * 0.000625 + 50 * 0.0005 + 100 * 0.0025, 5);
+    });
+
     it('handles zero or missing models gracefully', () => {
       const cost = service.calculateCost('unknown', 'non-existent-model', 100, 100);
       expect(cost.costUsdCents).toBe(0);

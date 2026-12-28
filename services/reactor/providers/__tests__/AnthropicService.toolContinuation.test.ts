@@ -270,6 +270,7 @@ describe("AnthropicService: non-streaming tool continuation", () => {
       totalTokens: 3030,
       cacheHitTokens: 900,
       cacheMissTokens: 2100,
+      cacheWriteTokens: 0,
       contextTokens: 2010,
     });
   });

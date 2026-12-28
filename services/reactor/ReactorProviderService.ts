@@ -159,6 +159,10 @@ function plainProps(
   return typeof props.toObject === "function" ? props.toObject() : { ...props };
 }
 
+/** NUMERIC columns arrive as strings. A cache rate of 0 is a real price, so only NULL is absent. */
+const optionalRate = (value: unknown): number | null =>
+  value === null || value === undefined ? null : Number(value);
+
 /**
  * Converts a database ReactoryAiProvider entity into a typed ProviderConfig.
  */
@@ -173,6 +177,9 @@ function entityToProviderConfig(entity: ReactoryAiProvider): ProviderConfig {
     costPerToken: m.costPerToken ? Number(m.costPerToken) : undefined,
     inputCostPerTokenUsdCents: m.inputCostPerTokenUsdCents ? Number(m.inputCostPerTokenUsdCents) : null,
     outputCostPerTokenUsdCents: m.outputCostPerTokenUsdCents ? Number(m.outputCostPerTokenUsdCents) : null,
+    cacheHitCostPerTokenUsdCents: optionalRate(m.cacheHitCostPerTokenUsdCents),
+    cacheMissCostPerTokenUsdCents: optionalRate(m.cacheMissCostPerTokenUsdCents),
+    cacheWriteCostPerTokenUsdCents: optionalRate(m.cacheWriteCostPerTokenUsdCents),
     rpm: m.rpm,
     itpm: m.itpm,
     otpm: m.otpm,
@@ -1015,6 +1022,7 @@ class ReactorProviderService implements IReactorProviderService {
       model.thinkingConfig = input.thinking;
       model.cacheHitCostPerTokenUsdCents = input.cacheHitCostPerTokenUsdCents;
       model.cacheMissCostPerTokenUsdCents = input.cacheMissCostPerTokenUsdCents;
+      model.cacheWriteCostPerTokenUsdCents = input.cacheWriteCostPerTokenUsdCents;
       model.roles = modelRoles(input.roles);
       model.isEnabled = input.isEnabled !== false;
       model.sortOrder = input.sortOrder || 0;
@@ -1042,6 +1050,9 @@ class ReactorProviderService implements IReactorProviderService {
       supportedMediaTypes: input.supportedMediaTypes || ['text'],
       inputCostPerTokenUsdCents: input.inputCostPerTokenUsdCents,
       outputCostPerTokenUsdCents: input.outputCostPerTokenUsdCents,
+      cacheHitCostPerTokenUsdCents: input.cacheHitCostPerTokenUsdCents,
+      cacheMissCostPerTokenUsdCents: input.cacheMissCostPerTokenUsdCents,
+      cacheWriteCostPerTokenUsdCents: input.cacheWriteCostPerTokenUsdCents,
       costPerToken: input.costPerToken,
       rpm: input.rpm,
       itpm: input.itpm,
@@ -1080,6 +1091,7 @@ class ReactorProviderService implements IReactorProviderService {
       model.outputCostPerTokenUsdCents,
       model.cacheHitCostPerTokenUsdCents,
       model.cacheMissCostPerTokenUsdCents,
+      model.cacheWriteCostPerTokenUsdCents,
     ];
     if (!rates.some((value) => value !== null && value !== undefined)) return;
 
@@ -1089,8 +1101,9 @@ class ReactorProviderService implements IReactorProviderService {
            ("modelKey", "providerId", currency,
             "inputCostPerTokenUsdCents", "outputCostPerTokenUsdCents",
             "cacheHitCostPerTokenUsdCents", "cacheMissCostPerTokenUsdCents",
+            "cacheWriteCostPerTokenUsdCents",
             effective_from, created_at, updated_at)
-         VALUES ($1, $2, 'USD', $3, $4, $5, $6, now(), now(), now())`,
+         VALUES ($1, $2, 'USD', $3, $4, $5, $6, $7, now(), now(), now())`,
         [
           model.modelKey,
           String(model.providerId).toLowerCase(),
@@ -1098,6 +1111,7 @@ class ReactorProviderService implements IReactorProviderService {
           model.outputCostPerTokenUsdCents ?? null,
           model.cacheHitCostPerTokenUsdCents ?? null,
           model.cacheMissCostPerTokenUsdCents ?? null,
+          model.cacheWriteCostPerTokenUsdCents ?? null,
         ]
       );
     } catch (err: any) {
@@ -1131,6 +1145,7 @@ class ReactorProviderService implements IReactorProviderService {
       if (input.outputCostPerTokenUsdCents !== undefined) model.outputCostPerTokenUsdCents = input.outputCostPerTokenUsdCents;
       if (input.cacheHitCostPerTokenUsdCents !== undefined) model.cacheHitCostPerTokenUsdCents = input.cacheHitCostPerTokenUsdCents;
       if (input.cacheMissCostPerTokenUsdCents !== undefined) model.cacheMissCostPerTokenUsdCents = input.cacheMissCostPerTokenUsdCents;
+      if (input.cacheWriteCostPerTokenUsdCents !== undefined) model.cacheWriteCostPerTokenUsdCents = input.cacheWriteCostPerTokenUsdCents;
       if (input.costPerToken !== undefined) model.costPerToken = input.costPerToken;
       if (input.rpm !== undefined) model.rpm = input.rpm;
       if (input.itpm !== undefined) model.itpm = input.itpm;
@@ -1147,6 +1162,7 @@ class ReactorProviderService implements IReactorProviderService {
         'outputCostPerTokenUsdCents',
         'cacheHitCostPerTokenUsdCents',
         'cacheMissCostPerTokenUsdCents',
+        'cacheWriteCostPerTokenUsdCents',
       ].some((key) => (input as any)[key] !== undefined);
       if (ratesTouched) await this.appendPriceHistory(model);
       await this.ensureLoaded(true);
@@ -1172,6 +1188,9 @@ class ReactorProviderService implements IReactorProviderService {
         if (input.supportedMediaTypes !== undefined) m.supportedMediaTypes = input.supportedMediaTypes;
         if (input.inputCostPerTokenUsdCents !== undefined) m.inputCostPerTokenUsdCents = input.inputCostPerTokenUsdCents;
         if (input.outputCostPerTokenUsdCents !== undefined) m.outputCostPerTokenUsdCents = input.outputCostPerTokenUsdCents;
+        if (input.cacheHitCostPerTokenUsdCents !== undefined) m.cacheHitCostPerTokenUsdCents = input.cacheHitCostPerTokenUsdCents;
+        if (input.cacheMissCostPerTokenUsdCents !== undefined) m.cacheMissCostPerTokenUsdCents = input.cacheMissCostPerTokenUsdCents;
+        if (input.cacheWriteCostPerTokenUsdCents !== undefined) m.cacheWriteCostPerTokenUsdCents = input.cacheWriteCostPerTokenUsdCents;
         if (input.costPerToken !== undefined) m.costPerToken = input.costPerToken;
         if (input.rpm !== undefined) m.rpm = input.rpm;
         if (input.itpm !== undefined) m.itpm = input.itpm;

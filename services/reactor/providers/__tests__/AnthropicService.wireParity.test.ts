@@ -525,6 +525,7 @@ describe("prompt-cache accounting", () => {
     expect(response.usage.promptTokens).toBe(5808);
     expect(response.usage.cacheHitTokens).toBe(4096);
     expect(response.usage.cacheMissTokens).toBe(1712);
+    expect(response.usage.cacheWriteTokens).toBe(512);
     expect(response.usage.completionTokens).toBe(34);
     expect(response.usage.totalTokens).toBe(5842);
   });
@@ -542,6 +543,7 @@ describe("prompt-cache accounting", () => {
     expect(response.usage.promptTokens).toBe(1288);
     expect(response.usage.cacheHitTokens).toBe(1024);
     expect(response.usage.cacheMissTokens).toBe(264);
+    expect(response.usage.cacheWriteTokens).toBe(64);
     expect(response.usage.completionTokens).toBe(7);
     expect(response.usage.totalTokens).toBe(1295);
   });

@@ -4654,6 +4654,7 @@ export default class ReactorConversationService
       // charging every prompt token at the full (miss) rate.
       cacheHitTokens: usage.cacheHitTokens,
       cacheMissTokens: usage.cacheMissTokens,
+      cacheWriteTokens: usage.cacheWriteTokens,
     };
 
     if (!providerId || !modelId || usage.source === 'none') {
@@ -4677,7 +4678,11 @@ export default class ReactorConversationService
             resolved.pricing,
             usage.promptTokens,
             usage.completionTokens,
-            { hitTokens: usage.cacheHitTokens, missTokens: usage.cacheMissTokens }
+            {
+              hitTokens: usage.cacheHitTokens,
+              missTokens: usage.cacheMissTokens,
+              writeTokens: usage.cacheWriteTokens,
+            }
           )
         : null;
       // Provenance: the exact price-list entry that produced the figure above,
@@ -8593,6 +8598,22 @@ export default class ReactorConversationService
         const completionTokens = response?.usage?.completionTokens || (response?.usage as any)?.completion_tokens || 0;
         const totalTokens = response?.usage?.totalTokens || (response?.usage as any)?.total_tokens || (promptTokens + completionTokens);
 
+        const cacheUsage = extractUsage(response);
+        const cacheRead = cacheUsage.cacheHitTokens;
+        const cacheWritten = cacheUsage.cacheWriteTokens ?? 0;
+        const cacheUncached = Math.max((cacheUsage.cacheMissTokens ?? 0) - cacheWritten, 0);
+
+        if (cacheRead !== null && promptTokens > 0) {
+          this.sessionLog("debug", "Prompt cache usage", {
+            read: cacheRead,
+            written: cacheWritten,
+            uncached: cacheUncached,
+            hitRate: Math.round((cacheRead / promptTokens) * 1000) / 1000,
+            provider: routing?.providerId || conversation.providerId,
+            model: routing?.modelId || conversation.modelId,
+          }, conversation._id?.toString(), conversation.personaId);
+        }
+
         // Emit real-time Prometheus conversation metrics via context.telemetry
         if (this.context?.telemetry) {
           const telemetryAttr = {
@@ -8607,6 +8628,19 @@ export default class ReactorConversationService
           }
           if (completionTokens > 0) {
             this.context.telemetry.increment('reactor_tokens_total', completionTokens, { ...telemetryAttr, type: 'completion' });
+          }
+          // Its own metric: these are prompt tokens already counted in
+          // `reactor_tokens_total`, so another `type` there would double a sum.
+          if (cacheRead !== null) {
+            for (const [type, count] of [
+              ['read', cacheRead],
+              ['write', cacheWritten],
+              ['uncached', cacheUncached],
+            ] as const) {
+              if (count > 0) {
+                this.context.telemetry.increment('reactor_prompt_cache_tokens_total', count, { ...telemetryAttr, type });
+              }
+            }
           }
           const turnDurationSec = (Date.now() - turnStartTime) / 1000;
           this.context.telemetry.recordHistogram('reactor_conversation_turn_duration_seconds', turnDurationSec, telemetryAttr);
@@ -8631,6 +8665,9 @@ export default class ReactorConversationService
             promptTokens,
             completionTokens,
             totalTokens,
+            cacheHitTokens: cacheUsage.cacheHitTokens,
+            cacheMissTokens: cacheUsage.cacheMissTokens,
+            cacheWriteTokens: cacheUsage.cacheWriteTokens,
             use_case: conversation.use_case || 'standalone',
             status: 'success',
             toolCallsCount: responseMessage?.tool_calls?.length || 0,

@@ -1233,9 +1233,7 @@ class AnthropicService extends AIProviderBase {
     let completionTokens = 0;
     let finishReason = "stop";
     // Anthropic bills prompt tokens in three buckets: plain input, cache reads
-    // (cheap) and cache writes. Reads map to the cache-hit rate; input and
-    // writes are billed at the full input rate (a documented approximation —
-    // cache writes carry a small premium). Anthropic's `input_tokens` excludes
+    // (cheap) and cache writes (a premium). Anthropic's `input_tokens` excludes
     // both cache buckets, so the full prompt is their sum.
     let nonCachedInputTokens = 0;
     let cacheReadTokens = 0;
@@ -1498,6 +1496,7 @@ class AnthropicService extends AIProviderBase {
         totalTokens,
         cacheHitTokens: cacheReadTokens,
         cacheMissTokens: nonCachedInputTokens + cacheCreationTokens,
+        cacheWriteTokens: cacheCreationTokens,
         // One request: its total is the context size.
         contextTokens: totalTokens,
       },
@@ -1536,12 +1535,13 @@ class AnthropicService extends AIProviderBase {
      * ledger), plus `contextTokens`: the prompt + completion of the LAST
      * request, which is the conversation's size as the model last saw it.
      */
-    usage: { promptTokens: number; completionTokens: number; cacheHitTokens?: number | null; cacheMissTokens?: number | null; contextTokens: number };
+    usage: { promptTokens: number; completionTokens: number; cacheHitTokens?: number | null; cacheMissTokens?: number | null; cacheWriteTokens?: number | null; contextTokens: number };
   }> {
     let totalPromptTokens = 0;
     let totalCompletionTokens = 0;
     let totalCacheHitTokens = 0;
     let totalCacheMissTokens = 0;
+    let totalCacheWriteTokens = 0;
     let lastRequestTokens = 0;
     // Only the calls the loop EXECUTED. A schema tool, or a tool_use the model
     // left behind when it stopped for another reason, never ran.
@@ -1583,6 +1583,7 @@ class AnthropicService extends AIProviderBase {
         totalCompletionTokens += rawUsage.output_tokens || 0;
         totalCacheHitTokens += cacheRead;
         totalCacheMissTokens += nonCachedInput + cacheCreation;
+        totalCacheWriteTokens += cacheCreation;
         lastRequestTokens = nonCachedInput + cacheRead + cacheCreation + (rawUsage.output_tokens || 0);
       }
 
@@ -1611,6 +1612,7 @@ class AnthropicService extends AIProviderBase {
               completionTokens: totalCompletionTokens,
               cacheHitTokens: totalCacheHitTokens,
               cacheMissTokens: totalCacheMissTokens,
+              cacheWriteTokens: totalCacheWriteTokens,
               contextTokens: lastRequestTokens,
             },
           };
@@ -1632,6 +1634,7 @@ class AnthropicService extends AIProviderBase {
             completionTokens: totalCompletionTokens,
             cacheHitTokens: totalCacheHitTokens,
             cacheMissTokens: totalCacheMissTokens,
+            cacheWriteTokens: totalCacheWriteTokens,
             contextTokens: lastRequestTokens,
           },
         };
@@ -1710,6 +1713,7 @@ class AnthropicService extends AIProviderBase {
         completionTokens: totalCompletionTokens,
         cacheHitTokens: totalCacheHitTokens,
         cacheMissTokens: totalCacheMissTokens,
+        cacheWriteTokens: totalCacheWriteTokens,
         contextTokens: lastRequestTokens,
       },
     };
@@ -1805,6 +1809,7 @@ class AnthropicService extends AIProviderBase {
             totalTokens: streamResult.usage.totalTokens,
             cacheHitTokens: streamResult.usage.cacheHitTokens,
             cacheMissTokens: streamResult.usage.cacheMissTokens,
+            cacheWriteTokens: streamResult.usage.cacheWriteTokens,
             contextTokens: streamResult.usage.contextTokens,
           } : undefined;
           return this.withReasoning(
@@ -1907,6 +1912,7 @@ class AnthropicService extends AIProviderBase {
       totalTokens: usage.promptTokens + usage.completionTokens,
       cacheHitTokens: usage.cacheHitTokens,
       cacheMissTokens: usage.cacheMissTokens,
+      cacheWriteTokens: usage.cacheWriteTokens,
       contextTokens: usage.contextTokens,
     };
   }
