@@ -772,6 +772,24 @@ class AWSBedrockService extends AIProviderBase {
     if (markTools && input.toolConfig?.tools?.length) {
       input.toolConfig = { ...input.toolConfig, tools: [...input.toolConfig.tools, marker as Tool] };
     }
+    if (caching.dialect !== "bedrock-claude") return;
+
+    const head = [input.toolConfig?.tools, input.system];
+    const headMarkers = head.flatMap((part: any) => part || []).filter((block: any) => block?.cachePoint).length;
+    const messages = input.messages || [];
+    const markers = this.planMessageMarkers(messages, head, headMarkers, {
+      cacheable: (block) => !block?.reasoningContent && !(typeof block?.text === "string" && !block.text.trim()),
+    });
+    if (markers.length === 0) return;
+    // The caller keeps `messages` for the next round of a tool loop, so only copies are marked.
+    // Going backwards keeps the positions of the markers still to be placed.
+    const marked = [...messages];
+    for (const { message, block, ttl } of [...markers].reverse()) {
+      const content = [...(marked[message].content || [])];
+      content.splice(block + 1, 0, bedrockMarker(ttl) as ContentBlock);
+      marked[message] = { ...marked[message], content };
+    }
+    input.messages = marked;
   }
 
   // ---------------------------------------------------------------------------
@@ -888,6 +906,7 @@ class AWSBedrockService extends AIProviderBase {
       usage.cacheLongWriteTokens += turn.cacheLongWriteTokens;
       // Each round re-sends the whole history, so the last request is the conversation's size.
       usage.contextTokens = turn.contextTokens;
+      this.recordPromptCache(turn);
 
       const content = response.output?.message?.content || [];
       for (const b of content) {
@@ -1100,6 +1119,7 @@ class AWSBedrockService extends AIProviderBase {
         finishReason = event.messageStop.stopReason || finishReason;
       } else if (event.metadata?.usage) {
         usage = this.readUsage(event.metadata.usage);
+        this.recordPromptCache(usage);
       } else {
         const failure =
           event.internalServerException ||

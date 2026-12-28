@@ -1,6 +1,7 @@
 import { applyResponseLanguage, nextResponseLanguage, splitSessionInstructions, stripResponseLanguageInstruction, ResponseLanguageState } from '../language/responseLanguage';
 import { isMarkerRefusal, rememberMarkerRefusal, ResolvedPromptCaching } from '../promptCache';
 import { withCompactionSummaries } from '../compaction';
+import { estimateTokens, planMarkers, stateAfter, type MarkerPlan, type MarkerRules, type PlannedMarker, type PromptCacheState, type WireMessage } from '../promptCacheMarkers';
 import Reactory from "@reactorynet/reactory-core";
 import Mongoose from "mongoose";
 import ReactorConversationModel from "@reactory/server-modules/reactory-reactor/models/ReactorChatState";
@@ -38,6 +39,9 @@ abstract class AIProviderBase implements IAIProviderService {
   personaProvider: any;
   /** Set for each request by `configurePromptCaching`. Without it nothing is cached. */
   protected promptCaching?: ResolvedPromptCaching;
+  /** The plan of the request in flight; becomes the conversation's state when it is answered. */
+  private markerPlan?: MarkerPlan;
+  private promptCacheChanged = false;
 
   constructor(props: any, context: Reactory.Server.IReactoryContext) {
     this.context = context;
@@ -158,6 +162,43 @@ abstract class AIProviderBase implements IAIProviderService {
   }
 
   /**
+   * Chooses the markers for the messages of a request. `head` is what precedes them (tools and
+   * system prompt), and `headMarkers` how many markers it carries already.
+   */
+  protected planMessageMarkers(messages: WireMessage[], head: any, headMarkers: number, rules: MarkerRules): PlannedMarker[] {
+    this.markerPlan = undefined;
+    if (!this.promptCaching || !this.chatState) return [];
+    this.markerPlan = planMarkers({
+      messages, headTokens: estimateTokens(head), headMarkers, rules,
+      caching: this.promptCaching, state: this.chatState.promptCache,
+    });
+    return this.markerPlan.markers;
+  }
+
+  /**
+   * Records an answered request: its markers are now cached, and its measured size places the
+   * next ones. Call once per request, so that the rounds of a tool loop build on each other.
+   */
+  protected recordPromptCache(usage: { promptTokens?: number; cacheHitTokens?: number | null; cacheWriteTokens?: number | null }): void {
+    const plan = this.markerPlan;
+    this.markerPlan = undefined;
+    if (!plan || !this.promptCaching || !this.chatState) return;
+    this.chatState.promptCache = stateAfter(this.chatState.promptCache, this.promptCaching.key, plan, {
+      promptTokens: usage.promptTokens || 0,
+      read: usage.cacheHitTokens || 0,
+      written: usage.cacheWriteTokens || 0,
+    });
+    this.promptCacheChanged = true;
+  }
+
+  /** The state to store after a turn, once; undefined when no request recorded any. */
+  public takePromptCacheState(): PromptCacheState | undefined {
+    if (!this.promptCacheChanged) return undefined;
+    this.promptCacheChanged = false;
+    return this.chatState?.promptCache ?? undefined;
+  }
+
+  /**
    * Sends a request, and sends it again without cache markers when the endpoint refuses them.
    * `send` must build the request itself, so that the second attempt is built without markers.
    */
@@ -169,6 +210,7 @@ abstract class AIProviderBase implements IAIProviderService {
       const { key } = this.promptCaching!;
       rememberMarkerRefusal(key);
       this.promptCaching = { ...this.promptCaching!, dialect: 'none' };
+      this.markerPlan = undefined;
       this.context.warn(
         `${key} refused prompt cache markers; sending without them. Set promptCaching.mode to "off" for it to skip this check.`,
         { error: error?.message, conversationId: this.chatState?.id },
@@ -313,6 +355,7 @@ abstract class AIProviderBase implements IAIProviderService {
         macros: sessionMacros,
         tools: sessionTools,
         files: chatSession.files || [],
+        promptCache: (chatSession as any).promptCache ?? undefined,
         toolApprovalMode: chatSession.toolApprovalMode || (process.env.TOOL_APPROVAL_MODE as ToolApprovalMode) || ToolApprovalMode.PROMPT,
         // The per-conversation tool budget, set by `setChatMaxToolIterations`
         // (workflow `agent_conversation` steps) or by the chat UI. Providers MUST
@@ -409,6 +452,8 @@ abstract class AIProviderBase implements IAIProviderService {
     this.responseLanguageState = languageSnapshot ? { ...languageSnapshot } : undefined;
     this.chatStateModel = null;
     this.promptCaching = undefined;
+    this.markerPlan = undefined;
+    this.promptCacheChanged = false;
     try {
       await this.initializeClient(persona);
       

@@ -45,12 +45,27 @@ export type PromptCacheDialect =
 export interface ResolvedPromptCaching {
   dialect: PromptCacheDialect;
   ttl: PromptCachingTtl;
+  /** Prompt sizes, in tokens, that get a fixed marker, smallest first. */
+  anchors: number[];
   /** Identifies the endpoint and model when it refuses cache markers. */
   key: string;
 }
 
 /** Claude and Bedrock both refuse a request with more cache markers than this. */
 export const MAX_CACHE_MARKERS = 4;
+
+/** Models with at least this much context get fixed markers in a long conversation. */
+export const LONG_CONTEXT_TOKENS = 500_000;
+export const DEFAULT_ANCHORS: readonly number[] = [300_000, 600_000];
+/** Compaction starts at 95% of the context, so a marker beyond that is never reached. */
+const COMPACTION_POINT = 0.95;
+
+/** The anchors for a model: the configured ones, or the defaults when its context is long. */
+export function anchorsFor(contextLength?: number | null, configured?: number[]): number[] {
+  const context = Number(contextLength) || 0;
+  const wanted = configured?.length ? configured : context >= LONG_CONTEXT_TOKENS ? DEFAULT_ANCHORS : [];
+  return wanted.filter((anchor) => !context || anchor < context * COMPACTION_POINT);
+}
 
 const MODES: readonly PromptCachingMode[] = ['auto', 'explicit', 'implicit', 'off'];
 const TTLS: readonly PromptCachingTtl[] = ['5m', '1h'];
@@ -103,6 +118,8 @@ export interface ResolvePromptCachingArgs {
   modelId?: string;
   provider?: PromptCachingSettings | null;
   model?: PromptCachingSettings | null;
+  /** The model's context window, in tokens. */
+  contextLength?: number | null;
   /** A call whose prompt is never sent again, so a cache write would never be read. */
   oneShot?: boolean;
   env?: Record<string, string | undefined>;
@@ -117,6 +134,7 @@ export function resolvePromptCaching(args: ResolvePromptCachingArgs): ResolvedPr
   return {
     dialect: disabled ? 'none' : dialectFor(`${args.type}`.toLowerCase(), modelId, settings.mode ?? 'auto'),
     ttl: settings.ttl ?? '5m',
+    anchors: anchorsFor(args.contextLength, settings.anchors),
     key,
   };
 }
