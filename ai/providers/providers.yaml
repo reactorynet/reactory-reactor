@@ -1348,7 +1348,7 @@ providers:
           - reasoning
           - image-understanding
           - structured-output
-        contextLength: 200000
+        contextLength: 1000000
         maxOutputTokens: 64000
         sampling:
           temperature: false
@@ -1371,7 +1371,7 @@ providers:
           - reasoning
           - image-understanding
           - structured-output
-        contextLength: 200000
+        contextLength: 1000000
         maxOutputTokens: 64000
         sampling:
           temperature: false

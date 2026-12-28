@@ -134,6 +134,22 @@ describe('AI model forms', () => {
     expect((AiModelsGridForm.graphql as any).query.text).toMatch(/\n\s+roles\n/);
   });
 
+  it('edits the cache costs and prompt caching, and loads them first', () => {
+    const properties = (AiModelEditForm.schema as any).properties;
+    expect(properties.promptCaching.properties.mode.enum).toEqual(['auto', 'explicit', 'implicit', 'off']);
+    expect(properties.promptCaching.properties.ttl.enum).toEqual(['5m', '1h']);
+    const { new: create, edit } = (AiModelEditForm.graphql as any).mutation;
+    const query = (AiModelsGridForm.graphql as any).query.text;
+    const workflow = (AiModelsGridForm.modules || []).find((m: any) => m.id === 'reactor.AiModelWorkflow@1.0.0') as any;
+    for (const field of ['cacheHitCostPerTokenUsdCents', 'cacheWriteCostPerTokenUsdCents', 'promptCaching']) {
+      expect(create.variables[`formData.${field}`]).toBe(`input.${field}`);
+      expect(edit.variables[`formData.${field}`]).toBe(`input.${field}`);
+      // The grid must load it too, or the editor would show it as empty.
+      expect(query).toContain(field);
+      expect(workflow.src).toContain(`'${field}'`);
+    }
+  });
+
   it('is for administrators', () => {
     expect(AiModelEditForm.roles).toEqual(['ADMIN']);
     expect(AiModelCreateForm.roles).toEqual(['ADMIN']);
