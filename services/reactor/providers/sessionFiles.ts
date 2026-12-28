@@ -72,12 +72,3 @@ export function unnamedFilesNote(history: any[] | undefined | null, files: any[]
   ).join('\n');
   return `The user has the following files attached to this chat session. You can read their contents using the readChatFile tool with the file id.\n\nAttached files:\n${list}`;
 }
-
-/**
- * An id for a tool call or result stored without one. A random id changed the request on every
- * send; this one is the same for as long as the message is.
- */
-export function fallbackToolId(message: any, index: number, position: number = 0): string {
-  const id = String(message?.id ?? message?._id ?? '').replace(/[^A-Za-z0-9_-]/g, '');
-  return `call_${(id || `m${index}`).slice(0, 48)}_${position}`;
-}

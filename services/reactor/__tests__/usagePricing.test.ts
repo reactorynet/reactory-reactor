@@ -317,6 +317,9 @@ describe('usagePricing', () => {
       // 1,000 written: 600 for an hour at 0.001, 400 for five minutes at 0.000625.
       expect(calculateCostUsdCents(opus, 1_000, 0, { hitTokens: 0, missTokens: 1_000, writeTokens: 1_000, longWriteTokens: 600 }))
         .toBeCloseTo(600 * 0.001 + 400 * 0.000625, 6);
+      // The model's own write rate prices five-minute writes only.
+      expect(calculateCostUsdCents({ ...opus, cacheWriteCostPerTokenUsdCents: 0.0009 }, 1_000, 0, { hitTokens: 0, missTokens: 1_000, writeTokens: 1_000, longWriteTokens: 600 }))
+        .toBeCloseTo(600 * 0.001 + 400 * 0.0009, 6);
     });
 
     it('stays free on a local provider', () => {

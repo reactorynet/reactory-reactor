@@ -68,6 +68,9 @@ describe('promptCache', () => {
       .toEqual({ mode: 'auto', ttl: '1h', anchors: [300000, 600000] });
     expect(normalizePromptCaching({ mode: 'sometimes', ttl: '2h' })).toBeUndefined();
     expect(normalizePromptCaching(null)).toBeUndefined();
+    // What a form sends for a list nobody filled in: not set, rather than "none".
+    expect(normalizePromptCaching({ anchors: [] })).toBeUndefined();
+    expect(normalizePromptCaching({ mode: 'auto', anchors: ['x'] })).toEqual({ mode: 'auto' });
     // A bare `off` in YAML 1.1 is the boolean false.
     expect(normalizePromptCaching(false)).toEqual({ mode: 'off' });
     expect(normalizePromptCaching({ mode: false })).toEqual({ mode: 'off' });

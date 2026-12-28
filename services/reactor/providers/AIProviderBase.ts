@@ -142,6 +142,15 @@ abstract class AIProviderBase implements IAIProviderService {
     }
   }
 
+  /**
+   * The model the next request names. OpenAI-compatible and Ollama requests name the model
+   * stored on the conversation, which can differ from the persona's; a service that sends
+   * another one overrides this. Known once `initialize` has run.
+   */
+  public get requestModelId(): string | undefined {
+    return this.chatState?.modelId;
+  }
+
   /** How to cache the next request. Call after `initialize`, which clears it. */
   public configurePromptCaching(caching?: ResolvedPromptCaching): void {
     this.promptCaching = caching;

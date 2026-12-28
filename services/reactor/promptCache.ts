@@ -86,7 +86,8 @@ export function normalizePromptCaching(value: unknown): PromptCachingSettings | 
   };
   if (Array.isArray(raw.anchors)) {
     const anchors = raw.anchors.map(Number).filter((n) => Number.isFinite(n) && n > 0).map(Math.floor);
-    settings.anchors = [...new Set(anchors)].sort((a, b) => a - b);
+    // An empty list is what a form sends for a field nobody filled in, so it means "not set".
+    if (anchors.length > 0) settings.anchors = [...new Set(anchors)].sort((a, b) => a - b);
   }
   return Object.keys(settings).length > 0 ? settings : undefined;
 }

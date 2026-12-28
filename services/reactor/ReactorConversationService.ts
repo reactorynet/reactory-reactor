@@ -5910,6 +5910,21 @@ export default class ReactorConversationService
     await this.providerService.assertModelAccess(provider, loaded);
   }
 
+  /**
+   * Tells an initialized service how to cache its next request, using the settings of the model
+   * that request will name.
+   */
+  private async configurePromptCaching(
+    service: { requestModelId?: string; configurePromptCaching(caching: ResolvedPromptCaching): void },
+    providerId: string,
+    type: string,
+    personaModelId?: string,
+    oneShot?: boolean,
+  ): Promise<void> {
+    const modelId = service.requestModelId ?? personaModelId;
+    service.configurePromptCaching(await this.promptCachingFor(providerId, type, modelId, oneShot));
+  }
+
   /** How to cache a request to this model. A failed registry read falls back to the defaults. */
   private async promptCachingFor(
     providerId: string,
@@ -6026,8 +6041,6 @@ export default class ReactorConversationService
     const serviceType =
       (await this.providerService.resolveServiceType?.(provider)) ?? provider?.toLowerCase();
 
-    const promptCaching = await this.promptCachingFor(provider, serviceType, persona?.modelId, chatArgs.oneShot);
-
     const llmStartTime = Date.now();
     try {
       switch (serviceType) {
@@ -6056,7 +6069,7 @@ export default class ReactorConversationService
           }
           await this.bedrockService.initialize(chatSessionId, routedPersona, chatArgs.responseLanguageState);
           this.bedrockService.excludeInFlightTurn(chatArgs.currentTurnMessageId);
-          this.bedrockService.configurePromptCaching(promptCaching);
+          await this.configurePromptCaching(this.bedrockService, provider, serviceType, persona?.modelId, chatArgs.oneShot);
           {
             const completion = await this.bedrockService.chat({
               ...chatArgs,
@@ -6069,7 +6082,7 @@ export default class ReactorConversationService
           // Anthropic service implementation
           await this.anthropicService.initialize(chatSessionId, routedPersona, chatArgs.responseLanguageState);
           this.anthropicService.excludeInFlightTurn(chatArgs.currentTurnMessageId);
-          this.anthropicService.configurePromptCaching(promptCaching);
+          await this.configurePromptCaching(this.anthropicService, provider, serviceType, persona?.modelId, chatArgs.oneShot);
           {
             const completion = await this.anthropicService.chat({
               ...chatArgs,

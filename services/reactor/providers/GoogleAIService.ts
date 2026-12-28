@@ -29,6 +29,7 @@ import {
 import AIPersonaProvider from "../AIPersonaProvider";
 import AIProviderBase from "./AIProviderBase";
 import { placeFileContents, unnamedFilesNote } from "./sessionFiles";
+import { completeToolIds } from "./toolIds";
 import { sortByName } from "../promptCache";
 import { AIProviderError } from "./AIProviderError";
 import {
@@ -978,7 +979,7 @@ class GoogleAIService extends AIProviderBase {
         );
         history = [];
       }
-      history = orderToolResultsAfterCalls(history);
+      history = completeToolIds(orderToolResultsAfterCalls(history));
 
       // Convert history to Google AI format
       // get the system instruction from the first message if it exists
@@ -1657,7 +1658,7 @@ class GoogleAIService extends AIProviderBase {
 
         // Walk backwards from the end to collect trailing tool messages. A result stored
         // before the call it answers is not at the end, so put it back first.
-        const turns = orderToolResultsAfterCalls(this.chatState.history);
+        const turns = completeToolIds(orderToolResultsAfterCalls(this.chatState.history));
         let i = turns.length - 1;
         while (i >= 0 && turns[i]?.role === "tool") {
           pendingToolResults.unshift(turns[i]);
