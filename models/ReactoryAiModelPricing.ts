@@ -73,6 +73,10 @@ export default class ReactoryAiModelPricing {
   @Column({ type: 'numeric', precision: 18, scale: 10, nullable: true })
   cacheMissCostPerTokenUsdCents?: number | null;
 
+  /** Prompt tokens written to the provider's cache (billed at a premium). */
+  @Column({ type: 'numeric', precision: 18, scale: 10, nullable: true })
+  cacheWriteCostPerTokenUsdCents?: number | null;
+
   /**
    * When this price took effect. The current price is the latest row by this
    * column; it doubles as the "price changed at" marker.

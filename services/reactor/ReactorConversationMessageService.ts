@@ -41,8 +41,10 @@ export interface IUsageAttribution {
   sessionModelId?: string | null;
   /** Prompt tokens served from the provider's prompt cache. */
   cacheHitTokens?: number | null;
-  /** Prompt tokens billed at the full input rate. */
+  /** Prompt tokens not read from the cache, including those written to it. */
   cacheMissTokens?: number | null;
+  /** The part of `cacheMissTokens` written to the provider's prompt cache. */
+  cacheWriteTokens?: number | null;
   /** The `reactory_ai_model_pricing` row this turn was priced with. */
   pricingId?: string | null;
   /** When the turn was priced. */
@@ -515,6 +517,7 @@ export default class ReactorConversationMessageService {
       sessionModelId: asColumnText(attribution?.sessionModelId, 255),
       cacheHitTokens: asColumnNumber(attribution?.cacheHitTokens),
       cacheMissTokens: asColumnNumber(attribution?.cacheMissTokens),
+      cacheWriteTokens: asColumnNumber(attribution?.cacheWriteTokens),
       pricingId: asColumnText(attribution?.pricingId, 36),
       pricedAt: attribution?.pricedAt ? new Date(attribution.pricedAt) : null,
     };
@@ -552,6 +555,7 @@ export default class ReactorConversationMessageService {
     delete row.sessionModelId;
     delete row.cacheHitTokens;
     delete row.cacheMissTokens;
+    delete row.cacheWriteTokens;
     delete row.pricingId;
     delete row.pricedAt;
     return row;

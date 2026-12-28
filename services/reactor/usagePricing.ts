@@ -37,6 +37,11 @@ export interface ModelPricing {
   cacheHitCostPerTokenUsdCents?: number | null;
   /** USD cents per cache-miss input token; defaults to the input rate. */
   cacheMissCostPerTokenUsdCents?: number | null;
+  /**
+   * USD cents per input token written to the cache. Absent: the miss rate times
+   * {@link DEFAULT_CACHE_WRITE_MULTIPLIER}.
+   */
+  cacheWriteCostPerTokenUsdCents?: number | null;
   /** Where the rates came from, for diagnostics. */
   source: PricingSource;
   /** `reactory_ai_model_pricing.id` when resolved from the price list. */
@@ -47,14 +52,26 @@ export interface ModelPricing {
 export interface EffectiveRates {
   cacheHitCents: number;
   cacheMissCents: number;
+  cacheWriteCents: number;
   outputCents: number;
 }
 
 /** A prompt-token cache split, as reported by the provider. */
 export interface CacheTokenSplit {
   hitTokens?: number | null;
+  /** Every prompt token that was not a hit, cache writes included. */
   missTokens?: number | null;
+  /** The part of the misses that was written to the cache. */
+  writeTokens?: number | null;
 }
+
+/**
+ * What a cache write costs relative to plain input when a model has no write
+ * rate. 1.25x is the published price of a 5-minute write on Claude and of a
+ * write on the OpenAI models that charge for one. It is the upper bound for a
+ * provider that writes for free, so a missing rate never understates the cost.
+ */
+export const DEFAULT_CACHE_WRITE_MULTIPLIER = 1.25;
 
 /**
  * Providers whose models run on our own infrastructure.
@@ -89,14 +106,16 @@ export const FREE_PRICING: ModelPricing = {
   outputCostPerTokenUsdCents: 0,
   cacheHitCostPerTokenUsdCents: 0,
   cacheMissCostPerTokenUsdCents: 0,
+  cacheWriteCostPerTokenUsdCents: 0,
   source: 'static',
   pricingId: null,
 };
 
 /**
- * Collapse a pricing record into the three rates a turn is billed at.
+ * Collapse a pricing record into the four rates a turn is billed at.
  * A missing cache-hit rate falls back to the miss rate; a missing miss rate
- * falls back to the plain input rate.
+ * falls back to the plain input rate; a missing write rate is derived from the
+ * miss rate (see DEFAULT_CACHE_WRITE_MULTIPLIER).
  */
 export const effectiveRates = (pricing: ModelPricing): EffectiveRates => {
   const miss =
@@ -107,6 +126,8 @@ export const effectiveRates = (pricing: ModelPricing): EffectiveRates => {
   return {
     cacheHitCents: hit,
     cacheMissCents: miss,
+    cacheWriteCents:
+      pricing.cacheWriteCostPerTokenUsdCents ?? miss * DEFAULT_CACHE_WRITE_MULTIPLIER,
     outputCents: pricing.outputCostPerTokenUsdCents ?? 0,
   };
 };
@@ -155,12 +176,18 @@ export const calculateCostUsdCents = (
     missTokens = Math.max(prompt - hitTokens, 0);
   }
 
+  // Writes are a subset of the misses, so they add only their price difference.
+  const billableMisses = missTokens ?? prompt;
+  const writeRaw = cache?.writeTokens;
+  const writeTokens = Number.isFinite(writeRaw as number)
+    ? Math.min(Math.max(writeRaw as number, 0), billableMisses)
+    : 0;
+
   const raw =
-    hitTokens !== null && missTokens !== null
-      ? hitTokens * rates.cacheHitCents +
-        missTokens * rates.cacheMissCents +
-        completion * rates.outputCents
-      : prompt * rates.cacheMissCents + completion * rates.outputCents;
+    (hitTokens ?? 0) * rates.cacheHitCents +
+    (billableMisses - writeTokens) * rates.cacheMissCents +
+    writeTokens * rates.cacheWriteCents +
+    completion * rates.outputCents;
 
   return Math.round(raw * 1_000_000) / 1_000_000;
 };
@@ -179,6 +206,7 @@ const pricingFromRates = (
   source: PricingSource,
   cacheHit?: unknown,
   cacheMiss?: unknown,
+  cacheWrite?: unknown,
   pricingId?: string | null
 ): ModelPricing | null => {
   const inputRate = toNumber(input);
@@ -194,6 +222,7 @@ const pricingFromRates = (
     outputCostPerTokenUsdCents: outputRate ?? 0,
     cacheHitCostPerTokenUsdCents: toNumber(cacheHit),
     cacheMissCostPerTokenUsdCents: toNumber(cacheMiss),
+    cacheWriteCostPerTokenUsdCents: toNumber(cacheWrite),
     source,
     pricingId: pricingId ?? null,
   };
@@ -221,7 +250,8 @@ export const resolvePricingFromHistory = async (
               "inputCostPerTokenUsdCents"     AS input,
               "outputCostPerTokenUsdCents"    AS output,
               "cacheHitCostPerTokenUsdCents"  AS cache_hit,
-              "cacheMissCostPerTokenUsdCents" AS cache_miss
+              "cacheMissCostPerTokenUsdCents" AS cache_miss,
+              "cacheWriteCostPerTokenUsdCents" AS cache_write
          FROM reactory_ai_model_pricing
         WHERE "modelKey" = $1
           AND lower("providerId") = $2
@@ -239,6 +269,7 @@ export const resolvePricingFromHistory = async (
       'history',
       row.cache_hit,
       row.cache_miss,
+      row.cache_write,
       row.id ? String(row.id) : null
     );
   } catch {
@@ -273,7 +304,10 @@ export const resolvePricingFromStatic = (
     const pricing = pricingFromRates(
       found.model.inputCostPerTokenUsdCents,
       found.model.outputCostPerTokenUsdCents,
-      'static'
+      'static',
+      found.model.cacheHitCostPerTokenUsdCents,
+      found.model.cacheMissCostPerTokenUsdCents,
+      found.model.cacheWriteCostPerTokenUsdCents
     );
 
     if (pricing && isRoutedProvider) return pricing;
@@ -313,7 +347,8 @@ export const resolvePricingFromDatabase = async (
       `SELECT "inputCostPerTokenUsdCents"     AS input,
               "outputCostPerTokenUsdCents"    AS output,
               "cacheHitCostPerTokenUsdCents"  AS cache_hit,
-              "cacheMissCostPerTokenUsdCents" AS cache_miss
+              "cacheMissCostPerTokenUsdCents" AS cache_miss,
+              "cacheWriteCostPerTokenUsdCents" AS cache_write
          FROM reactory_ai_models
         WHERE "modelKey" = $1
           AND ("isEnabled" IS NULL OR "isEnabled" = true)
@@ -326,12 +361,51 @@ export const resolvePricingFromDatabase = async (
     const row = rows?.[0];
     if (!row) return null;
 
-    return pricingFromRates(row.input, row.output, 'database', row.cache_hit, row.cache_miss);
+    return pricingFromRates(
+      row.input,
+      row.output,
+      'database',
+      row.cache_hit,
+      row.cache_miss,
+      row.cache_write
+    );
   } catch {
     // A pricing lookup must never break a turn; the caller treats null as
     // "unpriced" and reporting surfaces the gap.
     return null;
   }
+};
+
+/**
+ * Fill cache rates that a stored price lacks from `providers.yaml`.
+ *
+ * Rows already in the database are never re-seeded, so without this an existing
+ * installation would keep billing cache hits at the full input rate. Only done
+ * when both sources agree on the input price: with a different (negotiated or
+ * outdated) input price the registry's cache rates belong to another price.
+ */
+export const withStaticCacheRates = (
+  pricing: ModelPricing,
+  modelId?: string | null,
+  providerId?: string | null
+): ModelPricing => {
+  const missingHit = (pricing.cacheHitCostPerTokenUsdCents ?? null) === null;
+  const missingWrite = (pricing.cacheWriteCostPerTokenUsdCents ?? null) === null;
+  if (!missingHit && !missingWrite) return pricing;
+
+  const registry = resolvePricingFromStatic(modelId, providerId);
+  if (!registry) return pricing;
+
+  const stored = effectiveRates(pricing).cacheMissCents;
+  if (Math.abs(stored - effectiveRates(registry).cacheMissCents) > 1e-9) return pricing;
+
+  return {
+    ...pricing,
+    cacheHitCostPerTokenUsdCents:
+      pricing.cacheHitCostPerTokenUsdCents ?? registry.cacheHitCostPerTokenUsdCents,
+    cacheWriteCostPerTokenUsdCents:
+      pricing.cacheWriteCostPerTokenUsdCents ?? registry.cacheWriteCostPerTokenUsdCents,
+  };
 };
 
 export interface ResolvedPricing {
@@ -364,7 +438,9 @@ export const resolveModelPricing = async (
   const fromHistory = await resolvePricingFromHistory(dataSource, modelId, providerId);
   if (fromHistory) {
     return {
-      pricing: isSuspectZeroRate(fromHistory, providerId) ? null : fromHistory,
+      pricing: isSuspectZeroRate(fromHistory, providerId)
+        ? null
+        : withStaticCacheRates(fromHistory, modelId, providerId),
       freeByDefinition: false,
       pricingId: fromHistory.pricingId ?? null,
     };
@@ -377,7 +453,9 @@ export const resolveModelPricing = async (
   );
   if (fromDatabase) {
     return {
-      pricing: isSuspectZeroRate(fromDatabase, providerId) ? null : fromDatabase,
+      pricing: isSuspectZeroRate(fromDatabase, providerId)
+        ? null
+        : withStaticCacheRates(fromDatabase, modelId, providerId),
       freeByDefinition: false,
       pricingId: null,
     };
@@ -436,6 +514,8 @@ export const extractUsage = (
   totalTokens: number;
   cacheHitTokens: number | null;
   cacheMissTokens: number | null;
+  /** The part of `cacheMissTokens` written to the cache. */
+  cacheWriteTokens: number | null;
   source: 'provider' | 'none';
 } => {
   const usage = (providerResponse as any)?.usage;
@@ -446,6 +526,7 @@ export const extractUsage = (
       totalTokens: 0,
       cacheHitTokens: null,
       cacheMissTokens: null,
+      cacheWriteTokens: null,
       source: 'none',
     };
   }
@@ -500,6 +581,13 @@ export const extractUsage = (
     usage.promptCacheMissTokens
   );
 
+  const cacheWriteTokens = readOptional(
+    usage.cacheWriteTokens,
+    usage.cache_write_tokens,
+    details?.cache_write_tokens,
+    details?.cacheWriteTokens
+  );
+
   let cacheHitTokens = cacheHitExplicit;
   let cacheMissTokens = cacheMissExplicit;
 
@@ -516,6 +604,7 @@ export const extractUsage = (
     totalTokens: totalTokens || promptTokens + completionTokens,
     cacheHitTokens,
     cacheMissTokens,
+    cacheWriteTokens,
     source: hasAny ? 'provider' : 'none',
   };
 };

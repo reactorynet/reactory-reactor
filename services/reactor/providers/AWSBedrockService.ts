@@ -166,6 +166,8 @@ interface TurnUsage {
   completionTokens: number;
   cacheHitTokens: number;
   cacheMissTokens: number;
+  /** The part of `cacheMissTokens` that was written to the cache. */
+  cacheWriteTokens: number;
   /** Prompt + completion of the LAST request: the conversation's size, not a sum. */
   contextTokens: number;
 }
@@ -810,6 +812,7 @@ class AWSBedrockService extends AIProviderBase {
       completionTokens,
       cacheHitTokens: cacheRead,
       cacheMissTokens: input + cacheWrite,
+      cacheWriteTokens: cacheWrite,
       contextTokens: promptTokens + completionTokens,
     };
   }
@@ -878,7 +881,7 @@ class AWSBedrockService extends AIProviderBase {
     maxToolIterations: number;
     usage: TurnUsage;
   }> {
-    const usage: TurnUsage = { promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0, contextTokens: 0 };
+    const usage: TurnUsage = { promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0, cacheWriteTokens: 0, contextTokens: 0 };
     // Only calls that actually ran: not the structured-output schema tool, and
     // not a call in a final response that stopped for another reason.
     const allToolCalls: ToolCall[] = [];
@@ -901,6 +904,7 @@ class AWSBedrockService extends AIProviderBase {
       usage.completionTokens += turn.completionTokens;
       usage.cacheHitTokens += turn.cacheHitTokens;
       usage.cacheMissTokens += turn.cacheMissTokens;
+      usage.cacheWriteTokens += turn.cacheWriteTokens;
       // Each round re-sends the whole history, so the last request is the conversation's size.
       usage.contextTokens = turn.contextTokens;
 
@@ -1028,7 +1032,7 @@ class AWSBedrockService extends AIProviderBase {
     let text = "";
     let reasoning = "";
     let finishReason = "end_turn";
-    let usage: TurnUsage = { promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0, contextTokens: 0 };
+    let usage: TurnUsage = { promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0, cacheWriteTokens: 0, contextTokens: 0 };
     const toolCalls: ToolCall[] = [];
     const thinkingBlocks: any[] = [];
     const blocks = new Map<number, { kind: "text" | "tool" | "reasoning"; id?: string; name?: string; json: string; reasoning: string; signature?: string; redacted?: string }>();
@@ -1192,6 +1196,7 @@ class AWSBedrockService extends AIProviderBase {
       totalTokens: usage.promptTokens + usage.completionTokens,
       cacheHitTokens: usage.cacheHitTokens,
       cacheMissTokens: usage.cacheMissTokens,
+      cacheWriteTokens: usage.cacheWriteTokens,
       ...(usage.contextTokens > 0 ? { contextTokens: usage.contextTokens } : {}),
     };
   }

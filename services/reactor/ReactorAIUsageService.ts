@@ -4,6 +4,7 @@ import { ObjectId } from "mongodb";
 import ReactorAIUsageModel, { ReactorAIUsageDocument } from "../../models/ReactorAIUsage";
 import ReactorUserBudgetModel, { ReactorUserBudgetDocument } from "../../models/ReactorUserBudget";
 import { loadProviders, findModelById } from "../../ai/providers/provider-loader";
+import { calculateCostUsdCents, CacheTokenSplit } from "./usagePricing";
 
 export interface RecordUsageInput {
   userId: string | ObjectId;
@@ -17,6 +18,10 @@ export interface RecordUsageInput {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  /** Prompt-cache split, when the provider reports one. Misses include writes. */
+  cacheHitTokens?: number | null;
+  cacheMissTokens?: number | null;
+  cacheWriteTokens?: number | null;
   durationMs?: number;
   timeToFirstTokenMs?: number;
   use_case?: string;
@@ -105,16 +110,27 @@ export class ReactorAIUsageService {
     provider: string,
     model: string,
     promptTokens: number,
-    completionTokens: number
+    completionTokens: number,
+    cache?: CacheTokenSplit
   ): { costUsdCents: number; costCurrency: string } {
     try {
       const providers = loadProviders();
       const modelResult = findModelById(providers, model);
 
       if (modelResult && modelResult.model) {
-        const inputRate = modelResult.model.inputCostPerTokenUsdCents || 0;
-        const outputRate = modelResult.model.outputCostPerTokenUsdCents || 0;
-        const costUsdCents = promptTokens * inputRate + completionTokens * outputRate;
+        const costUsdCents = calculateCostUsdCents(
+          {
+            inputCostPerTokenUsdCents: modelResult.model.inputCostPerTokenUsdCents || 0,
+            outputCostPerTokenUsdCents: modelResult.model.outputCostPerTokenUsdCents || 0,
+            cacheHitCostPerTokenUsdCents: modelResult.model.cacheHitCostPerTokenUsdCents,
+            cacheMissCostPerTokenUsdCents: modelResult.model.cacheMissCostPerTokenUsdCents,
+            cacheWriteCostPerTokenUsdCents: modelResult.model.cacheWriteCostPerTokenUsdCents,
+            source: "static",
+          },
+          promptTokens,
+          completionTokens,
+          cache
+        );
         return {
           costUsdCents: Math.round(costUsdCents * 100000) / 100000,
           costCurrency: "USD",
@@ -161,7 +177,12 @@ export class ReactorAIUsageService {
       provider,
       model,
       promptTokens,
-      completionTokens
+      completionTokens,
+      {
+        hitTokens: input.cacheHitTokens,
+        missTokens: input.cacheMissTokens,
+        writeTokens: input.cacheWriteTokens,
+      }
     );
 
     // Persist usage record
@@ -177,6 +198,8 @@ export class ReactorAIUsageService {
       promptTokens,
       completionTokens,
       totalTokens,
+      cacheHitTokens: input.cacheHitTokens ?? null,
+      cacheWriteTokens: input.cacheWriteTokens ?? null,
       costUsdCents,
       costCurrency,
       durationMs,

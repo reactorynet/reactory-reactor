@@ -94,6 +94,10 @@ export default class ReactoryAiModel {
   @Column({ type: 'numeric', precision: 18, scale: 10, nullable: true })
   cacheMissCostPerTokenUsdCents?: number;
 
+  /** Absent: derived from the miss rate; see `usagePricing.effectiveRates`. */
+  @Column({ type: 'numeric', precision: 18, scale: 10, nullable: true })
+  cacheWriteCostPerTokenUsdCents?: number;
+
   @Column({ type: 'numeric', precision: 12, scale: 8, nullable: true })
   costPerToken?: number;
 

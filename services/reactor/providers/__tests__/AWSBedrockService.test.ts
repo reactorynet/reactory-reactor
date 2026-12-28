@@ -82,7 +82,7 @@ const sendWith = (svc: any, ...responses: any[]) => {
   return send;
 };
 
-const textResponse = (text: string, usage = { inputTokens: 10, outputTokens: 5 }) => ({
+const textResponse = (text: string, usage: Record<string, number> = { inputTokens: 10, outputTokens: 5 }) => ({
   output: { message: { role: "assistant", content: [{ text }] } },
   stopReason: "end_turn",
   usage,
@@ -378,7 +378,7 @@ describe("AWSBedrockService: non-streaming turn", () => {
         stopReason: "tool_use",
         usage: { inputTokens: 100, outputTokens: 20, cacheReadInputTokens: 50 },
       },
-      textResponse("It is 21 degrees in Oslo.", { inputTokens: 150, outputTokens: 10 }),
+      textResponse("It is 21 degrees in Oslo.", { inputTokens: 120, cacheWriteInputTokens: 30, outputTokens: 10 }),
     );
 
     const completion = await svc.getAIResponse("weather in Oslo?", "user", "m1");
@@ -404,6 +404,7 @@ describe("AWSBedrockService: non-streaming turn", () => {
       totalTokens: 330,
       cacheHitTokens: 50,
       cacheMissTokens: 250,
+      cacheWriteTokens: 30,
       contextTokens: 160,
     });
   });
