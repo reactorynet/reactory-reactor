@@ -1,5 +1,6 @@
 import { buildThinkingSnapshot, SavedThinkingPreferenceError } from './thinkingSnapshot';
 import { thinkingOwnerScope } from './thinkingAccess';
+import { healOrphanedThinkingTurn, logLockEvent } from './thinkingTurnLock';
 import type { EffectiveThinking } from './thinking';
 import ReactorConversationModel from '../../models/ReactorChatState';
 import type ReactorProviderService from './ReactorProviderService';
@@ -23,9 +24,33 @@ export async function getThinkingPreference(context: any, id: string, providerId
 }
 export async function setThinkingPreference(context: any, id: string, providerId: string, modelId: string, value: ThinkingPreference): Promise<boolean> {
   const filter = thinkingOwnerScope(context, id);
-  const conversation = await ReactorConversationModel.findOne(filter, { processing: 1, thinkingTurnLock: 1, personaId: 1 }).lean().exec();
+  let conversation = await ReactorConversationModel.findOne(filter, { processing: 1, thinkingTurnLock: 1, personaId: 1 }).lean().exec();
   if (!conversation) throw new Error('Conversation not found');
-  if (conversation.processing || conversation.thinkingTurnLock) throw new Error('Wait for the active turn to finish before changing thinking settings');
+  if (conversation.processing || conversation.thinkingTurnLock) {
+    // Settings edits are gated on the same durable turn lock a send is, so a worker
+    // killed mid-turn blocks them too (the 2026-12-28 incident). Clear a lock whose
+    // worker is provably gone — the same death proof admin recovery requires, never
+    // by age — then re-read; a lock that cannot be proved dead is refused as before.
+    if (conversation.thinkingTurnLock) {
+      const heal = await healOrphanedThinkingTurn(filter);
+      if (heal.cleared) {
+        // A self-heal stands in for an ADMIN incident operation, so say so: which
+        // conversation, which descriptor and on what proof it went.
+        logLockEvent(context, 'warn', 'Cleared an orphaned thinking turn lock before changing thinking settings', {
+          chatSessionId: id,
+          lockToken: heal.lock?.token ?? null,
+          host: heal.lock?.host ?? null,
+          pid: heal.lock?.pid ?? null,
+          proof: heal.proof,
+        }, 'thinkingPreferences.setThinkingPreference');
+        conversation = await ReactorConversationModel.findOne(filter, { processing: 1, thinkingTurnLock: 1, personaId: 1 }).lean().exec();
+        if (!conversation) throw new Error('Conversation not found');
+      }
+    }
+    if (conversation.processing || conversation.thinkingTurnLock) {
+      throw new Error('Wait for the active turn to finish before changing thinking settings');
+    }
+  }
   const preference = cleanThinkingPreference(value);
   const { provider, model, type } = await thinkingModel(context, providerId, modelId);
   providerId = provider.id;
