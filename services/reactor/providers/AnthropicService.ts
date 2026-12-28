@@ -157,6 +157,11 @@ class AnthropicService extends AIProviderBase {
     this.streamingMode = props.streamingMode || StreamingMode.NONE;
   }
 
+  /** Requests name the persona's model (see `initializeClient`), not the conversation's. */
+  public get requestModelId(): string | undefined {
+    return this.modelId;
+  }
+
   /**
    * Get streaming capabilities for Anthropic
    */

@@ -245,6 +245,25 @@ describe("ReactorConversationService - provider resolution", () => {
       expect(await cachingFor({ models: [model] }, { oneShot: true })).toMatchObject({ dialect: "none" });
     });
 
+    it("uses the cache settings of the model the service will send, not the persona's", async () => {
+      service.anthropicService = { ...fakeService("anthropic"), requestModelId: "sent-model" };
+      service.providerService = {
+        assertModelAccess: jest.fn(async (): Promise<void> => undefined),
+        resolveServiceType: jest.fn(async () => "anthropic"),
+        getProvider: jest.fn(async () => ({ models: [
+          { id: "sent-model", promptCaching: { ttl: "1h" } },
+          { id: "claude-haiku-5-5", promptCaching: { mode: "off" } },
+        ] })),
+      };
+      const persona = { id: "p1", providerId: "claude-gateway", modelId: "claude-haiku-5-5", config: {} };
+      await service.executeProviderChat("claude-gateway", undefined, persona, {
+        personaId: "p1", message: "hi", providerConfig: { thinkingResolved: true },
+      });
+      expect(service.anthropicService.configurePromptCaching).toHaveBeenCalledWith(
+        expect.objectContaining({ dialect: "anthropic", ttl: "1h", key: "claude-gateway/sent-model" }),
+      );
+    });
+
     it("calls no provider when the user may not use the model", async () => {
       const refusal = new Error("You do not have access to Claude Gateway.");
       service.providerService = {

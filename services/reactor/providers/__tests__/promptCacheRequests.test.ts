@@ -198,3 +198,14 @@ describe('prompt cache points: Bedrock', () => {
     expect(completion.choices[0].message.content).toBe('hello');
   });
 });
+
+describe('requestModelId', () => {
+  it('is the model the request names, even when the conversation stores another one', () => {
+    const claude = anthropic();
+    claude.chatState.modelId = 'stored-model';
+    expect(claude.buildRequestParams(userTurn, persona).model).toBe(claude.requestModelId);
+    const converse = bedrock();
+    converse.chatState.modelId = 'stored-model';
+    expect(converse.buildConverseInput([{ role: 'user', content: [{ text: 'hi' }] }], persona).modelId).toBe(converse.requestModelId);
+  });
+});

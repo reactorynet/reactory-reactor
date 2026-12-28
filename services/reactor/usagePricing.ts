@@ -75,8 +75,11 @@ export interface CacheTokenSplit {
  */
 export const DEFAULT_CACHE_WRITE_MULTIPLIER = 1.25;
 
-/** A one-hour write costs 2x plain input on Claude, against 1.25x for the default lifetime. */
-export const LONG_CACHE_WRITE_FACTOR = 2 / DEFAULT_CACHE_WRITE_MULTIPLIER;
+/**
+ * What a one-hour write costs relative to plain input: Claude's published price. Always taken
+ * from the input rate, because a model's own write rate is the price of a five-minute write.
+ */
+export const LONG_CACHE_WRITE_MULTIPLIER = 2;
 
 /**
  * Providers whose models run on our own infrastructure.
@@ -196,7 +199,7 @@ export const calculateCostUsdCents = (
     (hitTokens ?? 0) * rates.cacheHitCents +
     (billableMisses - writeTokens) * rates.cacheMissCents +
     (writeTokens - longWriteTokens) * rates.cacheWriteCents +
-    longWriteTokens * rates.cacheWriteCents * LONG_CACHE_WRITE_FACTOR +
+    longWriteTokens * rates.cacheMissCents * LONG_CACHE_WRITE_MULTIPLIER +
     completion * rates.outputCents;
 
   return Math.round(raw * 1_000_000) / 1_000_000;
