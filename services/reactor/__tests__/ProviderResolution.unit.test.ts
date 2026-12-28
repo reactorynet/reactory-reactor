@@ -224,7 +224,7 @@ describe("ReactorConversationService - provider resolution", () => {
       const cachingFor = async (entry: any, args: any = {}) => {
         service.anthropicService = fakeService("anthropic");
         service.providerService = {
-          assertModelAccess: jest.fn(async () => undefined),
+          assertModelAccess: jest.fn(async (): Promise<void> => undefined),
           resolveServiceType: jest.fn(async () => "anthropic"),
           getProvider: jest.fn(async () => entry),
         };

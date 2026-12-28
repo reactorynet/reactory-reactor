@@ -53,6 +53,8 @@ import { StreamingTransportManager } from "../StreamingTransportManager";
 import { StreamingEventFactory } from "../streaming/StreamingEventFactory";
 import { withCompactionSummaries } from "../compaction";
 import { orderToolResultsAfterCalls } from "./toolResultOrder";
+import { placeFileContents } from "./sessionFiles";
+import { completeToolIds } from "./toolIds";
 import { isThinkingBindingMessage, sendWithThinkingRecovery } from "./thinkingRecovery";
 import { anthropicMarker, sortByName } from "../promptCache";
 import {
@@ -254,7 +256,7 @@ class AnthropicService extends AIProviderBase {
         });
       }
     }
-    return result.length > 0 ? sortByName(result, (tool) => tool.name) : undefined;
+    return result.length > 0 ? sortByName(result, (tool: any) => tool.name) : undefined;
   }
 
   /**
@@ -341,16 +343,12 @@ class AnthropicService extends AIProviderBase {
   }
 
   /**
-   * Reads files attached to the current chatState session and converts supported
-   * file types (PDFs, images) to Anthropic content blocks.
+   * Reads session files and converts supported file types (PDFs, images) to
+   * Anthropic content blocks.
    */
-  private getFileContentBlocksForSession(): any[] {
+  private fileContentBlocks(files: any[]): any[] {
     const blocks: any[] = [];
-    if (!this.chatState?.files || !Array.isArray(this.chatState.files)) {
-      return blocks;
-    }
-
-    for (const f of this.chatState.files) {
+    for (const f of files) {
       const filePath = (f as any).path || (f as any).location;
       if (filePath && fs.existsSync(filePath)) {
         try {
@@ -392,14 +390,14 @@ class AnthropicService extends AIProviderBase {
   }
 
   private convertHistoryToAnthropicFormat(history: ReactorConversationHistoryItem[]): Anthropic.Messages.MessageParam[] {
-    history = orderToolResultsAfterCalls(history);
+    history = completeToolIds(orderToolResultsAfterCalls(history));
     const messages: Anthropic.Messages.MessageParam[] = [];
 
     // Track tool_use_ids that already have a tool_result so we never
     // send duplicates — Anthropic rejects requests with more than one
     // tool_result per tool_use_id.
     const seenToolResultIds = new Set<string>();
-    const lastUserMsgIdx = history.map(m => m?.role).lastIndexOf("user");
+    const { byMessage: filesByMessage } = placeFileContents(history, this.chatState?.files);
 
     for (let idx = 0; idx < history.length; idx++) {
       const msg = history[idx];
@@ -426,7 +424,7 @@ class AnthropicService extends AIProviderBase {
 
             contentBlocks.push({
               type: "tool_use",
-              id: toolCall.id || toolCall.tool_call_id || new ObjectId().toHexString(),
+              id: toolCall.id || toolCall.tool_call_id,
               name,
               input,
             });
@@ -472,7 +470,7 @@ class AnthropicService extends AIProviderBase {
 
         // If this is a tool-role message with direct content (single tool result)
         if (msg.role === "tool" && toolResultBlocks.length === 0) {
-          const toolUseId = (msg as any).tool_call_id || new ObjectId().toHexString();
+          const toolUseId = (msg as any).tool_call_id;
           if (!seenToolResultIds.has(toolUseId)) {
             seenToolResultIds.add(toolUseId);
             toolResultBlocks.push({
@@ -491,8 +489,8 @@ class AnthropicService extends AIProviderBase {
 
       // Handle regular user messages
       let translatedContent: any = this.translateContentBlocks(msg.content);
-      if (idx === lastUserMsgIdx) {
-        const fileBlocks = this.getFileContentBlocksForSession();
+      if (filesByMessage.has(idx)) {
+        const fileBlocks = this.fileContentBlocks(filesByMessage.get(idx)!);
         if (fileBlocks.length > 0) {
           if (typeof translatedContent === "string") {
             translatedContent = [{ type: "text", text: translatedContent }, ...fileBlocks];
@@ -1220,7 +1218,7 @@ class AnthropicService extends AIProviderBase {
       ];
     } else if (params.tools?.length) {
       const last = params.tools.length - 1;
-      params.tools = params.tools.map((tool, i) => (i === last ? { ...tool, cache_control } : tool)) as typeof params.tools;
+      params.tools = params.tools.map((tool: any, i: number) => (i === last ? { ...tool, cache_control } : tool)) as typeof params.tools;
     }
   }
 

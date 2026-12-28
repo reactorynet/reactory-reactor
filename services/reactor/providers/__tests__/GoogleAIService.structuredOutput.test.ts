@@ -116,7 +116,7 @@ describe("GoogleAIService.createChatSession — providerConfig / structured outp
     expect(historyArg.some((h: any) => h.parts.some((p: any) => p.text === ""))).toBe(false);
   });
 
-  it("trims trailing user messages from history to maintain strict model->user role alternation", async () => {
+  it("sends a trailing user turn with the next message, keeping strict model->user alternation", async () => {
     const svc = createService({ supportsFunctionCalling: false });
     const historyUnterminated = [
       { role: "system", content: "You are helpful." },
@@ -130,6 +130,7 @@ describe("GoogleAIService.createChatSession — providerConfig / structured outp
     if (historyArg.length > 0) {
       expect(historyArg[historyArg.length - 1].role).toBe("model");
     }
+    expect(svc.currentUserParts("Next question")).toEqual([{ text: "Interrupted question" }, { text: "Next question" }]);
   });
 });
 
