@@ -62,6 +62,8 @@ const AiModelLimitsPanel = (props: AiModelLimitsPanelProps) => {
           <Field label="Max output tokens" value={model.maxOutputTokens} />
           <Field label="Input cost" value={costLabel(model.inputCostPerTokenUsdCents)} />
           <Field label="Output cost" value={costLabel(model.outputCostPerTokenUsdCents)} />
+          <Field label="Cache read cost" value={costLabel(model.cacheHitCostPerTokenUsdCents)} />
+          <Field label="Cache write cost" value={costLabel(model.cacheWriteCostPerTokenUsdCents)} />
         </Box>
       </Box>
 

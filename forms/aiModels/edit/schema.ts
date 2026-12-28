@@ -96,6 +96,16 @@ const buildSchema = (isEdit: boolean): Reactory.Schema.AnySchema => ({
       type: 'number',
       title: 'Output Cost (USD cents / token)',
     },
+    cacheHitCostPerTokenUsdCents: {
+      type: 'number',
+      title: 'Cache Read Cost (USD cents / token)',
+      description: 'Leave empty to charge cached tokens at the input cost.',
+    },
+    cacheWriteCostPerTokenUsdCents: {
+      type: 'number',
+      title: 'Cache Write Cost (USD cents / token)',
+      description: 'Leave empty for 1.25x the input cost.',
+    },
     costPerToken: {
       type: 'number',
       title: 'Cost / token (legacy)',
@@ -165,6 +175,33 @@ const buildSchema = (isEdit: boolean): Reactory.Schema.AnySchema => ({
         defaultBudget: { type: 'integer', title: 'Default thinking tokens', minimum: 0 },
             }, required: ['budgetMin', 'budgetMax'] },
           ],
+        },
+      },
+    },
+    promptCaching: {
+      type: 'object',
+      title: 'Prompt caching',
+      description: 'Leave everything empty unless the endpoint needs something else.',
+      properties: {
+        mode: {
+          type: 'string',
+          title: 'Cache settings',
+          description: 'Turn this off for an endpoint that refuses cache fields.',
+          enum: ['auto', 'explicit', 'implicit', 'off'],
+          enumNames: ['Automatic', 'Always send', 'Leave it to the provider', 'Off'],
+        },
+        ttl: {
+          type: 'string',
+          title: 'Keep the cache for',
+          description: 'Claude and Ollama only. On Claude, writing for an hour costs 2x the input cost instead of 1.25x.',
+          enum: ['5m', '1h'],
+          enumNames: ['5 minutes', '1 hour'],
+        },
+        anchors: {
+          type: 'array',
+          title: 'Fixed markers (tokens)',
+          description: 'Prompt sizes that get a fixed cache marker. Leave empty for the default: 300,000 and 600,000 for models with 500,000 tokens of context or more.',
+          items: { type: 'integer', minimum: 1 },
         },
       },
     },

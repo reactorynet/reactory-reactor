@@ -58,6 +58,8 @@ const MODEL_FIELDS = `
   capabilities
   inputCostPerTokenUsdCents
   outputCostPerTokenUsdCents
+  cacheHitCostPerTokenUsdCents
+  cacheWriteCostPerTokenUsdCents
   costPerToken
   rpm
   itpm
@@ -67,6 +69,7 @@ const MODEL_FIELDS = `
   isEnabled
   sortOrder
   sampling { temperature topP topK }
+  promptCaching { mode ttl anchors }
   thinking {
     mode effort display supported canDisable control levels
     budgetMin budgetMax budgetStep supportsAutoBudget defaultEnabled defaultBudget
@@ -139,6 +142,8 @@ const AiModelWorkflow = (props: IAiModelWorkflowProps): IAiModelWorkflowModule =
       'supportedMediaTypes',
       'inputCostPerTokenUsdCents',
       'outputCostPerTokenUsdCents',
+      'cacheHitCostPerTokenUsdCents',
+      'cacheWriteCostPerTokenUsdCents',
       'costPerToken',
       'rpm',
       'itpm',
@@ -146,6 +151,7 @@ const AiModelWorkflow = (props: IAiModelWorkflowProps): IAiModelWorkflowModule =
       'maxParallelRequests',
       'sampling',
       'thinking',
+      'promptCaching',
       'roles',
       'isEnabled',
       'sortOrder',
@@ -159,7 +165,7 @@ const AiModelWorkflow = (props: IAiModelWorkflowProps): IAiModelWorkflowModule =
     fields.forEach((key) => {
       const value = source[key];
       // Explicit null clears capability metadata; undefined means leave unchanged.
-      if (key === 'thinking' || key === 'sampling') {
+      if (key === 'thinking' || key === 'sampling' || key === 'promptCaching') {
         if (value === undefined) return;
         if (value === null) { input[key] = null; return; }
         // Apollo adds __typename to nested output objects; it is not an input field.
