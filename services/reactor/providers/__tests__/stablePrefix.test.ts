@@ -8,7 +8,8 @@ import GoogleAIService from '../GoogleAIService';
 import OllamaAIService from '../OllamaAIService';
 import OpenAIService from '../OpenAIService';
 import { nextResponseLanguage } from '../../language/responseLanguage';
-import { fallbackToolId, placeFileContents, placeSessionFiles, unnamedFilesNote } from '../sessionFiles';
+import { placeFileContents, placeSessionFiles, unnamedFilesNote } from '../sessionFiles';
+import { completeToolIds, fallbackToolId } from '../toolIds';
 
 /**
  * A provider can only reuse a cached prompt when a request starts with exactly what an earlier
@@ -53,17 +54,29 @@ function conversation(): Step[] {
   const a1 = { id: 'a1', role: 'assistant', content: 'Hi. What do you need?' };
   const f1 = attachment('f1', report);
   const u2 = { id: 'u2', role: 'user', content: 'Summarise the report' };
-  // Stored without ids, as some local models return them.
   const a2 = { id: 'a2', role: 'assistant', content: 'Reading.', tool_calls: [{ id: 't1', type: 'function', function: { name: 'exec', arguments: '{"a":1}' } }] };
   const r2 = { id: 'r2', role: 'tool', content: 'done', tool_call_id: 't1', tool_name: 'exec', tool_results: [{ id: 't1', tool_call_id: 't1', tool_name: 'exec', content: 'done' }] };
   const a3 = { id: 'a3', role: 'assistant', content: 'It is short.' };
   const f2 = attachment('f2', chart);
   const u3 = { id: 'u3', role: 'user', content: 'And the chart?' };
+  // Stored without ids, as some local models return them: one result as a list, one as content.
+  const a4 = { id: 'a4', role: 'assistant', content: 'Looking.', tool_calls: [
+    { type: 'function', function: { name: 'exec', arguments: '{"b":2}' } },
+    { type: 'function', function: { name: 'write', arguments: '{"c":3}' } },
+  ] };
+  const r4 = { id: 'r4', role: 'tool', content: 'written', tool_name: 'write' };
+  const r5 = { id: 'r5', role: 'tool', content: 'ran', tool_name: 'exec', tool_results: [{ tool_name: 'exec', content: 'ran' }] };
+  const a5 = { id: 'a5', role: 'assistant', content: 'It goes up.' };
+  const u4 = { id: 'u4', role: 'user', content: 'Thanks' };
   return [
     { name: 'first turn', history: [system], files: [], send: u1 },
     { name: 'a file attached before the turn', history: [system, u1, a1, f1], files: [report], send: u2 },
     { name: 'the same turn after a tool ran', history: [system, u1, a1, f1, u2, a2, r2], files: [report] },
     { name: 'another file, another turn', history: [system, u1, a1, f1, u2, a2, r2, a3, f2], files: [report, chart], send: u3 },
+    {
+      name: 'after a tool round stored without ids', files: [report, chart], send: u4,
+      history: [system, u1, a1, f1, u2, a2, r2, a3, f2, u3, a4, r4, r5, a5],
+    },
   ];
 }
 
@@ -145,8 +158,13 @@ describe.each(Object.entries(builders))('%s', (_provider, build) => {
   });
 
   it('builds the same request twice', async () => {
-    const last = conversation()[3];
+    const last = conversation()[4];
     expect(await build(last)).toEqual(await build(last));
+  });
+
+  it('sends a tool round that was stored without ids', async () => {
+    const sent = (await build(conversation()[4])).messages.join('\n').replace(/\\/g, '');
+    for (const part of ['"b":2', '"c":3', 'written', 'ran']) expect(sent).toContain(part);
   });
 });
 
@@ -194,10 +212,53 @@ describe('sessionFiles', () => {
     expect(unnamedFilesNote(history, [file])).toContain('id: "file-1", filename: "a.pdf"');
     expect(placeFileContents([], [file]).unnamed).toEqual([file]);
   });
+});
 
-  it('gives a stored call without an id the same id every time', () => {
-    expect(fallbackToolId({ id: 'abc' }, 4, 1)).toBe('call_abc_1');
-    expect(fallbackToolId({}, 4)).toBe('call_m4_0');
-    expect(fallbackToolId({ id: 'x'.repeat(100) }, 0).length).toBeLessThanOrEqual(64);
+describe('completeToolIds', () => {
+  const call = (name: string, id?: string) => ({ ...(id ? { id } : {}), function: { name, arguments: '{}' } });
+  const pairs = (history: any[]) => {
+    const [assistant, ...tools] = completeToolIds(history) as any[];
+    return {
+      calls: assistant.tool_calls.map((entry: any) => [entry.function.name, entry.id]),
+      results: tools.flatMap((message: any) => (message.tool_results ?? [message]).map((result: any) => [result.content, result.tool_call_id ?? result.id])),
+    };
+  };
+
+  it('gives a result the id of its call: by tool name, else in order', () => {
+    const assistant = { id: 'a', role: 'assistant', tool_calls: [call('exec'), call('write'), call('exec')] };
+    expect(pairs([assistant,
+      { role: 'tool', tool_results: [{ content: 'w', name: 'write' }, { content: 'e1', tool_name: 'exec' }] },
+      { role: 'tool', content: 'e2' },
+    ])).toEqual({
+      calls: [['exec', 'call_a_0'], ['write', 'call_a_1'], ['exec', 'call_a_2']],
+      results: [['w', 'call_a_1'], ['e1', 'call_a_0'], ['e2', 'call_a_2']],
+    });
+  });
+
+  it('keeps every id that was stored, and uses the one on the message for its only result', () => {
+    const history = [
+      { id: 'a', role: 'assistant', tool_calls: [call('exec', 't1'), call('exec', 't2')] },
+      { role: 'tool', tool_call_id: 't1', tool_results: [{ content: 'one' }] },
+      { role: 'tool', tool_results: [{ content: 'two', id: 't2' }] },
+    ];
+    expect(pairs(history)).toEqual({ calls: [['exec', 't1'], ['exec', 't2']], results: [['one', 't1'], ['two', 't2']] });
+  });
+
+  it('does not pair a result with the calls of an earlier turn, or change what is stored', () => {
+    const history = [
+      { id: 'a', role: 'assistant', tool_calls: [call('exec')] },
+      { id: 'b', role: 'assistant', content: 'never mind' },
+      { id: 'r', role: 'tool', content: 'late', tool_name: 'exec' },
+    ];
+    const before = JSON.stringify(history);
+    expect((completeToolIds(history)[2] as any).tool_call_id).toBe('call_r_0');
+    expect(JSON.stringify(history)).toBe(before);
+    const complete = [{ role: 'user', content: 'hi' }];
+    expect(completeToolIds(complete)[0]).toBe(complete[0]);
+  });
+
+  it('generates an id providers accept', () => {
+    expect(fallbackToolId({}, 4, 0)).toBe('call_m4_0');
+    expect(fallbackToolId({ id: 'x'.repeat(100) }, 0, 12)).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
   });
 });

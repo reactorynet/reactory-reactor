@@ -255,19 +255,44 @@ describe("ReactorConversationService - provider resolution", () => {
         resolveServiceType: jest.fn(async () => "anthropic"),
       };
       const persona = { id: "p1", providerId: "claude-gateway", modelId: "claude-haiku-5-5", config: {} };
-      const chat = () => service.executeProviderChat("claude-gateway", "c1", persona, {
+      const id = new ObjectId().toHexString();
+      const user = new ObjectId();
+      service.context = { ...mockContext, user: { _id: user }, partner: { key: "tenant-a" } };
+      const chat = () => service.executeProviderChat("claude-gateway", id, persona, {
         personaId: "p1", message: "hi", providerConfig: { thinkingResolved: true },
       });
       const update = jest.spyOn(ReactorConversationModel, "updateOne").mockReturnValue({ exec: async () => ({}) } as any);
 
       expect(await chat()).toEqual({ servedBy: "anthropic" });
       const [filter, change] = update.mock.calls[0] as any[];
-      expect(filter).toEqual({ _id: "c1", "promptCache.epoch": 2 });
+      // Only this user's conversation, in this tenant (or from before tenants), and not reset since.
+      expect(filter).toEqual({
+        _id: id, user: user.toHexString(), $or: [{ clientKey: "tenant-a" }, { clientKey: null }], "promptCache.epoch": 2,
+      });
       expect(change.$set).toMatchObject({ "promptCache.key": state.key, "promptCache.ratio": 1.2 });
 
       update.mockReturnValue({ exec: async () => { throw new Error("offline"); } } as any);
       expect(await chat()).toEqual({ servedBy: "anthropic" });
       update.mockRestore();
+    });
+
+    it("uses the cache settings of the model the service will send, not the persona's", async () => {
+      service.anthropicService = { ...fakeService("anthropic"), requestModelId: "sent-model" };
+      service.providerService = {
+        assertModelAccess: jest.fn(async (): Promise<void> => undefined),
+        resolveServiceType: jest.fn(async () => "anthropic"),
+        getProvider: jest.fn(async () => ({ models: [
+          { id: "sent-model", promptCaching: { ttl: "1h" } },
+          { id: "claude-haiku-5-5", promptCaching: { mode: "off" } },
+        ] })),
+      };
+      const persona = { id: "p1", providerId: "claude-gateway", modelId: "claude-haiku-5-5", config: {} };
+      await service.executeProviderChat("claude-gateway", undefined, persona, {
+        personaId: "p1", message: "hi", providerConfig: { thinkingResolved: true },
+      });
+      expect(service.anthropicService.configurePromptCaching).toHaveBeenCalledWith(
+        expect.objectContaining({ dialect: "anthropic", ttl: "1h", key: "claude-gateway/sent-model" }),
+      );
     });
 
     it("calls no provider when the user may not use the model", async () => {

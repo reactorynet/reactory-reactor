@@ -53,7 +53,8 @@ import { StreamingTransportManager } from "../StreamingTransportManager";
 import { StreamingEventFactory } from "../streaming/StreamingEventFactory";
 import { withCompactionSummaries } from "../compaction";
 import { orderToolResultsAfterCalls } from "./toolResultOrder";
-import { fallbackToolId, placeFileContents } from "./sessionFiles";
+import { placeFileContents } from "./sessionFiles";
+import { completeToolIds } from "./toolIds";
 import { isThinkingBindingMessage, sendWithThinkingRecovery } from "./thinkingRecovery";
 import { anthropicMarker, sortByName } from "../promptCache";
 import { blocksOf } from "../promptCacheMarkers";
@@ -157,6 +158,11 @@ class AnthropicService extends AIProviderBase {
   constructor(props: any, context: Reactory.Server.IReactoryContext) {
     super(props, context);
     this.streamingMode = props.streamingMode || StreamingMode.NONE;
+  }
+
+  /** Requests name the persona's model (see `initializeClient`), not the conversation's. */
+  public get requestModelId(): string | undefined {
+    return this.modelId;
   }
 
   /**
@@ -385,7 +391,7 @@ class AnthropicService extends AIProviderBase {
   }
 
   private convertHistoryToAnthropicFormat(history: ReactorConversationHistoryItem[]): Anthropic.Messages.MessageParam[] {
-    history = orderToolResultsAfterCalls(history);
+    history = completeToolIds(orderToolResultsAfterCalls(history));
     const messages: Anthropic.Messages.MessageParam[] = [];
 
     // Track tool_use_ids that already have a tool_result so we never
@@ -411,7 +417,7 @@ class AnthropicService extends AIProviderBase {
 
         // Add tool_use blocks from tool_calls
         if ((msg as any).tool_calls && (msg as any).tool_calls.length > 0) {
-          for (const [position, toolCall] of (msg as any).tool_calls.entries()) {
+          for (const toolCall of (msg as any).tool_calls) {
             const name = toolCall.function?.name || toolCall.name;
             const rawArgs = toolCall.function?.arguments || toolCall.arguments || {};
             // Anthropic expects input as an object, not a JSON string
@@ -419,7 +425,7 @@ class AnthropicService extends AIProviderBase {
 
             contentBlocks.push({
               type: "tool_use",
-              id: toolCall.id || toolCall.tool_call_id || fallbackToolId(msg, idx, position),
+              id: toolCall.id || toolCall.tool_call_id,
               name,
               input,
             });
@@ -465,7 +471,7 @@ class AnthropicService extends AIProviderBase {
 
         // If this is a tool-role message with direct content (single tool result)
         if (msg.role === "tool" && toolResultBlocks.length === 0) {
-          const toolUseId = (msg as any).tool_call_id || fallbackToolId(msg, idx);
+          const toolUseId = (msg as any).tool_call_id;
           if (!seenToolResultIds.has(toolUseId)) {
             seenToolResultIds.add(toolUseId);
             toolResultBlocks.push({

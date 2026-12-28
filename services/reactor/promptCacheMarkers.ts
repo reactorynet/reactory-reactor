@@ -226,15 +226,14 @@ export function stateAfter(
 
 /**
  * The write that stores `state`, unless a reset happened since it was loaded: the epoch in the
- * filter no longer matches then, and nothing is written.
+ * filter no longer matches then, and nothing is written. The caller adds the conversation and
+ * its owner to the filter.
  */
-export function savePromptCacheUpdate(conversationId: string, state: PromptCacheState): { filter: any; update: any } {
+export function savePromptCacheUpdate(state: PromptCacheState): { filter: any; update: any } {
   const { epoch, tail, ...rest } = state;
   return {
-    filter: {
-      _id: conversationId,
-      ...(epoch > 0 ? { 'promptCache.epoch': epoch } : { 'promptCache.epoch': { $in: [0, null] } }),
-    },
+    // A conversation that never stored any state has no epoch, which null matches.
+    filter: { 'promptCache.epoch': epoch > 0 ? epoch : { $in: [0, null] } },
     update: {
       $set: {
         'promptCache.epoch': epoch,

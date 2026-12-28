@@ -412,3 +412,14 @@ describe('Ollama', () => {
     expect(await ollama({ ttl: '1h', mode: 'off' })).not.toHaveProperty('keep_alive');
   });
 });
+
+describe('requestModelId', () => {
+  it('is the model the request names, even when the conversation stores another one', () => {
+    const claude = anthropic();
+    claude.chatState.modelId = 'stored-model';
+    expect(claude.buildRequestParams(userTurn, persona).model).toBe(claude.requestModelId);
+    const converse = bedrock();
+    converse.chatState.modelId = 'stored-model';
+    expect(converse.buildConverseInput([{ role: 'user', content: [{ text: 'hi' }] }], persona).modelId).toBe(converse.requestModelId);
+  });
+});
