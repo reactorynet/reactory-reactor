@@ -41,7 +41,8 @@ import { AIProviderError } from "./AIProviderError";
 import { findRegistryProvider } from "./registryEndpoint";
 import { orderToolResultsAfterCalls } from "./toolResultOrder";
 import { sendWithThinkingRecovery } from "./thinkingRecovery";
-import { fallbackToolId, placeFileContents } from "./sessionFiles";
+import { placeFileContents } from "./sessionFiles";
+import { completeToolIds } from "./toolIds";
 import { bedrockMarker, sortByName } from "../promptCache";
 import { BedrockTextSplitter, writesInlineThinkingTags } from "./bedrockTextSplitter";
 import {
@@ -442,7 +443,7 @@ class AWSBedrockService extends AIProviderBase {
    *   conversation to start with a user turn and to alternate.
    */
   private convertHistoryToConverseFormat(history: ReactorConversationHistoryItem[]): Message[] {
-    history = orderToolResultsAfterCalls(history);
+    history = completeToolIds(orderToolResultsAfterCalls(history));
     const messages: Message[] = [];
     const seenToolResultIds = new Set<string>();
     const { byMessage: filesByMessage } = placeFileContents(history, this.chatState?.files);
@@ -455,13 +456,13 @@ class AWSBedrockService extends AIProviderBase {
         const blocks: ContentBlock[] = [];
         const text = this.extractTextContent(msg.content);
         if (text) blocks.push({ text } as ContentBlock);
-        for (const [position, toolCall] of ((msg as any).tool_calls || []).entries()) {
+        for (const toolCall of (msg as any).tool_calls || []) {
           const name = toolCall?.function?.name || toolCall?.name;
           if (!name) continue;
           const rawArgs = toolCall.function?.arguments ?? toolCall.arguments ?? {};
           blocks.push({
             toolUse: {
-              toolUseId: toolCall.id || toolCall.tool_call_id || fallbackToolId(msg, idx, position),
+              toolUseId: toolCall.id || toolCall.tool_call_id,
               name,
               input: typeof rawArgs === "string" ? this.safeParseJSON(rawArgs || "{}") : rawArgs,
             },

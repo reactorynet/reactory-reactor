@@ -18,6 +18,7 @@ import OpenAI, { ClientOptions } from "openai";
 import AIPersonaProvider from "../AIPersonaProvider";
 import AIProviderBase from "./AIProviderBase";
 import { unnamedFilesNote } from "./sessionFiles";
+import { completeToolIds } from "./toolIds";
 import { sortByName } from "../promptCache";
 import { AIProviderError } from "./AIProviderError";
 import {
@@ -394,7 +395,8 @@ class OpenAIService extends AIProviderBase {
     providerConfig?: ReactorProviderConfig,
   ): Promise<OpenAI.Chat.Completions.ChatCompletionCreateParams> {
     const { chatState } = this;
-    const { history, modelId } = chatState;
+    const { modelId } = chatState;
+    const history = completeToolIds(chatState.history);
 
     const systemMessages: ChatCompletionMessageParam[] = [];
     const conversationMessages: ChatCompletionMessageParam[] = [];
