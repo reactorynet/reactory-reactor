@@ -8,7 +8,7 @@ import Reactory from '@reactorynet/reactory-core';
  * — and therefore the formData shape and the GraphQL input mapping — is
  * unchanged; only the presentation is grouped.
  *
- * The nested `sampling` and `thinking` objects (Advanced tab) render as padded
+ * The nested `sampling`, `thinking` and `promptCaching` objects (Advanced tab) render as padded
  * sub-sections via `ui:options.variant: 'section'`.
  */
 const uiSchema: Reactory.Schema.IFormUISchema = {
@@ -61,12 +61,18 @@ const uiSchema: Reactory.Schema.IFormUISchema = {
     {
       title: 'Cost',
       icon: 'payments',
-      fields: ['inputCostPerTokenUsdCents', 'outputCostPerTokenUsdCents', 'costPerToken'],
+      fields: [
+        'inputCostPerTokenUsdCents',
+        'outputCostPerTokenUsdCents',
+        'costPerToken',
+        'cacheHitCostPerTokenUsdCents',
+        'cacheWriteCostPerTokenUsdCents',
+      ],
     },
     {
       title: 'Advanced',
       icon: 'tune',
-      fields: ['sampling', 'thinking'],
+      fields: ['sampling', 'thinking', 'promptCaching'],
     },
   ],
   'ui:grid-layout': [
@@ -109,9 +115,14 @@ const uiSchema: Reactory.Schema.IFormUISchema = {
       outputCostPerTokenUsdCents: { xs: 12, sm: 4, md: 4, lg: 4 },
       costPerToken: { xs: 12, sm: 4, md: 4, lg: 4 },
     },
+    {
+      cacheHitCostPerTokenUsdCents: { xs: 12, sm: 6, md: 4, lg: 4 },
+      cacheWriteCostPerTokenUsdCents: { xs: 12, sm: 6, md: 4, lg: 4 },
+    },
     // Advanced (padded sub-sections)
     { sampling: { xs: 12 } },
     { thinking: { xs: 12 } },
+    { promptCaching: { xs: 12 } },
   ],
   providerId: {
     'ui:placeholder': 'openai',
@@ -161,11 +172,32 @@ const uiSchema: Reactory.Schema.IFormUISchema = {
       },
     ],
   },
-  thinking: {
+  promptCaching: {
     'ui:options': {
       variant: 'section',
     },
     'ui:grid-layout': [
+      {
+        mode: { xs: 12, sm: 6, md: 4, lg: 4 },
+        ttl: { xs: 12, sm: 6, md: 4, lg: 4 },
+      },
+      { anchors: { xs: 12, sm: 12, md: 8, lg: 8 } },
+    ],
+  },
+  thinking: {
+    levels: { 'ui:widget': 'ChipArrayWidget', 'ui:options': { placeholder: 'Exact provider value, e.g. low', allowAdd: true, allowDelete: true } },
+    'ui:options': {
+      variant: 'section',
+    },
+    'ui:grid-layout': [
+      {
+        supported: { xs: 12, sm: 4 },
+        canDisable: { xs: 12, sm: 4 },
+        control: { xs: 12, sm: 4 },
+      },
+      { levels: { xs: 12 } },
+      { budgetMin: { xs: 12, sm: 4 }, budgetMax: { xs: 12, sm: 4 }, budgetStep: { xs: 12, sm: 4 } },
+      { supportsAutoBudget: { xs: 12, sm: 4 }, defaultEnabled: { xs: 12, sm: 4 }, defaultBudget: { xs: 12, sm: 4 } },
       {
         mode: { xs: 12, sm: 4, md: 4, lg: 4 },
         effort: { xs: 12, sm: 4, md: 4, lg: 4 },

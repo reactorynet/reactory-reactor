@@ -112,6 +112,8 @@ describe('AI provider access', () => {
     const fakeAi = (modelId?: string) => ({
       initialize: jest.fn(async () => undefined),
       excludeInFlightTurn: jest.fn(),
+      configurePromptCaching: jest.fn(),
+      takePromptCacheState: jest.fn(),
       chat: jest.fn(async () => ({ ok: true })),
       chatState: modelId ? { modelId } : undefined,
     });

@@ -1,3 +1,4 @@
+import { validateFinalThinkingPayload } from '../thinking';
 import Reactory from "@reactorynet/reactory-core";
 import { service } from "@reactory/server-core/application/decorators/service";
 import {
@@ -16,6 +17,11 @@ import {
 import OpenAI, { ClientOptions } from "openai";
 import AIPersonaProvider from "../AIPersonaProvider";
 import AIProviderBase from "./AIProviderBase";
+import { unnamedFilesNote } from "./sessionFiles";
+import { completeToolIds } from "./toolIds";
+import { conversationCacheKey, sortByName, withBreakpoint, withoutCacheFields } from "../promptCache";
+import { extractUsage } from "../usagePricing";
+import { splitSessionInstructions } from "../language/responseLanguage";
 import { AIProviderError } from "./AIProviderError";
 import {
   toOpenAIParams,
@@ -381,7 +387,7 @@ class OpenAIService extends AIProviderBase {
       }
     });
 
-    return tools;
+    return sortByName(tools, (tool: any) => tool.function.name);
   }
 
   // --- Prompt building ---
@@ -391,7 +397,8 @@ class OpenAIService extends AIProviderBase {
     providerConfig?: ReactorProviderConfig,
   ): Promise<OpenAI.Chat.Completions.ChatCompletionCreateParams> {
     const { chatState } = this;
-    const { history, modelId } = chatState;
+    const { modelId } = chatState;
+    const history = completeToolIds(chatState.history);
 
     const systemMessages: ChatCompletionMessageParam[] = [];
     const conversationMessages: ChatCompletionMessageParam[] = [];
@@ -440,18 +447,11 @@ class OpenAIService extends AIProviderBase {
       }
     });
 
-    // File manifest must be a system message — keep it with other system messages
-    // at the front so providers that enforce "system first" (Jinja templates) don't reject it.
-    if (chatState.files && chatState.files.length > 0) {
-      const fileManifest = chatState.files.map((f: any) =>
-        `- id: "${f._id || f.id}", filename: "${f.filename}", path: "${f.path || 'N/A'}", type: "${f.mimetype || 'unknown'}", size: ${f.size || 0}`
-      ).join("\n");
-
-      systemMessages.push({
-        role: "system",
-        content: `The user has the following files attached to this chat session. You can read their contents using the readChatFile tool with the file id.\n\nAttached files:\n${fileManifest}`,
-      });
-    }
+    // The attachment message in the history already lists a file, so only files no message names
+    // are listed here. System messages stay at the front, because some providers enforce "system
+    // first" (Jinja templates).
+    const filesNote = unnamedFilesNote(history, chatState.files);
+    if (filesNote) systemMessages.push({ role: "system", content: filesNote });
 
     // System messages first, then conversation history, then the current user turn.
     const messages: ChatCompletionMessageParam[] = [
@@ -494,7 +494,79 @@ class OpenAIService extends AIProviderBase {
         };
 
     // Merge augmented config last so callers can override defaults (e.g. tool_choice).
-    return { ...base, ...augmented };
+    const payload = { ...base, ...augmented };
+    validateFinalThinkingPayload('openai', payload, modelId);
+    return this.withPromptCache(payload);
+  }
+
+  /** Undefined without a conversation: one key for all of those would send them to one server. */
+  private get conversationKey(): string | undefined {
+    const id = this.chatState?.id;
+    return id ? conversationCacheKey(`${id}`) : undefined;
+  }
+
+  /**
+   * Adds the cache fields. OpenAI marks the last message by itself, so explicit breakpoints go on
+   * the part of the system prompt that every conversation shares and on the anchors of a long
+   * conversation.
+   */
+  private withPromptCache<T extends OpenAI.Chat.Completions.ChatCompletionCreateParams>(payload: T): T {
+    const dialect = this.promptCaching?.dialect;
+    if (dialect !== "openai-key" && dialect !== "openai-breakpoints") return payload;
+    const key = this.conversationKey;
+    const keyed: T = { ...(key ? { prompt_cache_key: key } : {}), ...payload };
+    if (dialect === "openai-key") return keyed;
+
+    const messages: any[] = [...keyed.messages];
+    const first = messages[0];
+    if (first?.role === "system" && typeof first.content === "string") {
+      const { stable, session } = splitSessionInstructions(first.content);
+      if (stable.trim()) {
+        messages[0] = withBreakpoint({
+          ...first,
+          content: [{ type: "text", text: stable }, ...(session ? [{ type: "text", text: `\n${session}` }] : [])],
+        }, 0);
+      }
+    }
+
+    // Tool calls and ids are not content, but a cached prefix includes them.
+    const firstTurn = messages.findIndex((message) => message.role !== "system");
+    const head = firstTurn < 0 ? messages : messages.slice(0, firstTurn);
+    const wire = messages.slice(head.length).map(({ role, content, ...rest }) => ({
+      role,
+      content: [
+        ...(typeof content === "string" ? [{ type: "text", text: content }] : Array.isArray(content) ? content : []),
+        ...(Object.keys(rest).length > 0 ? [{ type: "fields", ...rest }] : []),
+      ],
+    }));
+    // Counts the marker OpenAI places itself, on the last message, among the four.
+    const markers = this.planMessageMarkers(wire, [keyed.tools, head], 1, {
+      cacheable: (part) => part?.type === "text" && !!`${part.text ?? ""}`.trim(),
+    });
+    for (const marker of markers) {
+      if (marker.kind !== "anchor") continue;
+      const index = head.length + marker.message;
+      messages[index] = withBreakpoint(messages[index], marker.block);
+    }
+    return { ...keyed, messages };
+  }
+
+  /** Sends a request, and once more without its cache fields if the endpoint refuses them. */
+  private createCompletion(prompt: any): Promise<any> {
+    const marked = this.marksPromptCache;
+    return this.sendWithMarkerFallback(async () => {
+      // Only after a refusal. With caching off, a cache field in the request is the caller's own.
+      const request = marked && !this.marksPromptCache ? withoutCacheFields(prompt) : prompt;
+      const conversation = this.promptCaching?.dialect === "xai" ? this.conversationKey : undefined;
+      return conversation
+        ? this.ai.chat.completions.create(request, { headers: { "x-grok-conv-id": conversation } })
+        : this.ai.chat.completions.create(request);
+    });
+  }
+
+  /** Notes where the request's markers are, with the usage the provider reported. */
+  private recordCompletionUsage(usage: any): void {
+    if (usage) this.recordPromptCache(extractUsage({ usage }));
   }
 
   /**
@@ -856,7 +928,7 @@ class OpenAIService extends AIProviderBase {
     let headersTimer: NodeJS.Timeout | undefined;
     try {
       stream = await Promise.race([
-        this.ai.chat.completions.create({
+        this.createCompletion({
           ...prompt,
           stream: true,
           stream_options: { include_usage: true },
@@ -974,6 +1046,7 @@ class OpenAIService extends AIProviderBase {
         // no usage at all and the caller has nothing to price the turn with.
         if ((chunk as any).usage) {
           streamUsage = (chunk as any).usage;
+          this.recordCompletionUsage(streamUsage);
         }
 
         const choice = chunk.choices[0];
@@ -1268,7 +1341,8 @@ class OpenAIService extends AIProviderBase {
       sessionId: this.chatState.id ?? "",
     });
 
-    const response = await this.ai.chat.completions.create(prompt) as OpenAI.Chat.Completions.ChatCompletion;
+    const response = await this.createCompletion(prompt) as OpenAI.Chat.Completions.ChatCompletion;
+    this.recordCompletionUsage(response?.usage);
 
     this.logToSession("info", "[provider-request] non-streaming response received", {
       requestId,

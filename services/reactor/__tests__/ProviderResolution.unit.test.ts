@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, jest } from "@jest/globals";
 import { ObjectId } from "mongodb";
+import ReactorConversationModel from "../../../models/ReactorChatState";
 import ReactorConversationService from "../ReactorConversationService";
 
 /**
@@ -191,6 +192,8 @@ describe("ReactorConversationService - provider resolution", () => {
     const fakeService = (name: string) => ({
       initialize: jest.fn(async () => undefined),
       excludeInFlightTurn: jest.fn(),
+      configurePromptCaching: jest.fn(),
+      takePromptCacheState: jest.fn(),
       chat: jest.fn(async () => ({ servedBy: name })),
     });
 
@@ -217,6 +220,97 @@ describe("ReactorConversationService - provider resolution", () => {
       expect(service.anthropicService.initialize).toHaveBeenCalledTimes(1);
       expect(service.anthropicService.initialize.mock.calls[0][1]).toBe(persona);
       expect(service.openaiService.chat).not.toHaveBeenCalled();
+    });
+
+    it("tells the provider how to cache, using the model's and the provider's settings", async () => {
+      const cachingFor = async (entry: any, args: any = {}) => {
+        service.anthropicService = fakeService("anthropic");
+        service.providerService = {
+          assertModelAccess: jest.fn(async (): Promise<void> => undefined),
+          resolveServiceType: jest.fn(async () => "anthropic"),
+          getProvider: jest.fn(async () => entry),
+        };
+        const persona = { id: "p1", providerId: "claude-gateway", modelId: "claude-haiku-5-5", config: {} };
+        await service.executeProviderChat("claude-gateway", undefined, persona, {
+          personaId: "p1", message: "hi", providerConfig: { thinkingResolved: true }, ...args,
+        });
+        const configure = service.anthropicService.configurePromptCaching;
+        // `initialize` clears the setting, so it has to come first.
+        expect(service.anthropicService.initialize.mock.invocationCallOrder[0]).toBeLessThan(configure.mock.invocationCallOrder[0]);
+        return configure.mock.calls[0][0];
+      };
+      const model = { id: "claude-haiku-5-5" };
+
+      expect(await cachingFor({ models: [model] })).toMatchObject({ dialect: "anthropic", ttl: "5m" });
+      expect(await cachingFor({ promptCaching: { ttl: "1h" }, models: [model] })).toMatchObject({ dialect: "anthropic", ttl: "1h" });
+      expect(await cachingFor({ models: [{ ...model, promptCaching: { mode: "off" } }] })).toMatchObject({ dialect: "none" });
+      expect(await cachingFor({ models: [model] }, { oneShot: true })).toMatchObject({ dialect: "none" });
+    });
+
+    it("stores where the turn left the cache markers, and answers even if that fails", async () => {
+      const state = { epoch: 2, key: "claude-gateway/claude-haiku-5-5", anchors: [] as any[], ratio: 1.2 };
+      service.anthropicService = { ...fakeService("anthropic"), takePromptCacheState: jest.fn(() => state) };
+      service.providerService = {
+        assertModelAccess: jest.fn(async (): Promise<void> => undefined),
+        resolveServiceType: jest.fn(async () => "anthropic"),
+      };
+      const persona = { id: "p1", providerId: "claude-gateway", modelId: "claude-haiku-5-5", config: {} };
+      const id = new ObjectId().toHexString();
+      const user = new ObjectId();
+      service.context = { ...mockContext, user: { _id: user }, partner: { key: "tenant-a" } };
+      const chat = () => service.executeProviderChat("claude-gateway", id, persona, {
+        personaId: "p1", message: "hi", providerConfig: { thinkingResolved: true },
+      });
+      const update = jest.spyOn(ReactorConversationModel, "updateOne").mockReturnValue({ exec: async () => ({}) } as any);
+
+      expect(await chat()).toEqual({ servedBy: "anthropic" });
+      const [filter, change] = update.mock.calls[0] as any[];
+      // Only this user's conversation, in this tenant (or from before tenants), and not reset since.
+      expect(filter).toEqual({
+        _id: id, user: user.toHexString(), $or: [{ clientKey: "tenant-a" }, { clientKey: null }], "promptCache.epoch": 2,
+      });
+      expect(change.$set).toMatchObject({ "promptCache.key": state.key, "promptCache.ratio": 1.2 });
+
+      update.mockReturnValue({ exec: async () => { throw new Error("offline"); } } as any);
+      expect(await chat()).toEqual({ servedBy: "anthropic" });
+      update.mockRestore();
+    });
+
+    it("caches for the stored model on the OpenAI-compatible service, and knows xAI by its declared type", async () => {
+      service.openaiService = { ...fakeService("openai"), requestModelId: "stored-model", chatState: { modelId: "stored-model" } };
+      service.providerService = {
+        assertModelAccess: jest.fn(async (): Promise<void> => undefined),
+        resolveServiceType: jest.fn(async () => "grok-gateway"),
+        getProvider: jest.fn(async () => ({
+          id: "grok-gateway", providerType: "xai", models: [{ id: "stored-model", contextLength: 1_000_000 }, { id: "grok-4.5" }],
+        })),
+      };
+      const persona = { id: "p1", providerId: "grok-gateway", modelId: "grok-4.5", config: {} };
+      await service.executeProviderChat("grok-gateway", undefined, persona, {
+        personaId: "p1", message: "hi", providerConfig: { thinkingResolved: true },
+      });
+      expect(service.openaiService.configurePromptCaching).toHaveBeenCalledWith(
+        expect.objectContaining({ dialect: "xai", key: "grok-gateway/stored-model", anchors: [300_000, 600_000] }),
+      );
+    });
+
+    it("uses the cache settings of the model the service will send, not the persona's", async () => {
+      service.anthropicService = { ...fakeService("anthropic"), requestModelId: "sent-model" };
+      service.providerService = {
+        assertModelAccess: jest.fn(async (): Promise<void> => undefined),
+        resolveServiceType: jest.fn(async () => "anthropic"),
+        getProvider: jest.fn(async () => ({ models: [
+          { id: "sent-model", promptCaching: { ttl: "1h" } },
+          { id: "claude-haiku-5-5", promptCaching: { mode: "off" } },
+        ] })),
+      };
+      const persona = { id: "p1", providerId: "claude-gateway", modelId: "claude-haiku-5-5", config: {} };
+      await service.executeProviderChat("claude-gateway", undefined, persona, {
+        personaId: "p1", message: "hi", providerConfig: { thinkingResolved: true },
+      });
+      expect(service.anthropicService.configurePromptCaching).toHaveBeenCalledWith(
+        expect.objectContaining({ dialect: "anthropic", ttl: "1h", key: "claude-gateway/sent-model" }),
+      );
     });
 
     it("calls no provider when the user may not use the model", async () => {

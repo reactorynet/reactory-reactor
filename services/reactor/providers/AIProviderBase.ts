@@ -1,4 +1,7 @@
-import { applyResponseLanguage, nextResponseLanguage, stripResponseLanguageInstruction, ResponseLanguageState } from '../language/responseLanguage';
+import { applyResponseLanguage, nextResponseLanguage, splitSessionInstructions, stripResponseLanguageInstruction, ResponseLanguageState } from '../language/responseLanguage';
+import { isMarkerRefusal, rememberMarkerRefusal, ResolvedPromptCaching } from '../promptCache';
+import { withCompactionSummaries } from '../compaction';
+import { estimateTokens, planMarkers, stateAfter, type MarkerPlan, type MarkerRules, type PlannedMarker, type PromptCacheState, type WireMessage } from '../promptCacheMarkers';
 import Reactory from "@reactorynet/reactory-core";
 import Mongoose from "mongoose";
 import ReactorConversationModel from "@reactory/server-modules/reactory-reactor/models/ReactorChatState";
@@ -21,6 +24,11 @@ import { AIProviderError } from "./AIProviderError";
 import { resolvePromptDirectives } from "../../../ai/persona/loader/system-prompt";
 
 import { loadHistoryForContext } from "../conversationHistoryLoader";
+import {
+  filterMacrosForPolicy,
+  filterToolsForPolicy,
+  toolPolicyFromContext,
+} from "../sessionToolPolicy";
 
 abstract class AIProviderBase implements IAIProviderService {
   context: Reactory.Server.IReactoryContext;
@@ -29,6 +37,11 @@ abstract class AIProviderBase implements IAIProviderService {
   chatStateModel: Mongoose.Document;
   chatState: ChatState;
   personaProvider: any;
+  /** Set for each request by `configurePromptCaching`. Without it nothing is cached. */
+  protected promptCaching?: ResolvedPromptCaching;
+  /** The plan of the request in flight; becomes the conversation's state when it is answered. */
+  private markerPlan?: MarkerPlan;
+  private promptCacheChanged = false;
 
   constructor(props: any, context: Reactory.Server.IReactoryContext) {
     this.context = context;
@@ -130,6 +143,94 @@ abstract class AIProviderBase implements IAIProviderService {
   }
 
   /**
+   * The model the next request names. OpenAI-compatible and Ollama requests name the model
+   * stored on the conversation, which can differ from the persona's; a service that sends
+   * another one overrides this. Known once `initialize` has run.
+   */
+  public get requestModelId(): string | undefined {
+    return this.chatState?.modelId;
+  }
+
+  /** How to cache the next request. Call after `initialize`, which clears it. */
+  public configurePromptCaching(caching?: ResolvedPromptCaching): void {
+    this.promptCaching = caching;
+  }
+
+  /** True when this request carries explicit cache markers. */
+  protected get marksPromptCache(): boolean {
+    return !!this.promptCaching && this.promptCaching.dialect !== 'none';
+  }
+
+  /**
+   * Chooses the markers for the messages of a request. `head` is what precedes them (tools and
+   * system prompt), and `headMarkers` how many markers it carries already.
+   */
+  protected planMessageMarkers(messages: WireMessage[], head: any, headMarkers: number, rules: MarkerRules): PlannedMarker[] {
+    this.markerPlan = undefined;
+    if (!this.promptCaching || !this.chatState) return [];
+    this.markerPlan = planMarkers({
+      messages, headTokens: estimateTokens(head), headMarkers, rules,
+      caching: this.promptCaching, state: this.chatState.promptCache,
+    });
+    return this.markerPlan.markers;
+  }
+
+  /**
+   * Records an answered request: its markers are now cached, and its measured size places the
+   * next ones. Call once per request, so that the rounds of a tool loop build on each other.
+   */
+  protected recordPromptCache(usage: { promptTokens?: number; cacheHitTokens?: number | null; cacheWriteTokens?: number | null }): void {
+    const plan = this.markerPlan;
+    this.markerPlan = undefined;
+    if (!plan || !this.promptCaching || !this.chatState) return;
+    this.chatState.promptCache = stateAfter(this.chatState.promptCache, this.promptCaching.key, plan, {
+      promptTokens: usage.promptTokens || 0,
+      read: usage.cacheHitTokens || 0,
+      written: usage.cacheWriteTokens || 0,
+    });
+    this.promptCacheChanged = true;
+  }
+
+  /** The state to store after a turn, once; undefined when no request recorded any. */
+  public takePromptCacheState(): PromptCacheState | undefined {
+    if (!this.promptCacheChanged) return undefined;
+    this.promptCacheChanged = false;
+    return this.chatState?.promptCache ?? undefined;
+  }
+
+  /**
+   * Sends a request, and sends it again without cache markers when the endpoint refuses them.
+   * `send` must build the request itself, so that the second attempt is built without markers.
+   */
+  protected async sendWithMarkerFallback<T>(send: () => Promise<T>): Promise<T> {
+    try {
+      return await send();
+    } catch (error: any) {
+      if (!this.marksPromptCache || !isMarkerRefusal(error)) throw error;
+      const { key } = this.promptCaching!;
+      rememberMarkerRefusal(key);
+      this.promptCaching = { ...this.promptCaching!, dialect: 'none' };
+      this.markerPlan = undefined;
+      this.context.warn(
+        `${key} refused prompt cache markers; sending without them. Set promptCaching.mode to "off" for it to skip this check.`,
+        { error: error?.message, conversationId: this.chatState?.id },
+        `${this.name}.sendWithMarkerFallback`,
+      );
+      return send();
+    }
+  }
+
+  /**
+   * The system prompt in two parts: the persona's text, shared by every conversation, and what
+   * belongs to this one (start date, language, compaction summaries). For providers that send
+   * the system prompt as a request field.
+   */
+  protected systemSections(persona: IAIPersona): { stable: string; session: string } {
+    const { stable, session } = splitSessionInstructions(this.createSystemPrompt(persona).content || '');
+    return { stable: stable.trimEnd(), session: withCompactionSummaries(session, this.chatState?.history) };
+  }
+
+  /**
    * Remove the in-flight user turn from the transcript this provider loaded.
    *
    * The message store (Postgres) is authoritative and `sendMessage` persists the
@@ -218,6 +319,17 @@ abstract class AIProviderBase implements IAIProviderService {
         persona = undefined;
       }
       
+      // Prune the persisted set against the current environment and the caller's
+      // roles. In memory only — the stored list is left intact so switching back
+      // to the other environment restores it.
+      const sessionPolicy = toolPolicyFromContext(context, { macros: chatSession.macros || [] });
+      const storedTools = chatSession.tools as any;
+      const storedMacros = chatSession.macros as any;
+      // Preserve a null/undefined tool list: the providers treat that as “legacy session,
+      // fall back to the persona”, whereas [] means “the user cleared the toolbelt”.
+      const sessionTools = storedTools == null ? storedTools : filterToolsForPolicy(storedTools, sessionPolicy);
+      const sessionMacros = storedMacros == null ? storedMacros : filterMacrosForPolicy(storedMacros, sessionPolicy);
+
       this.chatState = {
         id: chatSession._id.toString(),
         user: context.user,
@@ -240,9 +352,10 @@ abstract class AIProviderBase implements IAIProviderService {
         persona,
         vars: chatSession.vars || {},
         sseSession: chatSession.sseSessionId,
-        macros: chatSession.macros,
-        tools: chatSession.tools,
+        macros: sessionMacros,
+        tools: sessionTools,
         files: chatSession.files || [],
+        promptCache: (chatSession as any).promptCache ?? undefined,
         toolApprovalMode: chatSession.toolApprovalMode || (process.env.TOOL_APPROVAL_MODE as ToolApprovalMode) || ToolApprovalMode.PROMPT,
         // The per-conversation tool budget, set by `setChatMaxToolIterations`
         // (workflow `agent_conversation` steps) or by the chat UI. Providers MUST
@@ -295,7 +408,7 @@ abstract class AIProviderBase implements IAIProviderService {
     const languageState = this.responseLanguageState || (persistedLanguage?.uiLanguage ? persistedLanguage : undefined) || nextResponseLanguage(
       undefined, {}, (this.context.user as any)?.il8n?.locale || 'en',
     );
-    const scopedPersona = applyResponseLanguage(persona, [], languageState).persona;
+    const scopedPersona = applyResponseLanguage(persona, [], languageState, this.chatState?.started).persona;
     const promptContent = resolvePromptDirectives(scopedPersona.prompts.system.content || "", {
       persona: persona.persona,
       features: persona.features,
@@ -338,6 +451,9 @@ abstract class AIProviderBase implements IAIProviderService {
   public async initialize(chatSessionId: string, persona: IAIPersona, languageSnapshot?: ResponseLanguageState): Promise<void> {
     this.responseLanguageState = languageSnapshot ? { ...languageSnapshot } : undefined;
     this.chatStateModel = null;
+    this.promptCaching = undefined;
+    this.markerPlan = undefined;
+    this.promptCacheChanged = false;
     try {
       await this.initializeClient(persona);
       
@@ -366,8 +482,8 @@ abstract class AIProviderBase implements IAIProviderService {
           personaId: persona.id,
           persona,
           vars: {},
-          macros: persona.macros || [],
-          tools: persona.tools || [],
+          macros: filterMacrosForPolicy(persona.macros || [], toolPolicyFromContext(this.context, { macros: persona.macros || [] })),
+          tools: filterToolsForPolicy(persona.tools || [], toolPolicyFromContext(this.context, { macros: persona.macros || [] })),
           toolApprovalMode: (process.env.TOOL_APPROVAL_MODE as ToolApprovalMode) || ToolApprovalMode.PROMPT,
         };
 
@@ -379,7 +495,7 @@ abstract class AIProviderBase implements IAIProviderService {
         undefined, {}, (this.context.user as any)?.il8n?.locale || 'en',
       );
       this.responseLanguageState = languageState;
-      const scoped = applyResponseLanguage(persona, this.chatState.history, languageState);
+      const scoped = applyResponseLanguage(persona, this.chatState.history, languageState, this.chatState.started);
       this.chatState.history = scoped.history;
       persona = scoped.persona;
 

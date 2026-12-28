@@ -10,6 +10,8 @@ import {
   type ProviderOAuthConfig,
 } from './provider-auth';
 
+import { normalizePromptCaching, type PromptCachingSettings } from '../../services/reactor/promptCache';
+
 export type { ProviderAuthMethod, ProviderAwsConfig, ProviderOAuthConfig } from './provider-auth';
 export { normalizeAuthMethod, normalizeAwsConfig, normalizeOAuthConfig, PROVIDER_AUTH_METHODS } from './provider-auth';
 
@@ -39,12 +41,24 @@ export type ModelThinkingMode = "adaptive" | "budget" | "none";
 
 /**
  * Per-model thinking capability. `mode` selects the request shape; `effort`
- * and `display` apply only to `adaptive` mode. Absent → `mode: "none"`.
+ * and `display` retain their legacy default meanings. New controls require explicit
+ * `supported` and `control` metadata; absent means unknown, not tunable.
  */
 export interface ModelThinkingSupport {
+  supported?: boolean;
+  canDisable?: boolean;
+  control?: 'levels' | 'budget' | 'toggle' | 'none';
+  levels?: string[];
+  budgetMin?: number;
+  budgetMax?: number;
+  budgetStep?: number;
+  supportsAutoBudget?: boolean;
+  defaultEnabled?: boolean;
+  defaultBudget?: number;
+
   mode?: ModelThinkingMode;
   /** Adaptive only: thinking depth / token spend. */
-  effort?: "low" | "medium" | "high" | "xhigh" | "max";
+  effort?: string;
   /** Adaptive only: `summarized` returns readable reasoning; API default is `omitted` (empty). */
   display?: "summarized" | "omitted";
 }
@@ -61,6 +75,12 @@ export interface ProviderModelConfig {
   outputCostPerToken?: number;
   inputCostPerTokenUsdCents?: number | null;
   outputCostPerTokenUsdCents?: number | null;
+  /** Prompt tokens read from the provider's cache. Absent: billed as plain input. */
+  cacheHitCostPerTokenUsdCents?: number | null;
+  /** Prompt tokens not read from the cache. Absent: the input rate. */
+  cacheMissCostPerTokenUsdCents?: number | null;
+  /** Prompt tokens written to the cache. Absent: 1.25x the input rate. */
+  cacheWriteCostPerTokenUsdCents?: number | null;
   rpm?: number | null;
   itpm?: number | null;
   otpm?: number | null;
@@ -88,6 +108,8 @@ export interface ProviderModelConfig {
    * See {@link resolveThinkingSupport} for how this is read.
    */
   thinking?: ModelThinkingSupport;
+  /** Prompt caching for this model; wins over the provider's setting, field by field. */
+  promptCaching?: PromptCachingSettings | null;
 }
 
 export interface ProviderStatusConfig {
@@ -129,6 +151,8 @@ export interface ProviderConfig {
   oauth?: ProviderOAuthConfig;
   /** AWS settings (region, profile, role); used only when `authMethod` is `AWS_SIGV4`. */
   aws?: ProviderAwsConfig;
+  /** Prompt caching for every model of the provider. Absent: decided per model. */
+  promptCaching?: PromptCachingSettings | null;
   rateLimits?: {
     requestsPerMinute?: number;
     tokensPerMinute?: number;
@@ -159,6 +183,8 @@ interface ProviderYamlEntry {
   oauth?: unknown;
   /** AWS settings: `{ region, profile?, roleArn?, roleSessionName? }`. */
   aws?: unknown;
+  /** Prompt caching: `{ mode?, ttl?, anchors? }` or `off`. */
+  promptCaching?: unknown;
   models?: ProviderModelConfig[];
 }
 
@@ -204,6 +230,7 @@ function toProviderConfig(entry: ProviderYamlEntry): ProviderConfig {
   const models: ProviderModelConfig[] = (entry.models || []).map(m => ({
     ...m,
     providerId: entry.id,
+    ...(m.promptCaching !== undefined ? { promptCaching: normalizePromptCaching(m.promptCaching) } : {}),
   }));
 
   const providerType =
@@ -214,6 +241,7 @@ function toProviderConfig(entry: ProviderYamlEntry): ProviderConfig {
   const authMethod = normalizeAuthMethod(entry.authMethod);
   const oauth = normalizeOAuthConfig(entry.oauth);
   const aws = normalizeAwsConfig(entry.aws);
+  const promptCaching = normalizePromptCaching(entry.promptCaching);
 
   return {
     id: entry.id,
@@ -222,6 +250,7 @@ function toProviderConfig(entry: ProviderYamlEntry): ProviderConfig {
     authMethod,
     ...(oauth ? { oauth } : {}),
     ...(aws ? { aws } : {}),
+    ...(promptCaching ? { promptCaching } : {}),
     endpointUrl: entry.endpointUrl,
     apiVersion: entry.apiVersion,
     models,

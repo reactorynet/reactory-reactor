@@ -26,6 +26,17 @@ import { IAIPersonaResource } from '@reactory/server-modules/reactory-reactor/ty
  * @since 1.0.0
  */
 
+/**
+ * What `${date}` renders as in a persona's system prompt.
+ *
+ * The rendered prompt is shared by every conversation and is the start of what a provider
+ * caches, so it must not contain the time it was rendered: that differed per server and restart,
+ * and per request for a persona with an override layer. It was also wrong, because most prompts
+ * are rendered when the server starts. Each conversation states its own date after the prompt
+ * (see `sessionDetails` in services/reactor/language/responseLanguage.ts).
+ */
+export const PROMPT_DATE_REFERENCE = 'see the session details at the end of these instructions';
+
 /** Variables made available to persona / features templates. */
 export interface SystemPromptTemplateData {
   date: string;
@@ -142,7 +153,7 @@ export const buildTemplateData = (args: SystemPromptBuildArgs): SystemPromptTemp
   const resourceDescription = buildResourceDescriptions(resources);
 
   return {
-    date: new Date().toISOString(),
+    date: PROMPT_DATE_REFERENCE,
     userRole: userRoles.join(', '),
     roleSpecificCapabilities: getRoleCapabilities(args.roleCapabilities, userRoles),
     toolDescriptions: buildToolDescriptions(tools),

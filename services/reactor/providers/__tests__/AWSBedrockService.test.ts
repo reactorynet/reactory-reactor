@@ -82,7 +82,7 @@ const sendWith = (svc: any, ...responses: any[]) => {
   return send;
 };
 
-const textResponse = (text: string, usage = { inputTokens: 10, outputTokens: 5 }) => ({
+const textResponse = (text: string, usage: Record<string, number> = { inputTokens: 10, outputTokens: 5 }) => ({
   output: { message: { role: "assistant", content: [{ text }] } },
   stopReason: "end_turn",
   usage,
@@ -378,7 +378,7 @@ describe("AWSBedrockService: non-streaming turn", () => {
         stopReason: "tool_use",
         usage: { inputTokens: 100, outputTokens: 20, cacheReadInputTokens: 50 },
       },
-      textResponse("It is 21 degrees in Oslo.", { inputTokens: 150, outputTokens: 10 }),
+      textResponse("It is 21 degrees in Oslo.", { inputTokens: 120, cacheWriteInputTokens: 30, outputTokens: 10 }),
     );
 
     const completion = await svc.getAIResponse("weather in Oslo?", "user", "m1");
@@ -404,6 +404,7 @@ describe("AWSBedrockService: non-streaming turn", () => {
       totalTokens: 330,
       cacheHitTokens: 50,
       cacheMissTokens: 250,
+      cacheWriteTokens: 30,
       contextTokens: 160,
     });
   });
@@ -946,4 +947,50 @@ describe("AWSBedrockService: client set-up", () => {
       if (saved.model !== undefined) process.env.AWS_BEDROCK_MODEL_ID = saved.model;
     }
   });
+});
+
+describe('registry-resolved thinking preferences', () => {
+  const turn: any = [{ role: 'user', content: [{ text: 'hello' }] }];
+  it('forwards resolved effort instead of YAML effort', () => {
+    const result = createService('eu.anthropic.claude-test').buildConverseInput(turn, persona, {
+      resolvedThinking: { thinking: { type: 'adaptive' }, output_config: { effort: 'low' } },
+    });
+    expect(result.additionalModelRequestFields.output_config.effort).toBe('low');
+  });
+  it('explicit off reaches wire and strips replayed reasoning', () => {
+    const result = createService('eu.anthropic.claude-test').buildConverseInput(turn, persona, {
+      resolvedThinking: { thinking: { type: 'disabled' } },
+    });
+    expect(result.additionalModelRequestFields.thinking.type).toBe('disabled');
+  });
+  it('database thinking none suppresses YAML family fallback', () => {
+    const result = createService('eu.anthropic.claude-test').buildConverseInput(turn, persona, { modelThinking: { mode: 'none' } });
+    expect(result.additionalModelRequestFields).toBeUndefined();
+  });
+  it('does not silently combine explicit thinking with forced tools', () => {
+    expect(() => createService('eu.anthropic.claude-test').buildConverseInput(turn, persona, {
+      toolChoice: { name: 'get_weather' }, resolvedThinking: { thinking: { type: 'adaptive' } },
+    })).toThrow(/forced tool/);
+  });
+});
+
+describe('effective snapshot output budget', () => {
+  it('uses the resolved output ceiling rather than the cached YAML default', () => {
+    const result = createService('eu.anthropic.claude-test').buildConverseInput([{role:'user',content:[{text:'hello'}]}], persona, {
+      maxTokens: 64000,
+      resolvedThinking: { thinking: { type: 'enabled', budget_tokens: 20000 } },
+    });
+    expect(result.inferenceConfig.maxTokens).toBe(64000);
+    expect(result.additionalModelRequestFields.thinking.budget_tokens).toBe(20000);
+  });
+  it('last-mile validation rejects a resolved budget larger than the actual wire ceiling', () => {
+    expect(() => createService('eu.anthropic.claude-test').buildConverseInput([{role:'user',content:[{text:'hello'}]}], persona, {
+      maxTokens: 16000, resolvedThinking: { thinking: { type: 'enabled', budget_tokens: 20000 } },
+    })).toThrow(/final output limit/);
+  });
+});
+test('frozen empty thinking allows forced output on a model without thinking',()=>{
+ const result=createService('amazon.test').buildConverseInput([{role:'user',content:[{text:'hello'}]}],persona,{toolChoice:{name:'get_weather'},modelThinking:{mode:'none'},resolvedThinking:{}});
+ expect(result.toolConfig.toolChoice).toEqual({tool:{name:'get_weather'}});
+ expect(result.additionalModelRequestFields).toBeUndefined();
 });

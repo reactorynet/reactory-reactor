@@ -1,3 +1,6 @@
+import { recoverOrphanThinkingTurn, getThinkingTurnLock } from '../../services/reactor/thinkingTurnLock';
+import { getThinkingPreference, getEffectiveThinking, setThinkingPreference } from '../../services/reactor/thinkingPreferences';
+import type { ThinkingPreference } from '../../services/reactor/thinking';
 import type { LanguagePreference } from '../../services/reactor/language/responseLanguage';
 import type ReactorVoiceService from '../../services/reactor/voice/ReactorVoiceService';
 import {
@@ -23,10 +26,41 @@ import ReactorConversationModel, { type ReactorConversation } from "@reactory/se
 import { PromptMergeStrategy, StreamingMode } from "@reactory/server-modules/reactory-reactor/services/reactor/types/streaming.types";
 import ReactorConversationService from "@reactory/server-modules/reactory-reactor/services/reactor/ReactorConversationService";
 import resolveImageUrls from "@reactory/server-modules/reactory-reactor/utils/resolveImageUrls";
+import {
+  evaluateMacroPolicy,
+  evaluateToolPolicy,
+  toolPolicyFromContext,
+} from "@reactory/server-modules/reactory-reactor/services/reactor/sessionToolPolicy";
 
 @resolver
 class ReactorChatResolver {
   resolver: any;
+
+  @query("ReactorThinkingTurnLock")
+  async ReactorThinkingTurnLock(_: any, args: { chatSessionId: string }, context: Reactory.Server.IReactoryContext) {
+    return getThinkingTurnLock(context, args.chatSessionId);
+  }
+
+  @mutation("ReactorRecoverThinkingTurn")
+  async ReactorRecoverThinkingTurn(_: any, args: { chatSessionId: string; expectedToken: string }, context: Reactory.Server.IReactoryContext) {
+    return recoverOrphanThinkingTurn(context, args.chatSessionId, args.expectedToken);
+  }
+
+  @query("ReactorEffectiveThinking")
+  async ReactorEffectiveThinking(_: any, args: { chatSessionId: string; providerId: string; modelId: string }, context: Reactory.Server.IReactoryContext) {
+    return getEffectiveThinking(context, args.chatSessionId, args.providerId, args.modelId);
+  }
+
+  @query("ReactorThinkingPreference")
+  async ReactorThinkingPreference(_: any, args: { chatSessionId: string; providerId: string; modelId: string }, context: Reactory.Server.IReactoryContext) {
+    return getThinkingPreference(context, args.chatSessionId, args.providerId, args.modelId);
+  }
+
+  @mutation("ReactorSetThinkingPreference")
+  async ReactorSetThinkingPreference(_: any, args: { chatSessionId: string; providerId: string; modelId: string; preference: ThinkingPreference }, context: Reactory.Server.IReactoryContext) {
+    return setThinkingPreference(context, args.chatSessionId, args.providerId, args.modelId, args.preference);
+  }
+
 
   @query("ReactorConversations")
   async ReactorConversations(
@@ -855,13 +889,11 @@ class ReactorChatResolver {
     }
 
     const toolDefinitions: MacroToolDefinition[] = [];
+    const policy = toolPolicyFromContext(context, { macros: chatState.macros || [] });
 
     chatState.tools.forEach((tool) => {
-      if (tool?.roles && tool.roles.length > 0) {
-        if (context.hasAnyRole(tool.roles)) toolDefinitions.push(tool);
-      } else {
-        toolDefinitions.push(tool);
-      }
+      const verdict = evaluateToolPolicy(tool as any, policy);
+      if (verdict.allowed) toolDefinitions.push(tool);
     });
 
     return toolDefinitions;
@@ -877,14 +909,10 @@ class ReactorChatResolver {
       return [];
     }
     const macroDefinitions: MacroComponentDefinition<unknown>[] = [];
+    const policy = toolPolicyFromContext(context);
     chatState.macros.forEach((macro) => {
-      if (macro?.roles && macro.roles.length > 0) {
-        if (context.hasAnyRole(macro.roles)) {
-          macroDefinitions.push(macro);
-        }
-      } else {
-        macroDefinitions.push(macro);
-      }
+      const verdict = evaluateMacroPolicy(macro as any, policy);
+      if (verdict.allowed) macroDefinitions.push(macro);
     });
     return macroDefinitions;
   }

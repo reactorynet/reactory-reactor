@@ -525,6 +525,7 @@ describe("prompt-cache accounting", () => {
     expect(response.usage.promptTokens).toBe(5808);
     expect(response.usage.cacheHitTokens).toBe(4096);
     expect(response.usage.cacheMissTokens).toBe(1712);
+    expect(response.usage.cacheWriteTokens).toBe(512);
     expect(response.usage.completionTokens).toBe(34);
     expect(response.usage.totalTokens).toBe(5842);
   });
@@ -542,6 +543,7 @@ describe("prompt-cache accounting", () => {
     expect(response.usage.promptTokens).toBe(1288);
     expect(response.usage.cacheHitTokens).toBe(1024);
     expect(response.usage.cacheMissTokens).toBe(264);
+    expect(response.usage.cacheWriteTokens).toBe(64);
     expect(response.usage.completionTokens).toBe(7);
     expect(response.usage.totalTokens).toBe(1295);
   });
@@ -919,5 +921,39 @@ describe("message_delta accounting", () => {
     });
     // The cut-off text is kept, followed by a note that it was cut short.
     expect(completionEvent.data.content).toMatch(/^truncated answ\n\n\[The model reached its output limit/);
+  });
+});
+
+describe('registry-resolved thinking request builder', () => {
+  it('uses database metadata and explicit effort instead of cached YAML', () => {
+    const { service, persona } = createService();
+    service.modelId = persona.modelId;
+    const params = service.buildRequestParams([{ role: 'user', content: 'hello' }], persona, { providerConfig: {
+      modelThinking: { mode: 'adaptive', effort: 'high' },
+      resolvedThinking: { thinking: { type: 'adaptive' }, output_config: { effort: 'low' } },
+    } });
+    expect(params.output_config.effort).toBe('low');
+  });
+  it('off overrides enabled persona and registry defaults', () => {
+    const { service, persona } = createService();
+    service.modelId = persona.modelId;
+    const params = service.buildRequestParams([{ role: 'user', content: 'hello' }], persona, { providerConfig: {
+      modelThinking: { mode: 'adaptive' }, resolvedThinking: { thinking: { type: 'disabled' } },
+    } });
+    expect(params.thinking).toEqual({ type: 'disabled' });
+    expect(params.output_config).toBeUndefined();
+  });
+  it('registry none does not fall back to model-name guessing', () => {
+    const { service, persona } = createService();
+    service.modelId = persona.modelId;
+    const params = service.buildRequestParams([{ role: 'user', content: 'hello' }], persona, { providerConfig: { modelThinking: { mode: 'none' } } });
+    expect(params.thinking).toBeUndefined();
+  });
+  it('explicit thinking rejects forced tool incompatibility', () => {
+    const { service, persona } = createService();
+    service.modelId = persona.modelId;
+    expect(() => service.buildRequestParams([{ role: 'user', content: 'hello' }], persona, { providerConfig: {
+      modelThinking: { mode: 'adaptive' }, resolvedThinking: { thinking: { type: 'adaptive' } }, toolChoice: { name: 'example' },
+    } })).toThrow(/forced tool/);
   });
 });

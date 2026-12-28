@@ -1,3 +1,5 @@
+import { normalizePromptCaching } from './promptCache';
+import { validateThinkingSupport, validateThinkingAdapter } from './thinking';
 import Reactory from "@reactorynet/reactory-core";
 import { service } from "@reactory/server-core/application/decorators/service";
 import { IReactorProviderService, ReactorProviderAuthStatus, IModelContextLengthResolution, type ApiKeyProvider } from "../../types/service.types";
@@ -160,6 +162,10 @@ function plainProps(
   return typeof props.toObject === "function" ? props.toObject() : { ...props };
 }
 
+/** NUMERIC columns arrive as strings. A cache rate of 0 is a real price, so only NULL is absent. */
+const optionalRate = (value: unknown): number | null =>
+  value === null || value === undefined ? null : Number(value);
+
 /**
  * Converts a database ReactoryAiProvider entity into a typed ProviderConfig.
  */
@@ -174,6 +180,9 @@ function entityToProviderConfig(entity: ReactoryAiProvider): ProviderConfig {
     costPerToken: m.costPerToken ? Number(m.costPerToken) : undefined,
     inputCostPerTokenUsdCents: m.inputCostPerTokenUsdCents ? Number(m.inputCostPerTokenUsdCents) : null,
     outputCostPerTokenUsdCents: m.outputCostPerTokenUsdCents ? Number(m.outputCostPerTokenUsdCents) : null,
+    cacheHitCostPerTokenUsdCents: optionalRate(m.cacheHitCostPerTokenUsdCents),
+    cacheMissCostPerTokenUsdCents: optionalRate(m.cacheMissCostPerTokenUsdCents),
+    cacheWriteCostPerTokenUsdCents: optionalRate(m.cacheWriteCostPerTokenUsdCents),
     rpm: m.rpm,
     itpm: m.itpm,
     otpm: m.otpm,
@@ -187,6 +196,7 @@ function entityToProviderConfig(entity: ReactoryAiProvider): ProviderConfig {
     sortOrder: m.sortOrder,
     sampling: m.samplingConfig,
     thinking: m.thinkingConfig,
+    promptCaching: normalizePromptCaching(m.promptCaching),
   }));
 
   return {
@@ -208,6 +218,7 @@ function entityToProviderConfig(entity: ReactoryAiProvider): ProviderConfig {
     authMethod: normalizeAuthMethod(entity.authMethod),
     ...(entity.oauthConfig ? { oauth: normalizeOAuthConfig(entity.oauthConfig) } : {}),
     ...(entity.awsConfig ? { aws: normalizeAwsConfig(entity.awsConfig) } : {}),
+    promptCaching: normalizePromptCaching(entity.promptCaching),
     status: {
       available: entity.status?.available ?? false,
       lastChecked: entity.status?.lastChecked ? new Date(entity.status.lastChecked) : new Date(),
@@ -270,6 +281,9 @@ class ReactorProviderService implements IReactorProviderService {
   private adapters: Map<string, any> = new Map();
   private openaiCompatibleAdapterFactory?: (providerName: string, streamEndpoint: string) => unknown;
   private dbLoaded: boolean = false;
+  private registryLoadedAt = 0;
+  private static registryRevision = 0;
+  private loadedRegistryRevision = -1;
   /**
    * The last read of the provider tables failed, so the registry in memory may be the YAML
    * one, which does not know who may use what. Access checks refuse until a read succeeds.
@@ -312,22 +326,28 @@ class ReactorProviderService implements IReactorProviderService {
    * Ensures provider definitions are hydrated from PostgreSQL when available.
    */
   private async ensureLoaded(force: boolean = false): Promise<void> {
-    if (this.dbLoaded && !force) return;
-    if (this.loadPromise && !force) return this.loadPromise;
+    // One load at a time, including forced refreshes. Recheck revision after a
+    // coalesced load if an administrator changed records while it was in flight.
+    if (this.loadPromise) {
+      await this.loadPromise;
+      if (this.loadedRegistryRevision !== ReactorProviderService.registryRevision) return this.ensureLoaded(true);
+      return;
+    }
+    if (this.dbLoaded && !force && this.loadedRegistryRevision === ReactorProviderService.registryRevision
+      && Date.now() - this.registryLoadedAt < 5000) return;
+    const revision = ReactorProviderService.registryRevision;
 
     this.loadPromise = (async () => {
       try {
         if (ReactorPostgresDataSource.isInitialized) {
           const providerRepo = ReactorPostgresDataSource.getRepository(ReactoryAiProvider);
-          const count = await providerRepo.count();
-          if (count === 0) {
-            await seedAiProviders(ReactorPostgresDataSource, false);
-          }
+          // Read paths must not seed the registry as a side effect. Seeding is an explicit admin/startup action.
           const entities = await providerRepo.find({
             relations: ['models'],
             order: { name: 'ASC' },
           });
-          if (entities && entities.length > 0) {
+          if (entities) {
+            if (entities.length === 0) this.context?.warn?.('[ReactorProviderService] PostgreSQL provider registry is empty. Verify startup seeding completed or run the authorized provider sync; reads do not seed.');
             const newMap = new Map<string, ProviderConfig>();
             for (const entity of entities) {
               newMap.set(entity.id, entityToProviderConfig(entity));
@@ -335,6 +355,8 @@ class ReactorProviderService implements IReactorProviderService {
             this.providers = newMap;
             this.dbLoaded = true;
             this.registryReadFailed = false;
+            this.registryLoadedAt = Date.now();
+            this.loadedRegistryRevision = revision;
             return;
           }
         }
@@ -358,8 +380,9 @@ class ReactorProviderService implements IReactorProviderService {
       }
     })();
 
-    await this.loadPromise;
-    this.loadPromise = null;
+    try { await this.loadPromise; } finally { this.loadPromise = null; }
+    this.loadedRegistryRevision = revision;
+    if (revision !== ReactorProviderService.registryRevision) return this.ensureLoaded(true);
   }
 
   /**
@@ -651,6 +674,12 @@ class ReactorProviderService implements IReactorProviderService {
     return getCompatibleModels(allProviders, personaCapabilities);
   }
 
+  /** Refresh model capabilities after administrator edits; adapters must not use a YAML-only cache. */
+  async getThinkingProvider(providerId: string): Promise<ProviderConfig | undefined> {
+    await this.ensureLoaded();
+    return this.findProvider(providerId);
+  }
+
   async getProviders(): Promise<ProviderConfig[]> {
     await this.ensureLoaded();
     return Array.from(this.providers.values());
@@ -658,8 +687,7 @@ class ReactorProviderService implements IReactorProviderService {
 
   async getProvider(providerId: string): Promise<ProviderConfig | undefined> {
     await this.ensureLoaded();
-    const normalized = providerId?.toLowerCase();
-    return this.providers.get(providerId) ?? this.providers.get(normalized);
+    return this.findProvider(providerId);
   }
 
   /**
@@ -754,6 +782,7 @@ class ReactorProviderService implements IReactorProviderService {
         entity.oauthConfig = providerConfig.oauth ?? null;
         entity.awsConfig = providerConfig.aws ?? null;
         await repo.save(entity);
+      ReactorProviderService.registryRevision++;
       } catch (err) {
         this.context?.warn?.(`[ReactorProviderService] registerProvider DB sync failed: ${(err as Error)?.message}`);
       }
@@ -782,6 +811,7 @@ class ReactorProviderService implements IReactorProviderService {
         if (entity) {
           entity.status = provider.status;
           await repo.save(entity);
+      ReactorProviderService.registryRevision++;
         }
       } catch (err) {
         this.context?.warn?.(`[ReactorProviderService] updateProviderStatus DB sync failed: ${(err as Error)?.message}`);
@@ -827,6 +857,7 @@ class ReactorProviderService implements IReactorProviderService {
       entity.authMethod = authMethod;
       entity.oauthConfig = auth.oauth ?? null;
       entity.awsConfig = auth.aws ?? null;
+      entity.promptCaching = normalizePromptCaching(input.promptCaching) ?? null;
       entity.status = input.status || {
         available: initiallyAvailable,
         lastChecked: new Date(),
@@ -839,6 +870,7 @@ class ReactorProviderService implements IReactorProviderService {
       entity.organizationId = input.organizationId;
       entity.createdBy = (this.context?.user as any)?._id?.toString?.();
       await repo.save(entity);
+      ReactorProviderService.registryRevision++;
       await this.ensureLoaded(true);
       return (await this.getProvider(id)) as ProviderConfig;
     }
@@ -852,6 +884,7 @@ class ReactorProviderService implements IReactorProviderService {
       apiVersion: input.apiVersion,
       authComponentFqn: input.authComponentFqn,
       defaultModel: input.defaultModelId,
+      promptCaching: normalizePromptCaching(input.promptCaching),
       capabilities: input.capabilities || [],
       credentialRequirements: input.credentialRequirements || [],
       credentialEnvVars: normalizeCredentialEnvVars(input.credentialEnvVars),
@@ -903,9 +936,11 @@ class ReactorProviderService implements IReactorProviderService {
       if (input.capabilities !== undefined) entity.capabilities = input.capabilities;
       if (input.roles !== undefined) entity.roles = providerRoles(input.roles);
       if (input.rateLimits !== undefined) entity.rateLimits = input.rateLimits;
+      if (input.promptCaching !== undefined) entity.promptCaching = normalizePromptCaching(input.promptCaching) ?? null;
       if (input.status !== undefined) entity.status = { ...entity.status, ...input.status };
       if (input.isEnabled !== undefined) entity.isEnabled = input.isEnabled;
       await repo.save(entity);
+      ReactorProviderService.registryRevision++;
       await this.ensureLoaded(true);
       return (await this.getProvider(id)) as ProviderConfig;
     }
@@ -932,6 +967,7 @@ class ReactorProviderService implements IReactorProviderService {
     if (input.rateLimits !== undefined) provider.rateLimits = input.rateLimits;
     if (input.credentialRequirements !== undefined) provider.credentialRequirements = input.credentialRequirements;
     if (input.credentialEnvVars !== undefined) provider.credentialEnvVars = normalizeCredentialEnvVars(input.credentialEnvVars);
+    if (input.promptCaching !== undefined) provider.promptCaching = normalizePromptCaching(input.promptCaching);
     return provider;
   }
 
@@ -944,6 +980,7 @@ class ReactorProviderService implements IReactorProviderService {
       const entity = await repo.findOne({ where: { id } });
       if (!entity) return false;
       await repo.remove(entity);
+      ReactorProviderService.registryRevision++;
       await this.ensureLoaded(true);
       return true;
     }
@@ -954,10 +991,18 @@ class ReactorProviderService implements IReactorProviderService {
   /**
    * Create a new AI model entity
    */
+  private async validateModelThinking(providerId: string, modelId: string, thinking: any, maxTokens?: number) {
+    const routed = await this.resolveServiceType(providerId);
+    const type = ['anthropic', 'bedrock', 'google', 'ollama'].includes(routed) ? routed : 'openai';
+    validateThinkingAdapter(type, modelId, thinking, maxTokens);
+  }
+
   async createModel(input: any): Promise<ProviderModelConfig> {
+    validateThinkingSupport(input.thinking);
     if (!input.providerId || !input.modelKey || !input.name) {
       throw new Error("providerId, modelKey, and name are required");
     }
+    await this.validateModelThinking(input.providerId, input.modelKey, input.thinking, input.maxOutputTokens);
     if (ReactorPostgresDataSource.isInitialized) {
       const modelRepo = ReactorPostgresDataSource.getRepository(ReactoryAiModel);
       const existing = await modelRepo.findOne({
@@ -986,12 +1031,15 @@ class ReactorProviderService implements IReactorProviderService {
       model.maxParallelRequests = input.maxParallelRequests;
       model.samplingConfig = input.sampling;
       model.thinkingConfig = input.thinking;
+      model.promptCaching = normalizePromptCaching(input.promptCaching) ?? null;
       model.cacheHitCostPerTokenUsdCents = input.cacheHitCostPerTokenUsdCents;
       model.cacheMissCostPerTokenUsdCents = input.cacheMissCostPerTokenUsdCents;
+      model.cacheWriteCostPerTokenUsdCents = input.cacheWriteCostPerTokenUsdCents;
       model.roles = modelRoles(input.roles);
       model.isEnabled = input.isEnabled !== false;
       model.sortOrder = input.sortOrder || 0;
       await modelRepo.save(model);
+      ReactorProviderService.registryRevision++;
       await this.appendPriceHistory(model);
       await this.ensureLoaded(true);
       const provider = await this.getProvider(input.providerId);
@@ -1014,6 +1062,9 @@ class ReactorProviderService implements IReactorProviderService {
       supportedMediaTypes: input.supportedMediaTypes || ['text'],
       inputCostPerTokenUsdCents: input.inputCostPerTokenUsdCents,
       outputCostPerTokenUsdCents: input.outputCostPerTokenUsdCents,
+      cacheHitCostPerTokenUsdCents: input.cacheHitCostPerTokenUsdCents,
+      cacheMissCostPerTokenUsdCents: input.cacheMissCostPerTokenUsdCents,
+      cacheWriteCostPerTokenUsdCents: input.cacheWriteCostPerTokenUsdCents,
       costPerToken: input.costPerToken,
       rpm: input.rpm,
       itpm: input.itpm,
@@ -1024,6 +1075,7 @@ class ReactorProviderService implements IReactorProviderService {
       sortOrder: input.sortOrder || 0,
       sampling: input.sampling,
       thinking: input.thinking,
+      promptCaching: normalizePromptCaching(input.promptCaching),
     };
     provider.models.push(modelConfig);
     return modelConfig;
@@ -1052,6 +1104,7 @@ class ReactorProviderService implements IReactorProviderService {
       model.outputCostPerTokenUsdCents,
       model.cacheHitCostPerTokenUsdCents,
       model.cacheMissCostPerTokenUsdCents,
+      model.cacheWriteCostPerTokenUsdCents,
     ];
     if (!rates.some((value) => value !== null && value !== undefined)) return;
 
@@ -1061,8 +1114,9 @@ class ReactorProviderService implements IReactorProviderService {
            ("modelKey", "providerId", currency,
             "inputCostPerTokenUsdCents", "outputCostPerTokenUsdCents",
             "cacheHitCostPerTokenUsdCents", "cacheMissCostPerTokenUsdCents",
+            "cacheWriteCostPerTokenUsdCents",
             effective_from, created_at, updated_at)
-         VALUES ($1, $2, 'USD', $3, $4, $5, $6, now(), now(), now())`,
+         VALUES ($1, $2, 'USD', $3, $4, $5, $6, $7, now(), now(), now())`,
         [
           model.modelKey,
           String(model.providerId).toLowerCase(),
@@ -1070,6 +1124,7 @@ class ReactorProviderService implements IReactorProviderService {
           model.outputCostPerTokenUsdCents ?? null,
           model.cacheHitCostPerTokenUsdCents ?? null,
           model.cacheMissCostPerTokenUsdCents ?? null,
+          model.cacheWriteCostPerTokenUsdCents ?? null,
         ]
       );
     } catch (err: any) {
@@ -1080,12 +1135,17 @@ class ReactorProviderService implements IReactorProviderService {
   }
 
   async updateModel(modelId: string, input: any): Promise<ProviderModelConfig> {
+    validateThinkingSupport(input.thinking);
     if (ReactorPostgresDataSource.isInitialized) {
       const modelRepo = ReactorPostgresDataSource.getRepository(ReactoryAiModel);
       // `modelId` is the model key when called from GraphQL, so it must not be
       // used verbatim against the uuid primary key column.
       const model = await findModelEntity(modelRepo, modelId, input?.providerId);
       if (!model) throw new Error(`Model '${modelId}' not found`);
+      if (input.thinking !== undefined || input.maxOutputTokens !== undefined) await this.validateModelThinking(
+        model.providerId, model.modelKey, input.thinking !== undefined ? input.thinking : model.thinkingConfig,
+        input.maxOutputTokens ?? model.maxOutputTokens);
+
       if (input.name !== undefined) model.name = input.name;
       if (input.version !== undefined) model.version = input.version;
       if (input.contextLength !== undefined) model.contextLength = input.contextLength;
@@ -1098,21 +1158,25 @@ class ReactorProviderService implements IReactorProviderService {
       if (input.outputCostPerTokenUsdCents !== undefined) model.outputCostPerTokenUsdCents = input.outputCostPerTokenUsdCents;
       if (input.cacheHitCostPerTokenUsdCents !== undefined) model.cacheHitCostPerTokenUsdCents = input.cacheHitCostPerTokenUsdCents;
       if (input.cacheMissCostPerTokenUsdCents !== undefined) model.cacheMissCostPerTokenUsdCents = input.cacheMissCostPerTokenUsdCents;
+      if (input.cacheWriteCostPerTokenUsdCents !== undefined) model.cacheWriteCostPerTokenUsdCents = input.cacheWriteCostPerTokenUsdCents;
       if (input.costPerToken !== undefined) model.costPerToken = input.costPerToken;
       if (input.rpm !== undefined) model.rpm = input.rpm;
       if (input.itpm !== undefined) model.itpm = input.itpm;
       if (input.otpm !== undefined) model.otpm = input.otpm;
       if (input.sampling !== undefined) model.samplingConfig = input.sampling;
       if (input.thinking !== undefined) model.thinkingConfig = input.thinking;
+      if (input.promptCaching !== undefined) model.promptCaching = normalizePromptCaching(input.promptCaching) ?? null;
       if (input.roles !== undefined) model.roles = modelRoles(input.roles);
       if (input.isEnabled !== undefined) model.isEnabled = input.isEnabled;
       if (input.sortOrder !== undefined) model.sortOrder = input.sortOrder;
       await modelRepo.save(model);
+      ReactorProviderService.registryRevision++;
       const ratesTouched = [
         'inputCostPerTokenUsdCents',
         'outputCostPerTokenUsdCents',
         'cacheHitCostPerTokenUsdCents',
         'cacheMissCostPerTokenUsdCents',
+        'cacheWriteCostPerTokenUsdCents',
       ].some((key) => (input as any)[key] !== undefined);
       if (ratesTouched) await this.appendPriceHistory(model);
       await this.ensureLoaded(true);
@@ -1122,8 +1186,12 @@ class ReactorProviderService implements IReactorProviderService {
     }
 
     for (const provider of this.providers.values()) {
+      if (input.providerId && provider.id !== input.providerId) continue;
       const m = provider.models.find((mod) => mod.id === modelId);
       if (m) {
+        if (input.thinking !== undefined || input.maxOutputTokens !== undefined) await this.validateModelThinking(
+          provider.id, m.id, input.thinking !== undefined ? input.thinking : m.thinking,
+          input.maxOutputTokens ?? m.maxOutputTokens);
         if (input.name !== undefined) m.name = input.name;
         if (input.version !== undefined) m.version = input.version;
         if (input.contextLength !== undefined) m.contextLength = input.contextLength;
@@ -1134,6 +1202,9 @@ class ReactorProviderService implements IReactorProviderService {
         if (input.supportedMediaTypes !== undefined) m.supportedMediaTypes = input.supportedMediaTypes;
         if (input.inputCostPerTokenUsdCents !== undefined) m.inputCostPerTokenUsdCents = input.inputCostPerTokenUsdCents;
         if (input.outputCostPerTokenUsdCents !== undefined) m.outputCostPerTokenUsdCents = input.outputCostPerTokenUsdCents;
+        if (input.cacheHitCostPerTokenUsdCents !== undefined) m.cacheHitCostPerTokenUsdCents = input.cacheHitCostPerTokenUsdCents;
+        if (input.cacheMissCostPerTokenUsdCents !== undefined) m.cacheMissCostPerTokenUsdCents = input.cacheMissCostPerTokenUsdCents;
+        if (input.cacheWriteCostPerTokenUsdCents !== undefined) m.cacheWriteCostPerTokenUsdCents = input.cacheWriteCostPerTokenUsdCents;
         if (input.costPerToken !== undefined) m.costPerToken = input.costPerToken;
         if (input.rpm !== undefined) m.rpm = input.rpm;
         if (input.itpm !== undefined) m.itpm = input.itpm;
@@ -1144,6 +1215,7 @@ class ReactorProviderService implements IReactorProviderService {
         if (input.sortOrder !== undefined) m.sortOrder = input.sortOrder;
         if (input.sampling !== undefined) m.sampling = input.sampling;
         if (input.thinking !== undefined) m.thinking = input.thinking;
+        if (input.promptCaching !== undefined) m.promptCaching = normalizePromptCaching(input.promptCaching);
         return m;
       }
     }
@@ -1159,6 +1231,7 @@ class ReactorProviderService implements IReactorProviderService {
       const model = await findModelEntity(modelRepo, modelId, providerId);
       if (!model) return false;
       await modelRepo.remove(model);
+      ReactorProviderService.registryRevision++;
       await this.ensureLoaded(true);
       return true;
     }
@@ -1300,6 +1373,7 @@ class ReactorProviderService implements IReactorProviderService {
   async syncFromYaml(overwrite: boolean = false): Promise<{ providersCount: number; modelsCount: number }> {
     if (ReactorPostgresDataSource.isInitialized) {
       const stats = await seedAiProviders(ReactorPostgresDataSource, overwrite);
+      ReactorProviderService.registryRevision++;
       await this.ensureLoaded(true);
       return stats;
     }

@@ -7,10 +7,9 @@
  * consent flow can be near-seamless. In server mode consent must happen
  * out-of-band (the macro surfaces an authorization URL).
  *
- * The canonical existing signal is `IS_DESKTOP_INSTALL`; `IS_LOCAL_MODE` is
- * accepted as an alias, and the electron runtime is always treated as local.
+ * The canonical signal (`IS_DESKTOP_INSTALL`, with `IS_LOCAL_MODE` as an alias,
+ * and the electron runtime) now lives in `ai/tool-environment.ts` together with
+ * the tool execution-environment enum. It is re-exported here so the MCP module
+ * and every existing importer keep working unchanged.
  */
-export const isLocalMode = (): boolean =>
-  process.env.IS_LOCAL_MODE === "true" ||
-  process.env.IS_DESKTOP_INSTALL === "true" ||
-  !!(process.versions as Record<string, string | undefined>).electron;
+export { isLocalMode } from '../../tool-environment';

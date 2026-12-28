@@ -96,6 +96,16 @@ const buildSchema = (isEdit: boolean): Reactory.Schema.AnySchema => ({
       type: 'number',
       title: 'Output Cost (USD cents / token)',
     },
+    cacheHitCostPerTokenUsdCents: {
+      type: 'number',
+      title: 'Cache Read Cost (USD cents / token)',
+      description: 'Leave empty to charge cached tokens at the input cost.',
+    },
+    cacheWriteCostPerTokenUsdCents: {
+      type: 'number',
+      title: 'Cache Write Cost (USD cents / token)',
+      description: 'Leave empty for 1.25x the input cost.',
+    },
     costPerToken: {
       type: 'number',
       title: 'Cost / token (legacy)',
@@ -127,22 +137,71 @@ const buildSchema = (isEdit: boolean): Reactory.Schema.AnySchema => ({
     },
     thinking: {
       type: 'object',
-      title: 'Thinking Support',
+      title: 'Thinking capabilities and defaults',
+      description: 'Configure only values verified for this provider/model endpoint. Leaving support unset means unknown. Defaults are independent of the allowed range.',
       properties: {
+        supported: { type: 'boolean', title: 'Thinking supported', description: 'Leave unset if endpoint support has not been verified.' },
+        canDisable: { type: 'boolean', title: 'Can disable thinking' },
+        control: { type: 'string', title: 'Effort control', enum: ['none', 'toggle', 'levels', 'budget'] },
+        defaultEnabled: { type: 'boolean', title: 'Enable thinking by default' },
         mode: {
           type: 'string',
-          title: 'Mode',
+          title: 'Provider thinking mode',
           enum: ['adaptive', 'budget', 'none'],
-        },
-        effort: {
-          type: 'string',
-          title: 'Effort',
-          enum: ['low', 'medium', 'high', 'xhigh', 'max'],
         },
         display: {
           type: 'string',
-          title: 'Display',
+          title: 'Default reasoning summary display',
           enum: ['summarized', 'omitted'],
+        },
+      },
+      dependencies: {
+        control: {
+          oneOf: [
+            { properties: { control: { enum: ['none', 'toggle'] } } },
+            { properties: { control: { enum: ['levels'] },
+        levels: { type: 'array', title: 'Allowed effort levels (in order)', uniqueItems: true, items: { type: 'string', minLength: 1 } },
+        effort: {
+          type: 'string',
+          title: 'Default effort',
+          description: 'Exact value from Allowed effort levels. Leave unset to use the provider default.',
+        },
+            }, required: ['levels'] },
+            { properties: { control: { enum: ['budget'] },
+        budgetMin: { type: 'integer', title: 'Minimum thinking tokens', minimum: 0 },
+        budgetMax: { type: 'integer', title: 'Maximum thinking tokens', minimum: 0 },
+        budgetStep: { type: 'integer', title: 'Budget increment', minimum: 1 },
+        supportsAutoBudget: { type: 'boolean', title: 'Supports automatic budget' },
+        defaultBudget: { type: 'integer', title: 'Default thinking tokens', minimum: 0 },
+            }, required: ['budgetMin', 'budgetMax'] },
+          ],
+        },
+      },
+    },
+    promptCaching: {
+      type: 'object',
+      title: 'Prompt caching',
+      description: 'Leave everything empty unless the endpoint needs something else.',
+      properties: {
+        mode: {
+          type: 'string',
+          title: 'Cache settings',
+          description: 'Turn this off for an endpoint that refuses cache fields.',
+          enum: ['auto', 'explicit', 'implicit', 'off'],
+          enumNames: ['Automatic', 'Always send', 'Leave it to the provider', 'Off'],
+        },
+        ttl: {
+          type: 'string',
+          title: 'Keep the cache for',
+          description: 'Claude and Ollama only. On Claude, writing for an hour costs 2x the input cost instead of 1.25x.',
+          enum: ['5m', '1h'],
+          enumNames: ['5 minutes', '1 hour'],
+        },
+        anchors: {
+          type: 'array',
+          title: 'Fixed markers (tokens)',
+          description: 'Prompt sizes that get a fixed cache marker. Leave empty for the default: 300,000 and 600,000 for models with 500,000 tokens of context or more.',
+          items: { type: 'integer', minimum: 1 },
         },
       },
     },

@@ -203,6 +203,10 @@ Claude behind a sign-in gateway:
 Sign-ins are kept per provider id, so a user signs in to each gateway provider
 separately even when they share an OAuth client.
 
+### Prompt caching
+
+On by default. What each provider gets, the settings and how to check it: [docs/prompt-caching.md](../../../docs/prompt-caching.md).
+
 ### Who can use a provider or model
 
 Set on the AI Providers and AI Models admin screens (`/admin/ai/providers`,

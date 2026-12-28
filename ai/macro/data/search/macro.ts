@@ -1,6 +1,18 @@
 import { MacroComponentDefinition, ChatState } from "@reactory/server-modules/reactory-reactor/ai/openai/types/chat";
 import { extractSearchTerms, analyzeSearchResults, createSearchSummaryMarkdown } from "./utils";
 
+/**
+ * Search-index tool roles.
+ *
+ * Reading an index and writing to it are different permissions: `DATA_SEARCH` covers
+ * the read tools (searchContent, listSearchIndexes, getIndexStats) and `DATA_INDEX`
+ * the write tools (indexContent, deleteIndex). ADMIN / DEVELOPER are admitted as on
+ * the HTTP and shell families. Change either via `~/.reactor/tools.yaml` or the tool
+ * admin screen.
+ */
+export const DATA_SEARCH_ROLES: string[] = ['ADMIN', 'DEVELOPER', 'DATA_SEARCH'];
+export const DATA_INDEX_ROLES: string[] = ['ADMIN', 'DEVELOPER', 'DATA_INDEX'];
+
 // ==================== TYPE DEFINITIONS ====================
 
 export type OutputFormat = "json" | "markdown" | "summary" | "detailed";
@@ -787,13 +799,13 @@ const SearchContentMacroDefinition: MacroComponentDefinition<typeof SearchConten
   description: "Performs full-text search across one or more indices with advanced filtering and pagination. Supports educational content discovery for the BookTutor AI agent.",
   component: SearchContentMacro,
   version: "1.0.0",
-  roles: ["USER"],
+  roles: DATA_SEARCH_ROLES,
   icon: "search",
   runat: "server",
   tools: [
     {
       type: "function",
-      roles: ["USER"],
+      roles: DATA_SEARCH_ROLES,
       safeForAutoExecution: true,
       function: {
         icon: "search",
@@ -865,13 +877,13 @@ const IndexContentMacroDefinition: MacroComponentDefinition<typeof IndexContentM
   description: "Adds documents to a search index for future searching. Supports batch operations and educational content indexing.",
   component: IndexContentMacro,
   version: "1.0.0",
-  roles: ["USER"],
+  roles: DATA_INDEX_ROLES,
   icon: "cloud_upload",
   runat: "server",
   tools: [
     {
       type: "function",
-      roles: ["USER"],
+      roles: DATA_INDEX_ROLES,
       function: {
         icon: "cloud_upload",
         name: "indexContent",
@@ -919,13 +931,13 @@ const DeleteIndexMacroDefinition: MacroComponentDefinition<typeof DeleteIndexMac
   description: "Deletes a search index and all its documents. Requires explicit confirmation to prevent accidental deletion.",
   component: DeleteIndexMacro,
   version: "1.0.0",
-  roles: ["USER"],
+  roles: DATA_INDEX_ROLES,
   icon: "delete_forever",
   runat: "server",
   tools: [
     {
       type: "function",
-      roles: ["USER"],
+      roles: DATA_INDEX_ROLES,
       function: {
         icon: "delete_forever",
         name: "deleteIndex",
@@ -1027,13 +1039,13 @@ const ListSearchIndexesMacroDefinition: MacroComponentDefinition<typeof ListSear
     "Lists the search indexes the caller may query — curated, tenant-safe catalog with per-index descriptions and document counts. Use before searchContent when the index is unknown.",
   component: ListSearchIndexesMacro,
   version: "1.0.0",
-  roles: ["USER"],
+  roles: DATA_SEARCH_ROLES,
   icon: "manage_search",
   runat: "server",
   tools: [
     {
       type: "function",
-      roles: ["USER"],
+      roles: DATA_SEARCH_ROLES,
       safeForAutoExecution: true,
       function: {
         icon: "manage_search",
@@ -1101,13 +1113,13 @@ const GetIndexStatsMacroDefinition: MacroComponentDefinition<typeof GetIndexStat
   description: "Returns existence and document-count statistics for one search index, or for the whole catalog.",
   component: GetIndexStatsMacro,
   version: "1.0.0",
-  roles: ["USER"],
+  roles: DATA_SEARCH_ROLES,
   icon: "query_stats",
   runat: "server",
   tools: [
     {
       type: "function",
-      roles: ["USER"],
+      roles: DATA_SEARCH_ROLES,
       safeForAutoExecution: true,
       function: {
         icon: "query_stats",

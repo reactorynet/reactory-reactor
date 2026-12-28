@@ -482,7 +482,13 @@ export interface ReactorProviderConfig {
   /** Constrain the model's output to a JSON Schema. */
   structuredOutput?: ReactorStructuredOutput;
   /** Reasoning/thinking depth. */
-  reasoningEffort?: "low" | "medium" | "high";
+  reasoningEffort?: string;
+  thinking?: import('../services/reactor/thinking').ThinkingPreference;
+  /** Internal, resolved from the authorized model registry; not accepted over GraphQL. */
+  thinkingResolved?: boolean;
+  resolvedThinking?: Record<string, any>;
+  modelThinking?: import('../ai/providers/provider-loader').ModelThinkingSupport;
+
   /** Sampling temperature (several providers hardcode this today). */
   temperature?: number;
   /** Nucleus sampling. */
@@ -575,15 +581,20 @@ export interface AIChatCompletionUsage {
    */
   cacheHitTokens?: number | null;
   /**
-   * Prompt tokens billed at the full input rate (anything that was not a cache
-   * read).
-   *
-   * For Anthropic this deliberately includes `cache_creation_input_tokens`
-   * (tokens written into the cache) — those are billed at the base input rate
-   * here. That is a documented approximation: cache writes actually carry a
-   * small premium, and only turns that build the cache are affected.
+   * Prompt tokens that were not read from the cache, so that hits and misses
+   * add up to `promptTokens`. Includes the tokens written to the cache.
    */
   cacheMissTokens?: number | null;
+  /**
+   * The part of `cacheMissTokens` that was written to the cache, which costs
+   * more than plain input.
+   *
+   * Anthropic: `cache_creation_input_tokens`. Bedrock: `cacheWriteInputTokens`.
+   * OpenAI: `prompt_tokens_details.cache_write_tokens`.
+   */
+  cacheWriteTokens?: number | null;
+  /** The part of `cacheWriteTokens` with a one-hour lifetime, which costs more again. */
+  cacheLongWriteTokens?: number | null;
   /**
    * The size of the conversation as the model last saw it: the prompt plus the
    * completion of the LAST model request in this turn.

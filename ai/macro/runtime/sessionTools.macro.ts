@@ -3,6 +3,12 @@ import { ChatState, Macro, MacroComponentDefinition, MacroToolDefinition } from 
 import PersonaLoaderService from "../../persona/loader/persona-loader";
 import ReactorConversationModel from "../../../models/ReactorChatState";
 import amq from "../../../../../amq";
+import {
+  filterMacrosForPolicy,
+  filterToolsForPolicy,
+  toolPolicyFromContext,
+} from "../../../services/reactor/sessionToolPolicy";
+import { getRuntimeEnvironment } from "../../tool-environment";
 
 export interface ToolkitProps {
   action: 'available' | 'current' | 'add' | 'remove' | 'replace' | 'save';
@@ -62,43 +68,59 @@ export const ToolkitMacro: Macro<unknown, ToolkitProps> = async (
       }
     };
 
+    // Environment + role policy for this session — the same gate used when the
+    // session was assembled. Naming a tool must not grant it.
+    const policyOptions = {
+      ...toolPolicyFromContext(state?.context || context, {
+        macros: [...(state.persona?.macros || []), ...(state.macros || [])] as any[],
+      }),
+    };
+
     const resolveToolsSafe = (names: string[]): any[] => {
+      let pool: any[] = [];
       if (personaLoader) {
         try {
           const resolved = personaLoader.resolveTools({ includes: names });
-          if (resolved && resolved.length > 0) return resolved;
+          if (resolved && resolved.length > 0) pool = resolved;
         } catch (e) {
           // ignore and fallback
         }
       }
-      const pool = [...(state.persona?.tools || []), ...(state.tools || [])];
-      return pool.filter((t: any) => {
-        const name = t.function?.name || t.name;
-        return name && names.includes(name);
-      });
+      if (pool.length === 0) {
+        const fallback = [...(state.persona?.tools || []), ...(state.tools || [])];
+        pool = fallback.filter((t: any) => {
+          const name = t.function?.name || t.name;
+          return name && names.includes(name);
+        });
+      }
+      return filterToolsForPolicy(pool, policyOptions);
     };
 
     const resolveMacrosSafe = (names: string[]): any[] => {
+      let pool: any[] = [];
       if (personaLoader) {
         try {
           const resolved = personaLoader.resolveMacros({ includes: names });
-          if (resolved && resolved.length > 0) return resolved;
+          if (resolved && resolved.length > 0) pool = resolved;
         } catch (e) {
           // ignore and fallback
         }
       }
-      const pool = [...(state.persona?.macros || []), ...(state.macros || [])];
-      return pool.filter((m: any) => {
-        if (Array.isArray(m?.tools) && m.tools.length > 0) {
-          return m.tools.some((t: any) => names.includes(t.function?.name || t.name));
-        }
-        return names.includes(m.alias || m.name);
-      });
+      if (pool.length === 0) {
+        const fallback = [...(state.persona?.macros || []), ...(state.macros || [])];
+        pool = fallback.filter((m: any) => {
+          if (Array.isArray(m?.tools) && m.tools.length > 0) {
+            return m.tools.some((t: any) => names.includes(t.function?.name || t.name));
+          }
+          return names.includes(m.alias || m.name);
+        });
+      }
+      return filterMacrosForPolicy(pool, policyOptions);
     };
 
     // ── 1. Action: "available" ──────────────────────────────────────────────
     if (action === 'available') {
-      const personaTools = state.persona?.tools || [];
+      const personaTools = filterToolsForPolicy(state.persona?.tools || [], policyOptions);
       const catalogToolSummaries = personaTools.map((t: any) => ({
         name: t.function?.name || t.name,
         category: t.category || (t.function as any)?.category || 'General',
@@ -121,6 +143,7 @@ export const ToolkitMacro: Macro<unknown, ToolkitProps> = async (
         `\n### Currently Active Tools in Session (${activeToolNames.length}):`,
         ...activeToolNames.map((t: string) => `- \`${t}\``),
         `\n### Total Available Catalog Tools: ${catalogToolSummaries.length}`,
+        `\n### Execution Environment: ${getRuntimeEnvironment()}`,
         `\nUse \`toolkit(action="replace", profileName="...")\` to switch to a toolbelt, or \`toolkit(action="add"|"remove"|"replace", tools=[...])\` to customize your tool selection.`
       ].join('\n');
 

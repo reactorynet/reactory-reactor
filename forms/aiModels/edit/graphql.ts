@@ -21,6 +21,11 @@ const graphql: Reactory.Forms.IFormGraphDefinition = {
           contextLength
           capabilities
           supportsStreaming
+          sampling { temperature topP topK }
+          thinking {
+            mode effort display supported canDisable control levels
+            budgetMin budgetMax budgetStep supportsAutoBudget defaultEnabled defaultBudget
+          }
         }
       }`,
       variables: {
@@ -36,6 +41,8 @@ const graphql: Reactory.Forms.IFormGraphDefinition = {
         'formData.supportedMediaTypes': 'input.supportedMediaTypes',
         'formData.inputCostPerTokenUsdCents': 'input.inputCostPerTokenUsdCents',
         'formData.outputCostPerTokenUsdCents': 'input.outputCostPerTokenUsdCents',
+        'formData.cacheHitCostPerTokenUsdCents': 'input.cacheHitCostPerTokenUsdCents',
+        'formData.cacheWriteCostPerTokenUsdCents': 'input.cacheWriteCostPerTokenUsdCents',
         'formData.costPerToken': 'input.costPerToken',
         'formData.rpm': 'input.rpm',
         'formData.itpm': 'input.itpm',
@@ -43,6 +50,7 @@ const graphql: Reactory.Forms.IFormGraphDefinition = {
         'formData.maxParallelRequests': 'input.maxParallelRequests',
         'formData.sampling': 'input.sampling',
         'formData.thinking': 'input.thinking',
+        'formData.promptCaching': 'input.promptCaching',
         'formData.roles': 'input.roles',
         'formData.isEnabled': 'input.isEnabled',
         'formData.sortOrder': 'input.sortOrder',
@@ -64,6 +72,11 @@ const graphql: Reactory.Forms.IFormGraphDefinition = {
           contextLength
           capabilities
           supportsStreaming
+          sampling { temperature topP topK }
+          thinking {
+            mode effort display supported canDisable control levels
+            budgetMin budgetMax budgetStep supportsAutoBudget defaultEnabled defaultBudget
+          }
         }
       }`,
       variables: {
@@ -79,6 +92,8 @@ const graphql: Reactory.Forms.IFormGraphDefinition = {
         'formData.supportedMediaTypes': 'input.supportedMediaTypes',
         'formData.inputCostPerTokenUsdCents': 'input.inputCostPerTokenUsdCents',
         'formData.outputCostPerTokenUsdCents': 'input.outputCostPerTokenUsdCents',
+        'formData.cacheHitCostPerTokenUsdCents': 'input.cacheHitCostPerTokenUsdCents',
+        'formData.cacheWriteCostPerTokenUsdCents': 'input.cacheWriteCostPerTokenUsdCents',
         'formData.costPerToken': 'input.costPerToken',
         'formData.rpm': 'input.rpm',
         'formData.itpm': 'input.itpm',
@@ -86,6 +101,7 @@ const graphql: Reactory.Forms.IFormGraphDefinition = {
         'formData.maxParallelRequests': 'input.maxParallelRequests',
         'formData.sampling': 'input.sampling',
         'formData.thinking': 'input.thinking',
+        'formData.promptCaching': 'input.promptCaching',
         'formData.roles': 'input.roles',
         'formData.isEnabled': 'input.isEnabled',
         'formData.sortOrder': 'input.sortOrder',

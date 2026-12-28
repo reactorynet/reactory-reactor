@@ -1,3 +1,4 @@
+import type { PromptCachingSettings } from '../services/reactor/promptCache';
 import {
   Entity,
   PrimaryColumn,
@@ -78,6 +79,13 @@ export default class ReactoryAiProvider {
    */
   @Column({ type: 'jsonb', nullable: true })
   awsConfig?: ProviderAwsConfig | null;
+
+  /**
+   * Prompt caching: `{mode?, ttl?, anchors?}`. NULL: decided from the provider type and model.
+   * See `services/reactor/promptCache.ts`. Added by migration AddPromptCaching20261228130000.
+   */
+  @Column({ type: 'jsonb', nullable: true })
+  promptCaching?: PromptCachingSettings | null;
 
   @Column('text', { array: true, default: '{}' })
   capabilities: string[];

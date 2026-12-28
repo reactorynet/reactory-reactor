@@ -250,9 +250,16 @@ export default class ReactorConversationMessage {
   @Column({ name: 'cache_hit_tokens', type: 'integer', nullable: true })
   cacheHitTokens?: number | null;
 
-  /** Prompt tokens NOT served from cache (billed at the full input rate). */
+  /** Prompt tokens NOT served from cache, including those written to it. */
   @Column({ name: 'cache_miss_tokens', type: 'integer', nullable: true })
   cacheMissTokens?: number | null;
+
+  /**
+   * The part of {@link cacheMissTokens} the provider wrote to its cache, billed
+   * above the input rate. NULL means "not reported".
+   */
+  @Column({ name: 'cache_write_tokens', type: 'integer', nullable: true })
+  cacheWriteTokens?: number | null;
 
   /**
    * The `reactory_ai_model_pricing` row this turn was priced with.

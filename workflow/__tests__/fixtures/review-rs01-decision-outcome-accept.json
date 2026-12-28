@@ -1,0 +1,110 @@
+{
+  "reference": "REACTORY-302016408/20261227/894945561",
+  "reviewer": "QualityQuinn",
+  "reviewCycle": 0,
+  "runId": "e8c8481e07cdbbbe4083263b808849fd",
+  "nonce": "b500b44880434e6a2581e0b76dd66e53",
+  "reviewedAt": "2026-12-27T08:03:00.000Z",
+  "verdict": "approve",
+  "confidence": "high",
+  "headline": "RS-01 findings document is complete, accurate and evidence-backed. Every code claim I sampled verified against the source; the live observations (KB publish state, artifact count, booktutor routes) verified against the running local stack. Approve as-is; three documentation nits noted, none blocking.",
+  "scope": {
+    "deliverable": "docs/lms-readiness/research-spikes/RS-01-content-course-model.md",
+    "filesAddedOrChanged": [
+      "docs/lms-readiness/research-spikes/RS-01-content-course-model.md"
+    ],
+    "otherFilesTouched": "none (only untracked .ai-agent/ harness folder)",
+    "applicationCodeChanged": false,
+    "testsConfigSharedIndexChanged": false,
+    "worktreeState": "content identical to commit ab26b3f (present in reflog); worktree reset to origin/master leaves the file staged — harness behaviour, not an engineer defect"
+  },
+  "acceptanceCriteria": [
+    {
+      "criterion": "docs/lms-readiness/research-spikes/RS-01-content-course-model.md added, with sections: Findings, Decision / recommendation, Evidence, Left open",
+      "result": "PASS",
+      "evidence": "File is 580 lines, new. Headings: '## Question' (L13), '## Verdict in one paragraph' (L31), '## Findings' (L64) with '### Q1..Q6', '## Decision / recommendation' (L351) with D-01..D-05 and '### Rejected alternatives' R1–R10, '## Evidence' (L489), '## Left open / needs a build experiment' (L555), '## What this changes in the programme plan' (L570)."
+    },
+    {
+      "criterion": "Every finding cites a concrete file path (or file+symbol), with observed behaviour where possible",
+      "result": "PASS",
+      "evidence": "Findings Q1–Q6 cite file+symbol inline; Evidence table E1–E29 gives one file+symbol per claim; live table L1–L7 records observed values plus the read-only queries used. Spot-verified by me against source: ArticleService.getArticle (L399) gates only on Content.published with owner/ADMIN; grep for 'visibility' in ArticleService.ts = 0 hits; grep for checkPermission/checkVisibilityAccess in reactory-kb outside PermissionService.ts = 0 hits; listArticles (L719) applies published/status only when !this.context.user; publishArticle (L480) allows createdBy or ADMIN only; KBContent model has parent/children/order (L88-90) but Types.graphql 'type KBContent' (L5-31) exposes none of them and createArticle sets parent: input.kbId; calculateTotalActivities returns Math.max(count,1); progress is one row per enrolment with metrics.activities append-only and never read; ReactoryArtifactService getArtifact(slug) is partner-scoped and publication-gated; ARTIFACT_PUBLISHER_ROLES = ADMIN/DEVELOPER/CONTENT-EDITOR (no TUTOR); ARTIFACT_ROUTE_ROLES = ADMIN; publishArtifact throws InsufficientPermissions on route without ADMIN; missingRouteIssues warns when no /artifacts/:slug; ReactoryArtifact.tsx is a standalone page with { slug, preview }; checkCourseAccess returns true for 'read' on any PUBLISHED course; booktutor routes.yaml has 32 paths, none /artifacts/:slug, book-view at /books/:book_id."
+    },
+    {
+      "criterion": "All 6 questions answered, with one recommended model plus rejected alternatives and why",
+      "result": "PASS",
+      "evidence": "Q1 no reusable tree (build it; copy assignment orderIndex + reorderMarkbookColumns convention) — I confirmed no Lesson/Section/Chapter/ModuleItem class exists anywhere under src/modules (platform-wide grep = 0 files). Q2 lesson→reference; courseId on KBContent rejected; student blocked by published not visibility. Q3 ARTICLE|ARTIFACT|FILE|ASSIGNMENT + ASSESSMENT in P2. Q4 per-lesson completion row keyed (enrollmentId, lessonId) plus course aggregate; activity naming documented. Q5 artifact by slug; viewer is a standalone page; no booktutor route. Q6 tree exportable, portable key in content_meta. R1–R10 each with a reason."
+    },
+    {
+      "criterion": "Recommended entity/field sketch for the lesson tree (names, types, relations), including the P2 extension point",
+      "result": "PASS",
+      "evidence": "D-01 table + TypeORM sketch for ReactoryClassroomCourseModule / ReactoryClassroomLesson / ReactoryClassroomLessonProgress (module id nullable on lesson, UNIQUE(enrollmentId, lessonId)); column types match module convention (uuid PK, client_key via @ClientKeyColumn, course_id varchar as in ReactoryClassroomAssignment.courseId, jsonb/json, timestamptz). D-03 lists the five P2 seams (varchar lesson_type, resolveContent() switch, string kind in GraphQL, completionSource, nothing else changes). Recommending varchar for lesson_type is justified by the baseline migration using 11 CREATE TYPE ... AS ENUM statements."
+    },
+    {
+      "criterion": "Explicit statement of what remains unknown and needs a build experiment",
+      "result": "PASS",
+      "evidence": "LO-1..LO-8, each with 'why it needs a build' and 'how to settle it'. LO-3 (route resolves with :slug; widgetMap rendering), LO-4 (FILE id vs URL), LO-5 (what counts as complete), LO-6 (totalActivities recompute against 1818 live rows) are genuine experiments; LO-1/LO-2 are correctly labelled as owner decisions."
+    },
+    {
+      "criterion": "No application code, tests, configs or shared index files touched",
+      "result": "PASS",
+      "evidence": "Worktree git status: only the new docs file (staged) plus untracked .ai-agent/. reactory-kb, reactory-pwa-client clean; reactory-core and server root show only a pre-existing yarn.lock modification and harness folders. Commit ab26b3f changed exactly 1 file, 580 insertions. No shared index/README created."
+    }
+  ],
+  "independentVerification": {
+    "codeRead": [
+      "reactory-kb/services/ArticleService.ts (getArticle L399, getArticleBySlug L437, publishArticle L480, listArticles L719, buildQuery L157)",
+      "reactory-kb/models/KBContent.ts (parent/children/order L88-90), reactory-kb/graphql/types/KB/Types.graphql (type KBContent)",
+      "reactory-kb/types/kb.types.ts (KBVisibility = private|public|shared|organization)",
+      "reactory-classroom/models/ReactoryClassroomCourse.ts (no content tree; uuid PK; ClientKeyColumn)",
+      "reactory-classroom/models/ReactoryClassroomAssignment.ts (orderIndex L88, findByCourse L127)",
+      "reactory-classroom/models/ReactoryClassroomProgress.ts (ActivityType 9 values; one row per enrolment; recordActivity L88)",
+      "reactory-classroom/services/ReactoryClassroomProgressService.ts (trackProgress L59, calculateTotalActivities L343, updateProgressPercentage L353, checkProgressAccess L427 — studentId or instructorId only)",
+      "reactory-classroom/services/ReactoryClassroomMarkbookService.ts (reorderMarkbookColumns L458: renumbers 1..n, appends unlisted)",
+      "reactory-classroom/services/ReactoryClassroomCourseService.ts (checkCourseAccess L431)",
+      "reactory-classroom/migrations/typeorm/20260923120000-ClassroomBaseline.ts (11 CREATE TYPE ... AS ENUM)",
+      "reactory-core/services/ReactoryArtifactService.ts (getArtifact L175, publishArtifact L353, missingRouteIssues L419)",
+      "reactory-core/types/Artifact.ts (ARTIFACT_PUBLISHER_ROLES, ARTIFACT_ROUTE_ROLES, ARTIFACT_BASE_PATH, ARTIFACT_COMPONENT_FQN)",
+      "reactory-pwa-client/src/components/shared/Artifact/ReactoryArtifact.tsx and COMPONENT_INDEX.yaml (core.ReactoryArtifact@1.0.0)",
+      "src/data/clientConfigs/booktutor/routes.yaml (32 paths, no /artifacts/:slug, book-view -> classroom.BookView@1.0.0)"
+    ],
+    "liveQueriesRun": [
+      "Mongo reactory_artifact count = 0 (matches L6)",
+      "Mongo reactory_content __t=KBContent: 1 knowledge-base, 115 articles, all {status: draft, visibility: private, published: false} (matches L3)",
+      "Sample article: slug 6a1a4cbb30dcbd63d1357ed6-reactory-terraform, order 0, children [], createdBy 6a1a4b6e30dcbd63d13579b5 = kb@reactory.net with roles [KB_ADMIN, KB_WORKFLOW_EXEC, USER] (matches L4, L5)",
+      "reactory_clients key=booktutor: 32 routes, none '/artifacts/:slug', applicationRoles [ADMIN, ANON, DEVELOPER, USER] (matches L7)"
+    ],
+    "notVerified": [
+      "Postgres counts in L1/L2 (28 courses, 19 assignments, 1818 enrollments/progress rows) — psql not on PATH in this session; not material to any decision.",
+      "Engineer's test-run logs (2 suites / 77 tests green scoped run; sibling-worktree failure in the unscoped run). A docs-only change cannot affect a suite, and the report is transparent about the harness fallback; not material."
+    ]
+  },
+  "nonBlockingNits": [
+    {
+      "severity": "nit",
+      "where": "Q1 bullet on the reorder convention and Evidence row E3",
+      "issue": "reorderMarkbookColumns is cited as living in 'graphql/types/ReactoryClassroomMarkbook.graphql'. It is declared in graphql/types/ReactoryClassroomMutations.graphql:53 (resolver graphql/resolvers/ReactoryClassroomMarkbookResolver.ts:152). The service-side symbol and the described behaviour are correct.",
+      "impact": "Citation path only; no conclusion depends on it."
+    },
+    {
+      "severity": "nit",
+      "where": "Q4 / E16 — 'the only production caller' of recordActivity",
+      "issue": "The generic mutation trackReactoryClassroomProgress (graphql/resolvers/ReactoryClassroomProgressResolver.ts:117) also reaches trackProgress -> recordActivity with client-supplied activityType/activityData. No classroom form calls it today, so 'only production caller' holds in practice, but a reader may take it to mean there is no other entry point.",
+      "impact": "Nuance only; reinforces rather than weakens the recommendation to add a lesson-progress table."
+    },
+    {
+      "severity": "nit",
+      "where": "Q3 FILE lesson type / LO-4",
+      "issue": "The RS-01 brief explicitly names reactory-core/services/ReactoryFileService.ts and asks about other modules (compute_planner, kyc). The document resolves 'no reusable tree' well (I confirmed no Lesson/Section/Chapter class platform-wide) and names reactory-product's ProductCategory, but does not mention ReactoryFileService as the candidate upload/download service for FILE lessons.",
+      "impact": "LO-4 is still correctly stated as an open decision; a one-line pointer would have saved P1 a lookup."
+    }
+  ],
+  "requiredChanges": [],
+  "decision": {
+    "outcome": "accept",
+    "rationale": "The deliverable meets all six acceptance criteria. It answers all six questions with one recommendation, rejected alternatives (R1–R10), a concrete entity/field sketch with the P2 extension point, and an explicit open-questions list. Its most valuable findings — that getArticle gates on Content.published and never consults KBVisibility (PermissionService is dead code in reactory-kb), that all 115 live KB articles are draft/private/owned by the KB system user so only an ADMIN can publish them, that the artifact viewer exists but booktutor has no /artifacts/:slug route, and that TUTOR is absent from ARTIFACT_PUBLISHER_ROLES — are correct and change P1 sequencing. I independently reproduced the live observations and re-read every cited symbol; the three nits are citation-level and do not alter any conclusion.",
+    "followUp": [
+      "No rework required. Optional: land the three nit corrections if this file is revisited during P1; do not open a review cycle for them.",
+      "Carry the two P1 prerequisites from the document (ADMIN publish of the 115 system articles; booktutor /artifacts/:slug route) into the P1 work breakdown, and route LO-1 (KB visibility policy) to the KB owner."
+    ]
+  }
+}

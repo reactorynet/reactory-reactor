@@ -15,6 +15,9 @@ export interface ReactorAIUsageDocument extends mongoose.Document {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  /** Prompt tokens read from / written to the provider's cache; null when not reported. */
+  cacheHitTokens?: number | null;
+  cacheWriteTokens?: number | null;
   costUsdCents: number;
   costCurrency: string;
   durationMs?: number;
@@ -87,6 +90,16 @@ const ReactorAIUsageSchema = new Schema<ReactorAIUsageDocument>(
     totalTokens: {
       type: Number,
       default: 0,
+      min: 0,
+    },
+    cacheHitTokens: {
+      type: Number,
+      default: null,
+      min: 0,
+    },
+    cacheWriteTokens: {
+      type: Number,
+      default: null,
       min: 0,
     },
     costUsdCents: {

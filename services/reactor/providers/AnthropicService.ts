@@ -1,3 +1,5 @@
+import { type ProviderReplayState, markProviderResponseStarted, isProviderReplayUnsafe } from './providerReplaySafety';
+import { validateFinalThinkingPayload } from '../thinking';
 import Reactory from "@reactorynet/reactory-core";
 import { service } from "@reactory/server-core/application/decorators/service";
 import Anthropic from "@anthropic-ai/sdk";
@@ -51,6 +53,11 @@ import { StreamingTransportManager } from "../StreamingTransportManager";
 import { StreamingEventFactory } from "../streaming/StreamingEventFactory";
 import { withCompactionSummaries } from "../compaction";
 import { orderToolResultsAfterCalls } from "./toolResultOrder";
+import { placeFileContents } from "./sessionFiles";
+import { completeToolIds } from "./toolIds";
+import { isThinkingBindingMessage, sendWithThinkingRecovery } from "./thinkingRecovery";
+import { anthropicMarker, sortByName } from "../promptCache";
+import { blocksOf } from "../promptCacheMarkers";
 import {
   resolveMaxToolIterations,
   TOOL_LOOP_TRUNCATED_FINISH_REASON,
@@ -153,6 +160,11 @@ class AnthropicService extends AIProviderBase {
     this.streamingMode = props.streamingMode || StreamingMode.NONE;
   }
 
+  /** Requests name the persona's model (see `initializeClient`), not the conversation's. */
+  public get requestModelId(): string | undefined {
+    return this.modelId;
+  }
+
   /**
    * Get streaming capabilities for Anthropic
    */
@@ -245,7 +257,7 @@ class AnthropicService extends AIProviderBase {
         });
       }
     }
-    return result.length > 0 ? result : undefined;
+    return result.length > 0 ? sortByName(result, (tool: any) => tool.name) : undefined;
   }
 
   /**
@@ -332,16 +344,12 @@ class AnthropicService extends AIProviderBase {
   }
 
   /**
-   * Reads files attached to the current chatState session and converts supported
-   * file types (PDFs, images) to Anthropic content blocks.
+   * Reads session files and converts supported file types (PDFs, images) to
+   * Anthropic content blocks.
    */
-  private getFileContentBlocksForSession(): any[] {
+  private fileContentBlocks(files: any[]): any[] {
     const blocks: any[] = [];
-    if (!this.chatState?.files || !Array.isArray(this.chatState.files)) {
-      return blocks;
-    }
-
-    for (const f of this.chatState.files) {
+    for (const f of files) {
       const filePath = (f as any).path || (f as any).location;
       if (filePath && fs.existsSync(filePath)) {
         try {
@@ -383,14 +391,14 @@ class AnthropicService extends AIProviderBase {
   }
 
   private convertHistoryToAnthropicFormat(history: ReactorConversationHistoryItem[]): Anthropic.Messages.MessageParam[] {
-    history = orderToolResultsAfterCalls(history);
+    history = completeToolIds(orderToolResultsAfterCalls(history));
     const messages: Anthropic.Messages.MessageParam[] = [];
 
     // Track tool_use_ids that already have a tool_result so we never
     // send duplicates — Anthropic rejects requests with more than one
     // tool_result per tool_use_id.
     const seenToolResultIds = new Set<string>();
-    const lastUserMsgIdx = history.map(m => m?.role).lastIndexOf("user");
+    const { byMessage: filesByMessage } = placeFileContents(history, this.chatState?.files);
 
     for (let idx = 0; idx < history.length; idx++) {
       const msg = history[idx];
@@ -417,7 +425,7 @@ class AnthropicService extends AIProviderBase {
 
             contentBlocks.push({
               type: "tool_use",
-              id: toolCall.id || toolCall.tool_call_id || new ObjectId().toHexString(),
+              id: toolCall.id || toolCall.tool_call_id,
               name,
               input,
             });
@@ -463,7 +471,7 @@ class AnthropicService extends AIProviderBase {
 
         // If this is a tool-role message with direct content (single tool result)
         if (msg.role === "tool" && toolResultBlocks.length === 0) {
-          const toolUseId = (msg as any).tool_call_id || new ObjectId().toHexString();
+          const toolUseId = (msg as any).tool_call_id;
           if (!seenToolResultIds.has(toolUseId)) {
             seenToolResultIds.add(toolUseId);
             toolResultBlocks.push({
@@ -482,8 +490,8 @@ class AnthropicService extends AIProviderBase {
 
       // Handle regular user messages
       let translatedContent: any = this.translateContentBlocks(msg.content);
-      if (idx === lastUserMsgIdx) {
-        const fileBlocks = this.getFileContentBlocksForSession();
+      if (filesByMessage.has(idx)) {
+        const fileBlocks = this.fileContentBlocks(filesByMessage.get(idx)!);
         if (fileBlocks.length > 0) {
           if (typeof translatedContent === "string") {
             translatedContent = [{ type: "text", text: translatedContent }, ...fileBlocks];
@@ -1004,7 +1012,8 @@ class AnthropicService extends AIProviderBase {
    */
   private getThinkingSupport(): {
     mode: ModelThinkingMode;
-    effort?: "low" | "medium" | "high" | "xhigh" | "max";
+    supported?: boolean;
+    effort?: string;
     display?: "summarized" | "omitted";
   } {
     const found = findModelById(getProviderRegistry(), this.modelId);
@@ -1088,15 +1097,15 @@ class AnthropicService extends AIProviderBase {
     // made identical caller config disable thinking on a `temperature: true` model and
     // leave it on for a `temperature: false` one — i.e. the outcome depended on a flag
     // this upgrade itself declares wire-irrelevant. Pinned by tests on both flavours.
-    const thinkingSupport = this.getThinkingSupport();
+    const thinkingSupport = providerConfig?.modelThinking ?? this.getThinkingSupport();
     const enableThinking =
-      thinkingSupport.mode !== "none" &&
-      persona.modelConfig?.enableThinking !== false &&
+      thinkingSupport.supported !== false && thinkingSupport.mode !== "none" &&
+      (providerConfig?.resolvedThinking ? providerConfig.resolvedThinking.thinking?.type !== "disabled" : persona.modelConfig?.enableThinking !== false) &&
       !providerConfig?.structuredOutput;
 
     const params: Anthropic.Messages.MessageCreateParams & SamplingParams = {
       model: this.modelId,
-      max_tokens: persona.modelConfig?.maxTokens || 16000,
+      max_tokens: providerConfig?.maxTokens ?? persona.modelConfig?.maxTokens ?? 16000,
       // Replayed reasoning blocks are only legal when this request enables
       // thinking; with thinking off they are a 400, so drop them here.
       messages: enableThinking ? messages : this.stripThinkingBlocks(messages),
@@ -1148,6 +1157,13 @@ class AnthropicService extends AIProviderBase {
 
     // Caller sampling / max_tokens / stop_sequences override persona defaults.
     Object.assign(params, augmented.params);
+    if (providerConfig?.resolvedThinking) {
+      const resolved = providerConfig.resolvedThinking;
+      if (resolved.thinking && resolved.thinking.type !== 'disabled' && augmented.tool_choice && augmented.tool_choice.type !== 'auto' && augmented.tool_choice.type !== 'none') {
+        throw new Error('Thinking configuration conflicts with forced tool selection');
+      }
+      Object.assign(params, resolved);
+    }
 
     // The single drop point for sampling parameters. API version 2026-10-21
     // rejects all three for every model (400 "<param>: Extra inputs are not
@@ -1182,7 +1198,61 @@ class AnthropicService extends AIProviderBase {
       (params as any).stream = true;
     }
 
+    this.markPromptCache(params, persona, providerConfig?.raw?.system === undefined);
+    validateFinalThinkingPayload('anthropic', params, this.modelId);
     return params;
+  }
+
+  /**
+   * Adds the cache markers. The static one ends the part of the system prompt that every
+   * conversation shares; tools come before it in the prompt, so it covers them too. The others
+   * go on messages: see promptCacheMarkers.ts.
+   */
+  private markPromptCache(params: Anthropic.Messages.MessageCreateParams, persona: IAIPersona, ownSystem: boolean): void {
+    if (this.promptCaching?.dialect !== "anthropic") return;
+    const cache_control = anthropicMarker(this.promptCaching.ttl);
+    // A system prompt set through `raw` replaces ours, and is the caller's to mark.
+    const { stable, session } = ownSystem ? this.systemSections(persona) : { stable: "", session: "" };
+    if (stable) {
+      params.system = [
+        { type: "text", text: stable, cache_control },
+        ...(session ? [{ type: "text" as const, text: session }] : []),
+      ];
+    } else if (ownSystem && params.tools?.length) {
+      const last = params.tools.length - 1;
+      params.tools = params.tools.map((tool: any, i: number) => (i === last ? { ...tool, cache_control } : tool)) as typeof params.tools;
+    }
+
+    const { messages, ...head } = params;
+    const headMarkers = (JSON.stringify([head.tools, head.system]).match(/"cache_control":\{/g) || []).length
+      + ((params as any).cache_control ? 1 : 0);
+    const markers = this.planMessageMarkers(messages, [head.tools, head.system], headMarkers, {
+      cacheable: (block) => block?.type !== "thinking" && block?.type !== "redacted_thinking"
+        && !(block?.type === "text" && !`${block.text ?? ""}`.trim()),
+    });
+    if (markers.length === 0) return;
+    // The caller keeps `messages` for the next round of a tool loop, so only copies are marked.
+    const marked = [...messages];
+    for (const { message, block, ttl } of markers) {
+      const content = [...blocksOf(marked[message].content)];
+      content[block] = { ...content[block], cache_control: anthropicMarker(ttl) };
+      marked[message] = { ...marked[message], content };
+    }
+    params.messages = marked;
+  }
+
+  /** Sends a request built from `messages`, with the recoveries a refused request allows. */
+  private sendRequest<T>(messages: Anthropic.Messages.MessageParam[], send: () => Promise<T>): Promise<T> {
+    return sendWithThinkingRecovery(messages, () => this.sendWithMarkerFallback(send), {
+      isBindingError: (error) => error?.status === 400 && isThinkingBindingMessage(error?.message),
+      isThinking: (block) => block?.type === "thinking" || block?.type === "redacted_thinking",
+      isToolResult: (block) => block?.type === "tool_result",
+      onRetry: (omitted, error) => this.context.warn(
+        `Anthropic refused replayed thinking blocks; retrying without the reasoning of ${omitted}`,
+        { error: error?.message, modelId: this.modelId, conversationId: this.chatState?.id },
+        "AnthropicService.sendRequest",
+      ),
+    });
   }
 
   /**
@@ -1197,6 +1267,7 @@ class AnthropicService extends AIProviderBase {
     providerConfig?: ReactorProviderConfig;
     /** A continuation after client-run tools: the results are in the history, there is no new message. */
     continuation?: boolean;
+    replayState?: ProviderReplayState;
   }): Promise<{ content: string; finishReason: string; toolCalls: any[]; reasoning?: string; thinkingBlocks: any[]; usage?: AIChatCompletionUsage }> {
     const { sessionId, message, persona, history, messageId, providerConfig, continuation } = args;
     const structuredToolName = toAnthropicParams(providerConfig).structuredToolName;
@@ -1221,13 +1292,12 @@ class AnthropicService extends AIProviderBase {
     let completionTokens = 0;
     let finishReason = "stop";
     // Anthropic bills prompt tokens in three buckets: plain input, cache reads
-    // (cheap) and cache writes. Reads map to the cache-hit rate; input and
-    // writes are billed at the full input rate (a documented approximation —
-    // cache writes carry a small premium). Anthropic's `input_tokens` excludes
+    // (cheap) and cache writes (a premium). Anthropic's `input_tokens` excludes
     // both cache buckets, so the full prompt is their sum.
     let nonCachedInputTokens = 0;
     let cacheReadTokens = 0;
     let cacheCreationTokens = 0;
+    let cacheLongWriteTokens = 0;
     const collectedToolCalls: any[] = [];
     // Reasoning blocks captured verbatim (text + signature). Anthropic rejects a
     // tool-result turn whose assistant message dropped these, so they are
@@ -1245,10 +1315,12 @@ class AnthropicService extends AIProviderBase {
       redactedData?: string;
     }> = new Map();
 
-    const params = this.buildRequestParams(messages, persona, { stream: true, providerConfig });
-    const stream = await this.anthropic.messages.create(params as any);
+    const stream: any = await this.sendRequest(messages, async () =>
+      this.anthropic.messages.create(this.buildRequestParams(messages, persona, { stream: true, providerConfig }) as any));
 
     for await (const chunk of stream as AsyncIterable<any>) {
+      // A partial stream can already be visible to clients; never replay it.
+      markProviderResponseStarted(args.replayState);
       switch (chunk.type) {
         case "message_start": {
           // Extract prompt usage from message_start, including the prompt-cache
@@ -1258,6 +1330,7 @@ class AnthropicService extends AIProviderBase {
             nonCachedInputTokens = chunk.message.usage.input_tokens || 0;
             cacheReadTokens = chunk.message.usage.cache_read_input_tokens || 0;
             cacheCreationTokens = chunk.message.usage.cache_creation_input_tokens || 0;
+            cacheLongWriteTokens = chunk.message.usage.cache_creation?.ephemeral_1h_input_tokens || 0;
           }
           break;
         }
@@ -1416,9 +1489,14 @@ class AnthropicService extends AIProviderBase {
       }
     }
 
+    // Even an empty completed stream emits a completion event below. Fence
+    // before that event, including an ambiguous transport acknowledgement.
+    markProviderResponseStarted(args.replayState);
+
     // The full prompt is input + cache read + cache write; Anthropic's
     // `input_tokens` alone excludes both cache buckets.
     promptTokens = nonCachedInputTokens + cacheReadTokens + cacheCreationTokens;
+    this.recordPromptCache({ promptTokens, cacheHitTokens: cacheReadTokens, cacheWriteTokens: cacheCreationTokens });
     totalTokens = promptTokens + completionTokens;
 
     // A turn cut off at the output limit would otherwise read as a finished (or
@@ -1480,6 +1558,8 @@ class AnthropicService extends AIProviderBase {
         totalTokens,
         cacheHitTokens: cacheReadTokens,
         cacheMissTokens: nonCachedInputTokens + cacheCreationTokens,
+        cacheWriteTokens: cacheCreationTokens,
+        cacheLongWriteTokens,
         // One request: its total is the context size.
         contextTokens: totalTokens,
       },
@@ -1503,6 +1583,7 @@ class AnthropicService extends AIProviderBase {
     sessionId?: string,
     messageId?: string,
     providerConfig?: ReactorProviderConfig,
+    replayState?: ProviderReplayState,
   ): Promise<{
     content: string;
     finishReason: string;
@@ -1517,12 +1598,14 @@ class AnthropicService extends AIProviderBase {
      * ledger), plus `contextTokens`: the prompt + completion of the LAST
      * request, which is the conversation's size as the model last saw it.
      */
-    usage: { promptTokens: number; completionTokens: number; cacheHitTokens?: number | null; cacheMissTokens?: number | null; contextTokens: number };
+    usage: { promptTokens: number; completionTokens: number; cacheHitTokens?: number | null; cacheMissTokens?: number | null; cacheWriteTokens?: number | null; cacheLongWriteTokens?: number | null; contextTokens: number };
   }> {
     let totalPromptTokens = 0;
     let totalCompletionTokens = 0;
     let totalCacheHitTokens = 0;
     let totalCacheMissTokens = 0;
+    let totalCacheWriteTokens = 0;
+    let totalCacheLongWriteTokens = 0;
     let lastRequestTokens = 0;
     // Only the calls the loop EXECUTED. A schema tool, or a tool_use the model
     // left behind when it stopped for another reason, never ran.
@@ -1547,8 +1630,11 @@ class AnthropicService extends AIProviderBase {
 
     for (let iteration = 0; iteration < maxToolIterations; iteration++) {
       iterations = iteration + 1;
-      const params = this.buildRequestParams(messages, persona, { providerConfig });
-      const response = await this.anthropic.messages.create(params);
+      const response = (await this.sendRequest(messages, async () =>
+        this.anthropic.messages.create(this.buildRequestParams(messages, persona, { providerConfig })))) as Anthropic.Messages.Message;
+      // Set before tool dispatch: even a thrown/ambiguous tool completion must
+      // not restart this logical operation at either retry boundary.
+      markProviderResponseStarted(replayState);
 
       // Accumulate usage, including the prompt-cache buckets. `input_tokens`
       // excludes both cache reads and writes, so the full prompt is the sum.
@@ -1561,6 +1647,11 @@ class AnthropicService extends AIProviderBase {
         totalCompletionTokens += rawUsage.output_tokens || 0;
         totalCacheHitTokens += cacheRead;
         totalCacheMissTokens += nonCachedInput + cacheCreation;
+        this.recordPromptCache({
+          promptTokens: nonCachedInput + cacheRead + cacheCreation, cacheHitTokens: cacheRead, cacheWriteTokens: cacheCreation,
+        });
+        totalCacheWriteTokens += cacheCreation;
+        totalCacheLongWriteTokens += rawUsage.cache_creation?.ephemeral_1h_input_tokens || 0;
         lastRequestTokens = nonCachedInput + cacheRead + cacheCreation + (rawUsage.output_tokens || 0);
       }
 
@@ -1589,6 +1680,8 @@ class AnthropicService extends AIProviderBase {
               completionTokens: totalCompletionTokens,
               cacheHitTokens: totalCacheHitTokens,
               cacheMissTokens: totalCacheMissTokens,
+              cacheWriteTokens: totalCacheWriteTokens,
+              cacheLongWriteTokens: totalCacheLongWriteTokens,
               contextTokens: lastRequestTokens,
             },
           };
@@ -1610,6 +1703,8 @@ class AnthropicService extends AIProviderBase {
             completionTokens: totalCompletionTokens,
             cacheHitTokens: totalCacheHitTokens,
             cacheMissTokens: totalCacheMissTokens,
+            cacheWriteTokens: totalCacheWriteTokens,
+            cacheLongWriteTokens: totalCacheLongWriteTokens,
             contextTokens: lastRequestTokens,
           },
         };
@@ -1688,6 +1783,8 @@ class AnthropicService extends AIProviderBase {
         completionTokens: totalCompletionTokens,
         cacheHitTokens: totalCacheHitTokens,
         cacheMissTokens: totalCacheMissTokens,
+        cacheWriteTokens: totalCacheWriteTokens,
+        cacheLongWriteTokens: totalCacheLongWriteTokens,
         contextTokens: lastRequestTokens,
       },
     };
@@ -1697,7 +1794,9 @@ class AnthropicService extends AIProviderBase {
     message: string,
     role: "user" | "assistant" | "tool" | "system" = "user",
     messageId?: string,
-    providerConfig?: ReactorProviderConfig
+    providerConfig?: ReactorProviderConfig,
+    replayState?: ProviderReplayState,
+    currentTurnMessageId?: string,
   ): Promise<AIChatCompletion> {
     try {
       // Use the persona already resolved and stored in chatState by initialize().
@@ -1725,6 +1824,7 @@ class AnthropicService extends AIProviderBase {
             history: this.chatState.history,
             messageId,
             providerConfig,
+            replayState,
             continuation: true,
           });
           return this.withReasoning(
@@ -1736,21 +1836,25 @@ class AnthropicService extends AIProviderBase {
         // Non-streaming callers (workflows, summaries) have no client to run
         // tools, so the loop runs them here.
         const messages = this.convertHistoryToAnthropicFormat(this.chatState.history);
-        const result = await this.runToolLoop(messages, persona, this.chatState.id, messageId, providerConfig);
+        const result = await this.runToolLoop(messages, persona, this.chatState.id, messageId, providerConfig, replayState);
         return this.buildToolLoopCompletion(result, this.toLoopCompletionUsage(result.usage));
       }
 
       // Handle user messages
       if (role === "user") {
-        // Add user message to history first
+        // Reuse the logical input identity across transport retries, not text
+        // equality (two distinct turns may contain the same text).
         const userConversationHistoryItem: ReactorConversationHistoryItem = {
-          id: new ObjectId(),
+          id: currentTurnMessageId || new ObjectId(),
           role: "user",
           content: message,
           timestamp: new Date(),
           tool_results: [],
         };
-        this.chatState.history.push(userConversationHistoryItem);
+        if (!this.chatState.history.some(item =>
+          String(item.id ?? (item as any)._id) === String(userConversationHistoryItem.id))) {
+          this.chatState.history.push(userConversationHistoryItem);
+        }
 
         const messages = this.convertHistoryToAnthropicFormat(this.chatState.history);
 
@@ -1762,6 +1866,7 @@ class AnthropicService extends AIProviderBase {
             history: this.chatState.history,
             messageId,
             providerConfig,
+            replayState,
           });
 
           // When streaming via SSE, tool_call events have already been sent
@@ -1775,6 +1880,8 @@ class AnthropicService extends AIProviderBase {
             totalTokens: streamResult.usage.totalTokens,
             cacheHitTokens: streamResult.usage.cacheHitTokens,
             cacheMissTokens: streamResult.usage.cacheMissTokens,
+            cacheWriteTokens: streamResult.usage.cacheWriteTokens,
+            ...(streamResult.usage.cacheLongWriteTokens ? { cacheLongWriteTokens: streamResult.usage.cacheLongWriteTokens } : {}),
             contextTokens: streamResult.usage.contextTokens,
           } : undefined;
           return this.withReasoning(
@@ -1785,7 +1892,7 @@ class AnthropicService extends AIProviderBase {
         }
 
         // Non-streaming path with tool loop
-        const result = await this.runToolLoop(messages, persona, this.chatState.id, messageId, providerConfig);
+        const result = await this.runToolLoop(messages, persona, this.chatState.id, messageId, providerConfig, replayState);
         return this.buildToolLoopCompletion(result, this.toLoopCompletionUsage(result.usage));
       }
 
@@ -1877,6 +1984,8 @@ class AnthropicService extends AIProviderBase {
       totalTokens: usage.promptTokens + usage.completionTokens,
       cacheHitTokens: usage.cacheHitTokens,
       cacheMissTokens: usage.cacheMissTokens,
+      cacheWriteTokens: usage.cacheWriteTokens,
+      ...(usage.cacheLongWriteTokens ? { cacheLongWriteTokens: usage.cacheLongWriteTokens } : {}),
       contextTokens: usage.contextTokens,
     };
   }
@@ -1933,7 +2042,7 @@ class AnthropicService extends AIProviderBase {
   }
 
   async chat(
-    params: AIChatParams & { persistState?: boolean }
+    params: AIChatParams & { persistState?: boolean; currentTurnMessageId?: string; onResponseStarted?: () => void }
   ): Promise<AIChatCompletion> {
     const {
       personaId,
@@ -1951,6 +2060,11 @@ class AnthropicService extends AIProviderBase {
     let lastError: any;
     let maxRetries = 2;
     this.streamingMode = streamingMode;
+    // Per invocation, not provider-instance state: nested/concurrent calls must
+    // never reset another operation's replay fence.
+    const replayState: ProviderReplayState = { responseStarted: false, onResponseStarted: params.onResponseStarted };
+    const messageId = new ObjectId();
+    const currentTurnMessageId = params.currentTurnMessageId || new ObjectId().toHexString();
 
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       try {
@@ -1966,8 +2080,8 @@ class AnthropicService extends AIProviderBase {
           await this.initialize(chatSessionId, persona);
         }
 
-        const messageId = new ObjectId();
-        const response = await this.getAIResponse(message, role, messageId.toString(), providerConfig);
+        const response = await this.getAIResponse(message, role, messageId.toString(), providerConfig, replayState, currentTurnMessageId);
+        markProviderResponseStarted(replayState);
 
         // Add AI response to history (only when NOT already persisted by
         // handleStreamingRequest — otherwise we create duplicate entries
@@ -2002,7 +2116,7 @@ class AnthropicService extends AIProviderBase {
           maxRetries = this.getMaxRetries(error);
         }
 
-        if (attempt < maxRetries && this.isRetryableError(error)) {
+        if (!replayState.responseStarted && !isProviderReplayUnsafe(error) && attempt < maxRetries && this.isRetryableError(error)) {
           const backoffDelay = this.getBackoffDelay(error, attempt);
           const reason = this.getRetryReason(error);
 
@@ -2045,16 +2159,21 @@ class AnthropicService extends AIProviderBase {
 
     // Surface the error to the caller so the conversation service can
     // return a proper ReactorErrorResponse to the client.
-    throw new AIProviderError(
-      lastError?.message || "AI provider request failed after retries",
-    );
+    // Preserve the fence and original transport error across the adapter throw.
+    // The caller cannot infer replay safety merely from a 503/timeout message.
+    const failure = new AIProviderError(lastError?.message || "AI provider request failed after retries");
+    Object.assign(failure, {
+      cause: lastError,
+      replayUnsafe: replayState.responseStarted || isProviderReplayUnsafe(lastError),
+    });
+    throw failure;
   }
 
   /**
    * Determine if an error is retryable
    */
   private isRetryableError(error: any): boolean {
-    if (!error) return false;
+    if (!error || isProviderReplayUnsafe(error)) return false;
 
     // Check for Anthropic SDK error status codes
     if (error.status) {

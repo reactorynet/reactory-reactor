@@ -1,3 +1,4 @@
+import type { PromptCachingSettings } from '../services/reactor/promptCache';
 import {
   Entity,
   PrimaryGeneratedColumn,
@@ -18,8 +19,19 @@ export interface ModelSamplingSupportJson {
 }
 
 export interface ModelThinkingSupportJson {
+  supported?: boolean;
+  canDisable?: boolean;
+  control?: 'levels' | 'budget' | 'toggle' | 'none';
+  levels?: string[];
+  budgetMin?: number;
+  budgetMax?: number;
+  budgetStep?: number;
+  supportsAutoBudget?: boolean;
+  defaultEnabled?: boolean;
+  defaultBudget?: number;
+
   mode?: 'adaptive' | 'budget' | 'none';
-  effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+  effort?: string;
   display?: 'summarized' | 'omitted';
 }
 
@@ -83,6 +95,10 @@ export default class ReactoryAiModel {
   @Column({ type: 'numeric', precision: 18, scale: 10, nullable: true })
   cacheMissCostPerTokenUsdCents?: number;
 
+  /** Absent: derived from the miss rate; see `usagePricing.effectiveRates`. */
+  @Column({ type: 'numeric', precision: 18, scale: 10, nullable: true })
+  cacheWriteCostPerTokenUsdCents?: number;
+
   @Column({ type: 'numeric', precision: 12, scale: 8, nullable: true })
   costPerToken?: number;
 
@@ -103,6 +119,13 @@ export default class ReactoryAiModel {
 
   @Column({ type: 'jsonb', nullable: true })
   thinkingConfig?: ModelThinkingSupportJson;
+
+  /**
+   * Prompt caching: `{mode?, ttl?, anchors?}`. NULL: decided from the provider type and model.
+   * See `services/reactor/promptCache.ts`. Added by migration AddPromptCaching20261228130000.
+   */
+  @Column({ type: 'jsonb', nullable: true })
+  promptCaching?: PromptCachingSettings | null;
 
   /**
    * Who may use the model, on top of the provider's own roles: a user holding any one of

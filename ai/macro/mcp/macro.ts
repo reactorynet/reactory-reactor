@@ -859,7 +859,9 @@ export const McpClientMacroRegistry: MacroComponentDefinition<typeof McpCli> = {
   ],
   stem: "mcp",
   tags: ["mcp", "chat", "session", "context"],
-  roles: ["USER"],
+  // MCP can start a local stdio subprocess and call arbitrary registered servers, so it
+  // is not granted by the plain USER role. Grant MCP_TOOL (or ADMIN/DEVELOPER) to allow it.
+  roles: ["ADMIN", "DEVELOPER", "MCP_TOOL"],
   tools: [
     {
       type: "function",

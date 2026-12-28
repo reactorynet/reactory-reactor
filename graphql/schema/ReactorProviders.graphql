@@ -12,9 +12,32 @@ type ReactorModelSamplingSupport {
 Declares thinking capability for a model.
 """
 type ReactorModelThinkingSupport {
+  supported: Boolean
+  canDisable: Boolean
+  control: String
+  levels: [String!]
+  budgetMin: Int
+  budgetMax: Int
+  budgetStep: Int
+  supportsAutoBudget: Boolean
+  defaultEnabled: Boolean
+  defaultBudget: Int
+
   mode: String
   effort: String
   display: String
+}
+
+"""
+How requests to a model use the provider's prompt cache.
+"""
+type ReactorPromptCaching {
+  "auto, explicit, implicit or off."
+  mode: String
+  "5m or 1h."
+  ttl: String
+  "Prompt sizes, in tokens, that get a fixed cache marker in a long conversation."
+  anchors: [Int!]
 }
 
 """
@@ -33,6 +56,10 @@ type ReactorModelDefinition {
   outputCostPerToken: Float
   inputCostPerTokenUsdCents: Float
   outputCostPerTokenUsdCents: Float
+  "Prompt tokens read from the provider's cache. Null: billed at the input cost."
+  cacheHitCostPerTokenUsdCents: Float
+  "Prompt tokens written to the cache. Null: 1.25x the input cost."
+  cacheWriteCostPerTokenUsdCents: Float
   rpm: Int
   itpm: Int
   otpm: Int
@@ -42,6 +69,8 @@ type ReactorModelDefinition {
   supportedMediaTypes: [String]
   sampling: ReactorModelSamplingSupport
   thinking: ReactorModelThinkingSupport
+  "Null: decided from the provider and the model."
+  promptCaching: ReactorPromptCaching
   "Who may use the model, on top of the provider's roles: a user holding any one of these. Empty adds no limit."
   roles: [String!]
   "False: nobody may use the model, administrators included."
@@ -306,7 +335,30 @@ Provider-agnostic, normalized augmented configuration for a single chat turn.
 The server translates the subset each provider supports into its native SDK
 payload. Never persisted on the chat session — applies to the single request.
 """
+input ReactorThinkingPreferenceInput {
+  enabled: Boolean
+  effort: String
+  budgetTokens: Int
+  automatic: Boolean
+}
+type ReactorThinkingPreference {
+  enabled: Boolean
+  effort: String
+  budgetTokens: Int
+  automatic: Boolean
+}
+extend type Query {
+  ReactorThinkingTurnLock(chatSessionId: String!): ReactorThinkingTurnLock
+  ReactorEffectiveThinking(chatSessionId: String!, providerId: String!, modelId: String!): ReactorEffectiveThinking
+  ReactorThinkingPreference(chatSessionId: String!, providerId: String!, modelId: String!): ReactorThinkingPreference
+}
+extend type Mutation {
+  ReactorRecoverThinkingTurn(chatSessionId: String!, expectedToken: String!): Boolean!
+  ReactorSetThinkingPreference(chatSessionId: String!, providerId: String!, modelId: String!, preference: ReactorThinkingPreferenceInput!): Boolean!
+}
+
 input ReactorProviderConfigInput {
+  thinking: ReactorThinkingPreferenceInput
   "Constrain the model's output to a JSON Schema."
   structuredOutput: ReactorStructuredOutputInput
   "Reasoning/thinking depth: low | medium | high."
@@ -385,9 +437,26 @@ input ReactorModelSamplingSupportInput {
 }
 
 input ReactorModelThinkingSupportInput {
+  supported: Boolean
+  canDisable: Boolean
+  control: String
+  levels: [String!]
+  budgetMin: Int
+  budgetMax: Int
+  budgetStep: Int
+  supportsAutoBudget: Boolean
+  defaultEnabled: Boolean
+  defaultBudget: Int
+
   mode: String
   effort: String
   display: String
+}
+
+input ReactorPromptCachingInput {
+  mode: String
+  ttl: String
+  anchors: [Int!]
 }
 
 input ReactorProviderRateLimitsInput {
@@ -456,6 +525,10 @@ input ReactorCreateAiModelInput {
   supportedMediaTypes: [String!]
   inputCostPerTokenUsdCents: Float
   outputCostPerTokenUsdCents: Float
+  "Prompt tokens read from the provider's cache. Null: billed at the input cost."
+  cacheHitCostPerTokenUsdCents: Float
+  "Prompt tokens written to the cache. Null: 1.25x the input cost."
+  cacheWriteCostPerTokenUsdCents: Float
   costPerToken: Float
   rpm: Int
   itpm: Int
@@ -463,6 +536,8 @@ input ReactorCreateAiModelInput {
   maxParallelRequests: Int
   sampling: ReactorModelSamplingSupportInput
   thinking: ReactorModelThinkingSupportInput
+  "Null or empty: decided from the provider and the model."
+  promptCaching: ReactorPromptCachingInput
   "Who may use the model, on top of the provider's roles. Empty adds no limit."
   roles: [String!]
   isEnabled: Boolean
@@ -480,6 +555,10 @@ input ReactorUpdateAiModelInput {
   supportedMediaTypes: [String!]
   inputCostPerTokenUsdCents: Float
   outputCostPerTokenUsdCents: Float
+  "Prompt tokens read from the provider's cache. Null: billed at the input cost."
+  cacheHitCostPerTokenUsdCents: Float
+  "Prompt tokens written to the cache. Null: 1.25x the input cost."
+  cacheWriteCostPerTokenUsdCents: Float
   costPerToken: Float
   rpm: Int
   itpm: Int
@@ -487,6 +566,8 @@ input ReactorUpdateAiModelInput {
   maxParallelRequests: Int
   sampling: ReactorModelSamplingSupportInput
   thinking: ReactorModelThinkingSupportInput
+  "Null or empty: decided from the provider and the model."
+  promptCaching: ReactorPromptCachingInput
   "Who may use the model, on top of the provider's roles. Empty adds no limit."
   roles: [String!]
   isEnabled: Boolean
@@ -566,4 +647,22 @@ extend type Mutation {
   Synchronize baseline AI providers from YAML into PostgreSQL database
   """
   ReactorSyncAiProvidersFromYaml(overwrite: Boolean): Any!
+}
+type ReactorThinkingSources { enabled: String effort: String budgetTokens: String automatic: String }
+type ReactorEffectiveThinking {
+  enabled: Boolean
+  effort: String
+  budgetTokens: Int
+  automatic: Boolean
+  source: String!
+  sources: ReactorThinkingSources
+  explanation: String
+}
+
+type ReactorThinkingTurnLock {
+  token: String!
+  acquiredAt: String
+  host: String
+  pid: Int
+  workerInstance: String
 }

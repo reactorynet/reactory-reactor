@@ -1,3 +1,4 @@
+import { isThinkingBindingMessage } from "./thinkingRecovery";
 import { BedrockRuntimeClient, ConverseCommand } from "@aws-sdk/client-bedrock-runtime";
 import { fromNodeProviderChain, fromTemporaryCredentials } from "@aws-sdk/credential-providers";
 import { normalizeAwsConfig, type ProviderAwsConfig } from "../../../ai/providers/provider-auth";
@@ -148,9 +149,7 @@ export function isAwsCredentialError(error: any): boolean {
  */
 export function isThinkingBindingError(error: any): boolean {
   if (`${error?.name ?? ""}` !== "ValidationException" && error?.$metadata?.httpStatusCode !== 400) return false;
-  return /`?(signature|data)`? in `?(redacted_)?thinking`? block|bound to a different conversation/i.test(
-    `${error?.message ?? ""}`,
-  );
+  return isThinkingBindingMessage(error?.message);
 }
 
 /**

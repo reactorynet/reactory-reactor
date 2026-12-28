@@ -1,3 +1,4 @@
+import { PROMPT_DATE_REFERENCE } from '../loader/system-prompt';
 import { ingest } from "@reactory/server-core/utils/io"
 import path from "path";
 import appearance from './appearance';
@@ -156,7 +157,7 @@ const buildSystemPrompt = (userRoles: string[] = ['USER'], availableTools: any[]
   const resourceDescription = buildResourceDescriptions(DATAANALYTICS_RESOURCES);
   
   return lodash.template(DATAANALYTICS_PERSONA_TEXT + '\n\n' + DATAANALYTICS_FEATURES_TEXT)({
-    date: new Date().toISOString(),        
+    date: PROMPT_DATE_REFERENCE,        
     resourceDescription,
     userRole: userRoles.join(', '),
     roleSpecificCapabilities: roleCapabilities

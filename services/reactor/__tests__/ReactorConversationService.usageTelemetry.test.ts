@@ -143,6 +143,42 @@ describe("ReactorConversationService - usage telemetry on processAIResponse", ()
     );
   });
 
+  it("reports the prompt-cache split to the ledger, the metrics and the log", async () => {
+    const response = build({
+      usage: {
+        promptTokens: 1000, completionTokens: 20, totalTokens: 1020,
+        cacheHitTokens: 800, cacheMissTokens: 200, cacheWriteTokens: 150,
+      },
+    });
+
+    await service.processAIResponse(response, conversation, "hi", StreamingMode.NONE);
+
+    const [payload] = recordUsage.mock.calls[0];
+    expect(payload).toMatchObject({ cacheHitTokens: 800, cacheMissTokens: 200, cacheWriteTokens: 150 });
+
+    const cacheMetrics = service.context.telemetry.increment.mock.calls
+      .filter(([name]: [string]) => name === "reactor_prompt_cache_tokens_total")
+      .map(([, count, attributes]: [string, number, any]) => [attributes.type, count]);
+    // The three parts add up to the prompt, so none of it is counted twice.
+    expect(cacheMetrics).toEqual([["read", 800], ["write", 150], ["uncached", 50]]);
+
+    expect(service.sessionLog).toHaveBeenCalledWith(
+      "debug", "Prompt cache usage",
+      expect.objectContaining({ read: 800, written: 150, uncached: 50, hitRate: 0.8 }),
+      expect.anything(), expect.anything(),
+    );
+  });
+
+  it("reports no cache metric when the provider gave no split", async () => {
+    await service.processAIResponse(build(), conversation, "hi", StreamingMode.NONE);
+
+    expect(service.context.telemetry.increment).not.toHaveBeenCalledWith(
+      "reactor_prompt_cache_tokens_total", expect.anything(), expect.anything(),
+    );
+    const [payload] = recordUsage.mock.calls[0];
+    expect(payload.cacheWriteTokens).toBeNull();
+  });
+
   it("does not record a tool-call histogram when the turn made no tool calls", async () => {
     const response = build();
     response.choices[0].message.tool_calls = [];

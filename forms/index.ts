@@ -24,6 +24,7 @@ import AiModelCreateForm from "./aiModels/create";
 import ReactorAgentGitCommitForm from "./AgentGitCommit";
 import UsageDashboardForm from "./UsageDashboard";
 import UserBudgetAdminForm from "./UserBudgetAdmin";
+import { ToolsGridForm, ToolEditForm } from "./tools";
 
 export default [
   GraphExplorerForm,
@@ -52,4 +53,6 @@ export default [
   UsageDashboardForm,
   UserBudgetAdminForm,
   ExternalSourcesForm,
+  ToolsGridForm,
+  ToolEditForm,
 ];

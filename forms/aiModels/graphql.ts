@@ -23,6 +23,8 @@ const modelsQuery: Reactory.Forms.IReactoryFormQuery = {
         outputCostPerToken
         inputCostPerTokenUsdCents
         outputCostPerTokenUsdCents
+        cacheHitCostPerTokenUsdCents
+        cacheWriteCostPerTokenUsdCents
         rpm
         itpm
         otpm
@@ -38,7 +40,9 @@ const modelsQuery: Reactory.Forms.IReactoryFormQuery = {
           topP
           topK
         }
+        promptCaching { mode ttl anchors }
         thinking {
+          supported canDisable control levels budgetMin budgetMax budgetStep supportsAutoBudget defaultEnabled defaultBudget
           mode
           effort
           display
@@ -86,6 +90,8 @@ const graphql: Reactory.Forms.IFormGraphDefinition = {
         'formData.supportsStreaming': 'input.supportsStreaming',
         'formData.inputCostPerTokenUsdCents': 'input.inputCostPerTokenUsdCents',
         'formData.outputCostPerTokenUsdCents': 'input.outputCostPerTokenUsdCents',
+        'formData.cacheHitCostPerTokenUsdCents': 'input.cacheHitCostPerTokenUsdCents',
+        'formData.cacheWriteCostPerTokenUsdCents': 'input.cacheWriteCostPerTokenUsdCents',
         'formData.rpm': 'input.rpm',
         'formData.itpm': 'input.itpm',
         'formData.otpm': 'input.otpm',
@@ -117,6 +123,8 @@ const graphql: Reactory.Forms.IFormGraphDefinition = {
         'formData.supportsStreaming': 'input.supportsStreaming',
         'formData.inputCostPerTokenUsdCents': 'input.inputCostPerTokenUsdCents',
         'formData.outputCostPerTokenUsdCents': 'input.outputCostPerTokenUsdCents',
+        'formData.cacheHitCostPerTokenUsdCents': 'input.cacheHitCostPerTokenUsdCents',
+        'formData.cacheWriteCostPerTokenUsdCents': 'input.cacheWriteCostPerTokenUsdCents',
         'formData.rpm': 'input.rpm',
         'formData.itpm': 'input.itpm',
         'formData.otpm': 'input.otpm',

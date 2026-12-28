@@ -6,6 +6,7 @@ import os from 'os';
 import { createHash } from 'crypto';
 import { promises as fs } from 'fs';
 import logger from '@reactory/server-core/logging';
+import Reactory from '@reactorynet/reactory-core';
 import { StreamingMode } from "@reactory/server-modules/reactory-reactor/services/reactor/types/streaming.types";
 import { IReactorConversationsService } from '../../../types/service.types';
 import {
@@ -18,6 +19,77 @@ import {
   FetchMacroProps,
   HttpMacroResult
 } from './types';
+
+/**
+ * HTTP tool roles.
+ *
+ * An HTTP request made from the server is an SSRF surface, so it is not granted by
+ * the plain USER role. Each verb has its own role (`HTTP_TOOL_GET`, …); ADMIN and
+ * DEVELOPER are admitted on every verb, like SHELL-EXEC is for the shell tool.
+ *
+ * `http` and `fetch` take the method as an argument, so their definition admits
+ * every verb role and `HttpMacro` re-checks the verb-specific role at call time.
+ */
+export const HTTP_TOOL_ROLE_BY_METHOD: Record<string, string> = {
+  GET: 'HTTP_TOOL_GET',
+  POST: 'HTTP_TOOL_POST',
+  PUT: 'HTTP_TOOL_PUT',
+  PATCH: 'HTTP_TOOL_PATCH',
+  DELETE: 'HTTP_TOOL_DELETE',
+};
+
+export const HTTP_TOOL_ROLES: string[] = Object.values(HTTP_TOOL_ROLE_BY_METHOD);
+
+export const HTTP_BASE_ROLES: string[] = ['ADMIN', 'DEVELOPER'];
+
+/**
+ * The HTTP verbs a caller may use through the web tools.
+ *
+ * Anything else (HEAD, OPTIONS, a typo, a trailing space) is refused rather than
+ * falling through to `fetch(url, { method })` — an unlisted verb used to skip the
+ * role gate entirely.
+ */
+export const HTTP_ALLOWED_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
+export type HttpVerb = typeof HTTP_ALLOWED_METHODS[number];
+
+/** Normalise a caller-supplied method. Null when it is not an allowed verb. */
+export const normaliseHttpMethod = (method: unknown): HttpVerb | null => {
+  const value = String(method ?? 'GET').trim().toUpperCase();
+  return (HTTP_ALLOWED_METHODS as readonly string[]).includes(value) ? (value as HttpVerb) : null;
+};
+
+export const httpRolesFor = (method: HttpVerb): string[] => [
+  ...HTTP_BASE_ROLES,
+  HTTP_TOOL_ROLE_BY_METHOD[method],
+];
+
+/**
+ * Enforce the verb-specific role. Fails closed: with no role checker there is no
+ * way to authorise the call, so it is refused.
+ */
+export const authoriseHttpVerb = (
+  verb: HttpVerb,
+  context: any,
+): { allowed: boolean; error?: string } => {
+  const role = HTTP_TOOL_ROLE_BY_METHOD[verb];
+  const required = [...HTTP_BASE_ROLES, role];
+  if (!context || typeof context.hasAnyRole !== 'function') {
+    return {
+      allowed: false,
+      error: `Unauthorized: HTTP ${verb} requires a role-checking context (${role} or ADMIN/DEVELOPER).`,
+    };
+  }
+  let permitted = false;
+  try {
+    permitted = context.hasAnyRole(required) === true;
+  } catch {
+    permitted = false;
+  }
+  if (!permitted) {
+    return { allowed: false, error: `Unauthorized: HTTP ${verb} requires the ${role} role (or ADMIN/DEVELOPER).` };
+  }
+  return { allowed: true };
+};
 
 /** Default response size (in characters) above which the body is replaced in `data.content` with a file reference. */
 const DEFAULT_INLINE_THRESHOLD = 20_000;
@@ -244,7 +316,8 @@ const parseStringOptions = (optionsString: string): Record<string, string> => {
  */
 export const HttpMacro: Macro<HttpMacroResult, HttpMacroProps> = async (
   props: HttpMacroProps,
-  state: ChatState): Promise<HttpMacroResult> => {
+  state: ChatState,
+  context?: Reactory.Server.IReactoryContext): Promise<HttpMacroResult> => {
   const startTime = Date.now();
   const {
     url,
@@ -258,7 +331,31 @@ export const HttpMacro: Macro<HttpMacroResult, HttpMacroProps> = async (
     summaryFocus,
     summaryMaxChars = DEFAULT_SUMMARY_MAX_CHARS,
   } = props;
-  
+
+  // Validate and normalise the method FIRST. An unlisted verb used to skip the
+  // role gate below and reach `fetch(url, { method })` unchallenged.
+  const verb = normaliseHttpMethod(method);
+  if (!verb) {
+    return {
+      success: false,
+      error: `Unsupported HTTP method "${method}". Allowed methods: ${HTTP_ALLOWED_METHODS.join(', ')}.`,
+      tool: 'http',
+      params: props
+    };
+  }
+
+  // Verb-specific role check (covers `http` and `fetch`, which take the method as
+  // an argument). Fails closed when no role checker is reachable.
+  const authorisation = authoriseHttpVerb(verb, (state as any)?.context || context);
+  if (!authorisation.allowed) {
+    return {
+      success: false,
+      error: authorisation.error,
+      tool: 'http',
+      params: props
+    };
+  }
+
   if (!url) {
     return {
       success: false,
@@ -281,7 +378,7 @@ export const HttpMacro: Macro<HttpMacroResult, HttpMacroProps> = async (
     }
     
     // Process options
-    let requestInit: RequestInit = { method };
+    let requestInit: RequestInit = { method: verb };
     
     if (options) {
       if (typeof options === 'string') {
@@ -321,7 +418,21 @@ export const HttpMacro: Macro<HttpMacroResult, HttpMacroProps> = async (
         requestInit = { ...requestInit, ...options };
       }
     }
-    
+
+    // The role gate above was decided on `verb`. `options` is caller-controlled, so
+    // it must not be able to change the method afterwards (this used to be a
+    // `GET`-role caller issuing a `DELETE`). Reject rather than silently ignore.
+    const appliedMethod = normaliseHttpMethod((requestInit as any).method);
+    if (!appliedMethod || appliedMethod !== verb) {
+      return {
+        success: false,
+        error: `Request options may not change the HTTP method from ${verb}${appliedMethod ? ` to ${appliedMethod}` : ''}.`,
+        tool: 'http',
+        params: props
+      };
+    }
+    requestInit.method = verb;
+
     const requestStartTime = Date.now();
     const response = await fetch(parsedUrl.href, requestInit);
     const responseTime = Date.now() - requestStartTime;
@@ -397,7 +508,7 @@ export const HttpMacro: Macro<HttpMacroResult, HttpMacroProps> = async (
     const contentIsString = typeof content === 'string';
     const isHtmlBody = contentType.toLowerCase().includes('html');
     const urlHash = shortHash(parsedUrl.href);
-    const methodStem = method.toLowerCase();
+    const methodStem = verb.toLowerCase();
 
     let cachedPath: string | undefined;
     let cachedSize: number | undefined;
@@ -608,29 +719,29 @@ ${summarySection}
 /**
  * HTTP verb-specific macros
  */
-export const GetMacro: Macro<HttpMacroResult, GetMacroProps> = async (props: GetMacroProps, state: ChatState): Promise<HttpMacroResult> => {
+export const GetMacro: Macro<HttpMacroResult, GetMacroProps> = async (props: GetMacroProps, state: ChatState, context?: Reactory.Server.IReactoryContext): Promise<HttpMacroResult> => {
   const { url, format = 'text', options, cacheToWorkspace, inlineThreshold, summarize, summaryPersonaId, summaryFocus, summaryMaxChars } = props;
-  return HttpMacro({ url, method: 'GET', options, returnFormat: format, cacheToWorkspace, inlineThreshold, summarize, summaryPersonaId, summaryFocus, summaryMaxChars }, state);
+  return HttpMacro({ url, method: 'GET', options, returnFormat: format, cacheToWorkspace, inlineThreshold, summarize, summaryPersonaId, summaryFocus, summaryMaxChars }, state, context);
 };
 
-export const PostMacro: Macro<HttpMacroResult, PostMacroProps> = async (props: PostMacroProps, state: ChatState): Promise<HttpMacroResult> => {
+export const PostMacro: Macro<HttpMacroResult, PostMacroProps> = async (props: PostMacroProps, state: ChatState, context?: Reactory.Server.IReactoryContext): Promise<HttpMacroResult> => {
   const { url, format = 'text', options, cacheToWorkspace, inlineThreshold, summarize, summaryPersonaId, summaryFocus, summaryMaxChars } = props;
-  return HttpMacro({ url, method: 'POST', options, returnFormat: format, cacheToWorkspace, inlineThreshold, summarize, summaryPersonaId, summaryFocus, summaryMaxChars }, state);
+  return HttpMacro({ url, method: 'POST', options, returnFormat: format, cacheToWorkspace, inlineThreshold, summarize, summaryPersonaId, summaryFocus, summaryMaxChars }, state, context);
 };
 
-export const PutMacro: Macro<HttpMacroResult, PutMacroProps> = async (props: PutMacroProps, state: ChatState): Promise<HttpMacroResult> => {
+export const PutMacro: Macro<HttpMacroResult, PutMacroProps> = async (props: PutMacroProps, state: ChatState, context?: Reactory.Server.IReactoryContext): Promise<HttpMacroResult> => {
   const { url, format = 'text', options, cacheToWorkspace, inlineThreshold, summarize, summaryPersonaId, summaryFocus, summaryMaxChars } = props;
-  return HttpMacro({ url, method: 'PUT', options, returnFormat: format, cacheToWorkspace, inlineThreshold, summarize, summaryPersonaId, summaryFocus, summaryMaxChars }, state);
+  return HttpMacro({ url, method: 'PUT', options, returnFormat: format, cacheToWorkspace, inlineThreshold, summarize, summaryPersonaId, summaryFocus, summaryMaxChars }, state, context);
 };
 
-export const DeleteMacro: Macro<HttpMacroResult, DeleteMacroProps> = async (props: DeleteMacroProps, state: ChatState): Promise<HttpMacroResult> => {
+export const DeleteMacro: Macro<HttpMacroResult, DeleteMacroProps> = async (props: DeleteMacroProps, state: ChatState, context?: Reactory.Server.IReactoryContext): Promise<HttpMacroResult> => {
   const { url, format = 'text', options, cacheToWorkspace, inlineThreshold, summarize, summaryPersonaId, summaryFocus, summaryMaxChars } = props;
-  return HttpMacro({ url, method: 'DELETE', options, returnFormat: format, cacheToWorkspace, inlineThreshold, summarize, summaryPersonaId, summaryFocus, summaryMaxChars }, state);
+  return HttpMacro({ url, method: 'DELETE', options, returnFormat: format, cacheToWorkspace, inlineThreshold, summarize, summaryPersonaId, summaryFocus, summaryMaxChars }, state, context);
 };
 
-export const PatchMacro: Macro<HttpMacroResult, PatchMacroProps> = async (props: PatchMacroProps, state: ChatState): Promise<HttpMacroResult> => {
+export const PatchMacro: Macro<HttpMacroResult, PatchMacroProps> = async (props: PatchMacroProps, state: ChatState, context?: Reactory.Server.IReactoryContext): Promise<HttpMacroResult> => {
   const { url, format = 'text', options, cacheToWorkspace, inlineThreshold, summarize, summaryPersonaId, summaryFocus, summaryMaxChars } = props;
-  return HttpMacro({ url, method: 'PATCH', options, returnFormat: format, cacheToWorkspace, inlineThreshold, summarize, summaryPersonaId, summaryFocus, summaryMaxChars }, state);
+  return HttpMacro({ url, method: 'PATCH', options, returnFormat: format, cacheToWorkspace, inlineThreshold, summarize, summaryPersonaId, summaryFocus, summaryMaxChars }, state, context);
 };
 
 /**
@@ -638,9 +749,10 @@ export const PatchMacro: Macro<HttpMacroResult, PatchMacroProps> = async (props:
  */
 export const FetchMacro: Macro<HttpMacroResult, FetchMacroProps> = async (
   props: FetchMacroProps,
-  state: ChatState): Promise<HttpMacroResult> => {
+  state: ChatState,
+  context?: Reactory.Server.IReactoryContext): Promise<HttpMacroResult> => {
   const { url, requestInit, returnFormat = 'text', cacheToWorkspace, inlineThreshold, summarize, summaryPersonaId, summaryFocus, summaryMaxChars } = props;
-  return HttpMacro({ url, method: requestInit?.method || 'GET', options: requestInit, returnFormat, cacheToWorkspace, inlineThreshold, summarize, summaryPersonaId, summaryFocus, summaryMaxChars }, state);
+  return HttpMacro({ url, method: requestInit?.method || 'GET', options: requestInit, returnFormat, cacheToWorkspace, inlineThreshold, summarize, summaryPersonaId, summaryFocus, summaryMaxChars }, state, context);
 };
 
 /**
@@ -687,10 +799,11 @@ export const HttpMacroRegistry: MacroComponentDefinition<typeof HttpMacro> = {
   description: 'A base macro for HTTP requests with structured results and metadata',
   features: [],
   stem: 'http',
-  roles: ['USER'],
+  roles: [...HTTP_BASE_ROLES, ...HTTP_TOOL_ROLES],
   tags: ['http', 'fetch', 'url', 'api'],
   tools: [{
     type: "function",
+    roles: [...HTTP_BASE_ROLES, ...HTTP_TOOL_ROLES],
     function: {
       name: "http",
       description: "Make an HTTP request with comprehensive response metadata. Large response bodies are cached to the agent's session workspace; set `summarize: true` for HTML responses to spawn a child summarizer session and return a concise summary instead of the raw body.",
@@ -704,6 +817,7 @@ export const HttpMacroRegistry: MacroComponentDefinition<typeof HttpMacro> = {
           },
           method: {
             type: "string",
+            enum: [...HTTP_ALLOWED_METHODS],
             description: "The HTTP method to use"
           },
           options: {
@@ -730,10 +844,11 @@ export const GetMacroRegistry: MacroComponentDefinition<typeof GetMacro> = {
   description: 'A macro for HTTP GET requests with structured results and metadata',
   features: [],
   stem: 'get',
-  roles: ['USER'],
+  roles: httpRolesFor('GET'),
   tags: ['http', 'get', 'url', 'api'],
   tools: [{
     type: "function",
+    roles: httpRolesFor('GET'),
     function: {
       name: "get",
       description: "Make an HTTP GET request with comprehensive response metadata. Large response bodies are cached to the agent's session workspace; set `summarize: true` for HTML responses to spawn a child summarizer session and return a concise summary instead of the raw body.",
@@ -766,13 +881,14 @@ export const PostMacroRegistry: MacroComponentDefinition<typeof PostMacro> = {
   name: 'post',
   version: '1.0.0',
   component: PostMacro,
-  roles: ['USER'],
+  roles: httpRolesFor('POST'),
   description: 'A macro for HTTP POST requests with structured results and metadata',
   features: [],
   stem: 'post',
   tags: ['http', 'post', 'url', 'api'],
   tools: [{
     type: "function",
+    roles: httpRolesFor('POST'),
     function: {
       name: "post",
       description: "Make an HTTP POST request with comprehensive response metadata. Large response bodies are cached to the agent's session workspace; set `summarize: true` for HTML responses to spawn a child summarizer session and return a concise summary instead of the raw body.",
@@ -806,12 +922,13 @@ export const PutMacroRegistry: MacroComponentDefinition<typeof PutMacro> = {
   version: '1.0.0',
   component: PutMacro,
   description: 'A macro for HTTP PUT requests with structured results and metadata',
-  roles: ['USER'],
+  roles: httpRolesFor('PUT'),
   features: [],
   stem: 'put',
   tags: ['http', 'put', 'url', 'api'],
   tools: [{
     type: "function",
+    roles: httpRolesFor('PUT'),
     function: {
       name: "put",
       description: "Make an HTTP PUT request with comprehensive response metadata. Large response bodies are cached to the agent's session workspace; set `summarize: true` for HTML responses to spawn a child summarizer session and return a concise summary instead of the raw body.",
@@ -845,12 +962,13 @@ export const DeleteMacroRegistry: MacroComponentDefinition<typeof DeleteMacro> =
   version: '1.0.0',
   component: DeleteMacro,
   description: 'A macro for HTTP DELETE requests with structured results and metadata',
-  roles: ['USER'],
+  roles: httpRolesFor('DELETE'),
   features: [],
   stem: 'delete',
   tags: ['http', 'delete', 'url', 'api'],
   tools: [{
     type: "function",
+    roles: httpRolesFor('DELETE'),
     function: {
       name: "delete",
       description: "Make an HTTP DELETE request with comprehensive response metadata. Large response bodies are cached to the agent's session workspace; set `summarize: true` for HTML responses to spawn a child summarizer session and return a concise summary instead of the raw body.",
@@ -884,12 +1002,13 @@ export const PatchMacroRegistry: MacroComponentDefinition<typeof PatchMacro> = {
   version: '1.0.0',
   component: PatchMacro,
   description: 'A macro for HTTP PATCH requests with structured results and metadata',
-  roles: ['USER'],
+  roles: httpRolesFor('PATCH'),
   features: [],
   stem: 'patch',
   tags: ['http', 'patch', 'url', 'api'],
   tools: [{
     type: "function",
+    roles: httpRolesFor('PATCH'),
     function: {
       name: "patch",
       description: "Make an HTTP PATCH request with comprehensive response metadata. Large response bodies are cached to the agent's session workspace; set `summarize: true` for HTML responses to spawn a child summarizer session and return a concise summary instead of the raw body.",
@@ -925,10 +1044,11 @@ export const FetchMacroRegistry: MacroComponentDefinition<typeof FetchMacro> = {
   description: 'Legacy fetch macro for backward compatibility with structured results and metadata',
   features: [],
   stem: 'fetch',
-  roles: ['USER'],
+  roles: [...HTTP_BASE_ROLES, ...HTTP_TOOL_ROLES],
   tags: ['http', 'fetch', 'url', 'api'],
   tools: [{
     type: "function",
+    roles: [...HTTP_BASE_ROLES, ...HTTP_TOOL_ROLES],
     function: {
       name: "fetch",
       description: "Legacy fetch macro for HTTP requests with comprehensive response metadata. Large response bodies are cached to the agent's session workspace; set `summarize: true` for HTML responses to spawn a child summarizer session and return a concise summary instead of the raw body.",

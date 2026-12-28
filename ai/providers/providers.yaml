@@ -7,12 +7,28 @@
 #
 # Pricing and limits metadata fields:
 # - inputCostPerTokenUsdCents / outputCostPerTokenUsdCents: USD cents per token
+# - cacheHitCostPerTokenUsdCents: prompt tokens read from the provider's cache.
+#   Left out: billed at the input rate
+# - cacheWriteCostPerTokenUsdCents: prompt tokens written to the cache.
+#   Left out: 1.25x the input rate
 # - rpm: requests per minute
 # - itpm: input tokens per minute
 # - otpm: output tokens per minute
 #
 # Note: Several providers expose account/tier specific limits only.
 # For those models, values are null and should be resolved at runtime from provider dashboards.
+#
+# promptCaching (optional, on a provider or a model; the model wins field by field):
+#   promptCaching:
+#     mode: auto    # auto (default) | explicit | implicit | off
+#     ttl: 5m       # 5m (default) | 1h, Claude only; a 1h write costs 2x input instead of 1.25x
+#     anchors: [300000, 600000]  # prompt sizes that get a fixed marker in a long conversation;
+#                               # this is the default for models with 500k context or more
+# auto sends cache fields where the provider and model are known to accept them: Anthropic, Claude,
+# Nova and Ergo on Bedrock, OpenAI and xAI. Gemini and DeepSeek cache on their own. Use explicit
+# for a Claude model behind a Bedrock inference profile ARN, or for an OpenAI-compatible endpoint
+# that accepts prompt_cache_key, and off for an endpoint that refuses the fields. On Ollama, ttl
+# sets how long the model stays loaded. REACTOR_PROMPT_CACHING=off turns caching off for the whole server.
 #
 # providerType: the integration type, stored on the DB entity when seeded
 # (defaults to the lowercased id, so always set it explicitly). It must be one of
@@ -85,6 +101,7 @@ providers:
         otpm: null
         inputCostPerTokenUsdCents: 0.00025
         outputCostPerTokenUsdCents: 0.0015
+        cacheHitCostPerTokenUsdCents: 0.000025
         supportsStreaming: true
         supportedTools:
           - function-calling
@@ -105,6 +122,7 @@ providers:
         otpm: null
         inputCostPerTokenUsdCents: 0.000075
         outputCostPerTokenUsdCents: 0.00045
+        cacheHitCostPerTokenUsdCents: 0.0000075
         supportsStreaming: true
         supportedTools:
           - function-calling
@@ -124,6 +142,7 @@ providers:
         otpm: null
         inputCostPerTokenUsdCents: 0.00002
         outputCostPerTokenUsdCents: 0.000125
+        cacheHitCostPerTokenUsdCents: 0.000002
         supportsStreaming: true
         supportedTools:
           - function-calling
@@ -732,6 +751,7 @@ providers:
         otpm: null
         inputCostPerTokenUsdCents: 0.0002
         outputCostPerTokenUsdCents: 0.0012
+        cacheHitCostPerTokenUsdCents: 0.00002
         supportsStreaming: true
         supportedTools:
           - function-calling
@@ -754,6 +774,7 @@ providers:
         otpm: null
         inputCostPerTokenUsdCents: 0.00005
         outputCostPerTokenUsdCents: 0.0003
+        cacheHitCostPerTokenUsdCents: 0.000005
         supportsStreaming: true
         supportedTools:
           - function-calling
@@ -776,6 +797,7 @@ providers:
         otpm: null
         inputCostPerTokenUsdCents: 0.000025
         outputCostPerTokenUsdCents: 0.00015
+        cacheHitCostPerTokenUsdCents: 0.0000025
         supportsStreaming: true
         supportedTools:
           - function-calling
@@ -798,6 +820,7 @@ providers:
         otpm: null
         inputCostPerTokenUsdCents: 0.000125
         outputCostPerTokenUsdCents: 0.001
+        cacheHitCostPerTokenUsdCents: 0.0000125
         supportsStreaming: true
         supportedTools:
           - function-calling
@@ -820,6 +843,7 @@ providers:
         otpm: null
         inputCostPerTokenUsdCents: 0.00003
         outputCostPerTokenUsdCents: 0.00025
+        cacheHitCostPerTokenUsdCents: 0.000003
         supportsStreaming: true
         supportedTools:
           - function-calling
@@ -1140,6 +1164,8 @@ providers:
         otpm: 8000
         inputCostPerTokenUsdCents: 0.001
         outputCostPerTokenUsdCents: 0.005
+        cacheHitCostPerTokenUsdCents: 0.0001
+        cacheWriteCostPerTokenUsdCents: 0.00125
         supportsStreaming: true
         supportedTools:
           - function-calling
@@ -1171,6 +1197,8 @@ providers:
         otpm: 8000
         inputCostPerTokenUsdCents: 0.0005
         outputCostPerTokenUsdCents: 0.0025
+        cacheHitCostPerTokenUsdCents: 0.00005
+        cacheWriteCostPerTokenUsdCents: 0.000625
         supportsStreaming: true
         supportedTools:
           - function-calling
@@ -1202,6 +1230,8 @@ providers:
         otpm: 8000
         inputCostPerTokenUsdCents: 0.0005
         outputCostPerTokenUsdCents: 0.0025
+        cacheHitCostPerTokenUsdCents: 0.00005
+        cacheWriteCostPerTokenUsdCents: 0.000625
         supportsStreaming: true
         supportedTools:
           - function-calling
@@ -1266,6 +1296,8 @@ providers:
         otpm: 8000
         inputCostPerTokenUsdCents: 0.0003
         outputCostPerTokenUsdCents: 0.0015
+        cacheHitCostPerTokenUsdCents: 0.00003
+        cacheWriteCostPerTokenUsdCents: 0.000375
         supportsStreaming: true
         supportedTools:
           - function-calling
@@ -1297,6 +1329,8 @@ providers:
         otpm: 10000
         inputCostPerTokenUsdCents: 0.0001
         outputCostPerTokenUsdCents: 0.0005
+        cacheHitCostPerTokenUsdCents: 0.00001
+        cacheWriteCostPerTokenUsdCents: 0.000125
         supportsStreaming: true
         supportedTools:
           - function-calling
@@ -1335,7 +1369,7 @@ providers:
           - reasoning
           - image-understanding
           - structured-output
-        contextLength: 200000
+        contextLength: 1000000
         maxOutputTokens: 64000
         sampling:
           temperature: false
@@ -1358,7 +1392,7 @@ providers:
           - reasoning
           - image-understanding
           - structured-output
-        contextLength: 200000
+        contextLength: 1000000
         maxOutputTokens: 64000
         sampling:
           temperature: false

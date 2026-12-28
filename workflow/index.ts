@@ -43,6 +43,9 @@ const REACTOR_YAML_WORKFLOWS: IReactorYamlWorkflow[] = [
   { nameSpace: 'reactor', name: 'CatalogProjectGraph', filename: 'CatalogProjectGraph.yaml', version: '1.0.0' },
   { nameSpace: 'reactor', name: 'SyncExternalSources', filename: 'SyncExternalSources.yaml', version: '1.0.0' },
   { nameSpace: 'reactor', name: 'GraphExplore', filename: 'GraphExplore.yaml', version: '1.0.0' },
+  // Sample mobile workflow: boots an iPhone simulator, ensures the browser is
+  // installed, launches it and opens google.com (mobile_* steps, PR #123).
+  { nameSpace: 'reactor', name: 'MobileChromeSmoke', filename: 'MobileChromeSmoke.yaml', version: '1.0.0' },
   { nameSpace: 'reactor', name: 'ProcessConversationWorkflow', filename: 'ProcessConversationWorkflow.yaml', version: '1.0.0' },
 
   // ── Durable agent continuation (REACTORY-302016408) ────────────────────────
@@ -66,7 +69,7 @@ const REACTOR_YAML_WORKFLOWS: IReactorYamlWorkflow[] = [
   // Ships with the reactor module because the pipeline is an AI capability, even
   // though it uses the `core` workflow namespace alongside the Support triage /
   // escalation workflows it plugs into.
-  { nameSpace: 'core', name: 'ProcessAITicket', filename: 'ProcessAITicket.yaml', version: '1.4.8' },
+  { nameSpace: 'core', name: 'ProcessAITicket', filename: 'ProcessAITicket.yaml', version: '1.4.9' },
   { nameSpace: 'core', name: 'DispatchAITickets', filename: 'DispatchAITickets.yaml', version: '1.0.0' },
   { nameSpace: 'core', name: 'RequestAIRouting', filename: 'RequestAIRouting.yaml', version: '1.0.0' },
 

@@ -1,3 +1,4 @@
+import { validateFinalThinkingPayload } from '../thinking';
 import Reactory from "@reactorynet/reactory-core";
 import { service } from "@reactory/server-core/application/decorators/service";
 import {
@@ -39,6 +40,10 @@ import AIProviderBase from "./AIProviderBase";
 import { AIProviderError } from "./AIProviderError";
 import { findRegistryProvider } from "./registryEndpoint";
 import { orderToolResultsAfterCalls } from "./toolResultOrder";
+import { sendWithThinkingRecovery } from "./thinkingRecovery";
+import { placeFileContents } from "./sessionFiles";
+import { completeToolIds } from "./toolIds";
+import { bedrockMarker, sortByName } from "../promptCache";
 import { BedrockTextSplitter, writesInlineThinkingTags } from "./bedrockTextSplitter";
 import {
   describeBedrockError,
@@ -165,6 +170,10 @@ interface TurnUsage {
   completionTokens: number;
   cacheHitTokens: number;
   cacheMissTokens: number;
+  /** The part of `cacheMissTokens` that was written to the cache. */
+  cacheWriteTokens: number;
+  /** The part of `cacheWriteTokens` with a one-hour lifetime. */
+  cacheLongWriteTokens: number;
   /** Prompt + completion of the LAST request: the conversation's size, not a sum. */
   contextTokens: number;
 }
@@ -223,6 +232,11 @@ class AWSBedrockService extends AIProviderBase {
   constructor(props: any, context: Reactory.Server.IReactoryContext) {
     super(props, context);
     this.streamingMode = props.streamingMode || StreamingMode.NONE;
+  }
+
+  /** Requests name the persona's model (see `initializeClient`), not the conversation's. */
+  public get requestModelId(): string | undefined {
+    return this.modelId;
   }
 
   async getStreamingCapabilities(): Promise<AIStreamingCapabilities> {
@@ -354,15 +368,16 @@ class AWSBedrockService extends AIProviderBase {
   }
 
   /**
-   * Files attached to the session (images and documents) as Converse blocks,
-   * added to the latest user turn.
+   * Session files (images and documents) as Converse blocks. A document without a
+   * usable name is numbered by its place in the session, so the name is the same
+   * in every request.
    */
-  private getFileContentBlocksForSession(): ContentBlock[] {
+  private fileContentBlocks(files: any[]): ContentBlock[] {
     const blocks: ContentBlock[] = [];
-    const files = this.chatState?.files;
-    if (!Array.isArray(files)) return blocks;
+    const attached: any[] = Array.isArray(this.chatState?.files) ? this.chatState.files : [];
 
-    files.forEach((f: any, index: number) => {
+    files.forEach((f: any) => {
+      const index = attached.indexOf(f);
       const filePath = f?.path || f?.location;
       if (!filePath || typeof filePath !== "string") return;
       const mimeType = `${f.mimetype || (filePath.endsWith(".pdf") ? "application/pdf" : "")}`.toLowerCase();
@@ -428,10 +443,10 @@ class AWSBedrockService extends AIProviderBase {
    *   conversation to start with a user turn and to alternate.
    */
   private convertHistoryToConverseFormat(history: ReactorConversationHistoryItem[]): Message[] {
-    history = orderToolResultsAfterCalls(history);
+    history = completeToolIds(orderToolResultsAfterCalls(history));
     const messages: Message[] = [];
     const seenToolResultIds = new Set<string>();
-    const lastUserMsgIdx = history.map((m) => m?.role).lastIndexOf("user");
+    const { byMessage: filesByMessage } = placeFileContents(history, this.chatState?.files);
 
     for (let idx = 0; idx < history.length; idx++) {
       const msg = history[idx];
@@ -447,7 +462,7 @@ class AWSBedrockService extends AIProviderBase {
           const rawArgs = toolCall.function?.arguments ?? toolCall.arguments ?? {};
           blocks.push({
             toolUse: {
-              toolUseId: toolCall.id || toolCall.tool_call_id || new ObjectId().toHexString(),
+              toolUseId: toolCall.id || toolCall.tool_call_id,
               name,
               input: typeof rawArgs === "string" ? this.safeParseJSON(rawArgs || "{}") : rawArgs,
             },
@@ -489,8 +504,8 @@ class AWSBedrockService extends AIProviderBase {
       }
 
       let blocks = this.toConverseContentBlocks(msg.content);
-      if (idx === lastUserMsgIdx) {
-        blocks = [...blocks, ...this.getFileContentBlocksForSession()];
+      if (filesByMessage.has(idx)) {
+        blocks = [...blocks, ...this.fileContentBlocks(filesByMessage.get(idx)!)];
       }
       if (blocks.length > 0) messages.push({ role: "user", content: blocks });
     }
@@ -567,72 +582,18 @@ class AWSBedrockService extends AIProviderBase {
       .filter((msg) => (msg.content || []).length > 0);
   }
 
-  /**
-   * Removes reasoning blocks in place, from the assistant turns before the latest user turn
-   * ("earlier") or from every turn ("all"). The latest user turn is the last user message with
-   * something other than tool results: the turns after it are the current tool round. True when
-   * it removed a block.
-   */
-  private removeReasoningInPlace(messages: Message[], scope: "earlier" | "all"): boolean {
-    let end = messages.length;
-    if (scope === "earlier") {
-      end = 0;
-      for (let i = messages.length - 1; i >= 0; i--) {
-        const msg = messages[i];
-        if (msg.role === "user" && (msg.content || []).some((b: any) => !b?.toolResult)) {
-          end = i;
-          break;
-        }
-      }
-    }
-    let removed = false;
-    for (let i = 0; i < end; i++) {
-      const msg = messages[i];
-      if (msg.role !== "assistant") continue;
-      const content = (msg.content || []).filter((b: any) => !b?.reasoningContent);
-      if (content.length !== (msg.content || []).length) {
-        messages[i] = { ...msg, content };
-        removed = true;
-      }
-    }
-    return removed;
-  }
-
-  /**
-   * Sends a request built from `messages`, recovering from a refused thinking block.
-   *
-   * Claude's thinking blocks are bound to the conversation that produced them: the system
-   * prompt, the tools and every message before the block. When that prefix changed since (an
-   * edited or added earlier turn, attachments that moved to the latest turn, a compaction, a
-   * new persona prompt), Bedrock refuses the request before any output. Removing a leading run
-   * of thinking blocks keeps the rest valid, so this retries without the earlier turns'
-   * reasoning, and then without any. The removal is made in `messages` itself, so later rounds
-   * of a tool loop send what was accepted.
-   */
-  private async sendWithThinkingRecovery<T>(messages: Message[], send: () => Promise<T>): Promise<T> {
-    try {
-      return await send();
-    } catch (error) {
-      if (!isThinkingBindingError(error)) throw error;
-      let refused: any = error;
-      for (const scope of ["earlier", "all"] as const) {
-        if (!this.removeReasoningInPlace(messages, scope)) continue;
-        this.context.warn(
-          `Amazon Bedrock refused replayed thinking blocks; retrying without the reasoning of ${
-            scope === "earlier" ? "earlier turns" : "any turn"
-          }`,
-          { error: refused?.message, modelId: this.modelId, conversationId: this.chatState?.id },
-          "AWSBedrockService.sendWithThinkingRecovery",
-        );
-        try {
-          return await send();
-        } catch (retryError) {
-          if (!isThinkingBindingError(retryError)) throw retryError;
-          refused = retryError;
-        }
-      }
-      throw refused;
-    }
+  /** Sends a request built from `messages`, with the recoveries a refused request allows. */
+  private sendRequest<T>(messages: Message[], send: () => Promise<T>): Promise<T> {
+    return sendWithThinkingRecovery(messages, () => this.sendWithMarkerFallback(send), {
+      isBindingError: isThinkingBindingError,
+      isThinking: (block) => !!block?.reasoningContent,
+      isToolResult: (block) => !!block?.toolResult,
+      onRetry: (omitted, error) => this.context.warn(
+        `Amazon Bedrock refused replayed thinking blocks; retrying without the reasoning of ${omitted}`,
+        { error: error?.message, modelId: this.modelId, conversationId: this.chatState?.id },
+        "AWSBedrockService.sendRequest",
+      ),
+    });
   }
 
   /**
@@ -673,7 +634,7 @@ class AWSBedrockService extends AIProviderBase {
         },
       } as Tool);
     }
-    return result;
+    return sortByName(result, (tool: any) => tool.toolSpec.name);
   }
 
   // ---------------------------------------------------------------------------
@@ -718,9 +679,15 @@ class AWSBedrockService extends AIProviderBase {
     persona: IAIPersona,
     maxTokens: number,
     forcedTool: boolean,
+    providerConfig?: ReactorProviderConfig,
   ): Record<string, any> | undefined {
+    if (providerConfig?.resolvedThinking) {
+      if (forcedTool && providerConfig.resolvedThinking.thinking && providerConfig.resolvedThinking.thinking.type !== 'disabled') throw new Error('Thinking conflicts with forced tool selection');
+      return providerConfig.resolvedThinking.thinking?.type === 'disabled' ? undefined : providerConfig.resolvedThinking;
+    }
     if (!this.isAnthropicModel() || forcedTool || persona.modelConfig?.enableThinking === false) return undefined;
-    const thinking = resolveThinkingSupport(this.findModelConfig());
+    const thinking = providerConfig?.modelThinking ?? resolveThinkingSupport(this.findModelConfig());
+    if (providerConfig?.modelThinking?.supported === false) return undefined;
     if (thinking.mode === "adaptive") {
       return {
         thinking: { type: "adaptive", ...(thinking.display ? { display: thinking.display } : {}) },
@@ -758,7 +725,7 @@ class AWSBedrockService extends AIProviderBase {
       (this.isAnthropicModel() ? DEFAULT_ANTHROPIC_MAX_TOKENS : DEFAULT_MAX_TOKENS);
 
     const forcedTool = !!augmented.toolChoice && !("auto" in (augmented.toolChoice as any));
-    const thinkingFields = this.resolveThinkingFields(persona, maxTokens, forcedTool);
+    const thinkingFields = this.resolveThinkingFields(persona, maxTokens, forcedTool, providerConfig);
 
     let outbound = thinkingFields ? messages : this.stripReasoningBlocks(messages);
     if (tools.length === 0) outbound = this.flattenToolBlocks(outbound);
@@ -772,9 +739,9 @@ class AWSBedrockService extends AIProviderBase {
     // Compaction summaries are `system` turns, which the history conversion drops because Converse
     // takes the system prompt as a request field. Without this the model never saw a summary.
     const systemText = withCompactionSummaries(this.createSystemPrompt(persona).content, this.chatState?.history);
-    const additional = { ...(thinkingFields || {}), ...(augmented.additionalModelRequestFields || {}) };
+    const additional = { ...(thinkingFields || {}), ...(augmented.additionalModelRequestFields || {}), ...(providerConfig?.resolvedThinking || {}) };
 
-    return {
+    const input: ConverseCommandInput = {
       modelId: this.modelId,
       messages: outbound,
       ...(systemText && `${systemText}`.trim() ? { system: [{ text: `${systemText}` }] } : {}),
@@ -784,6 +751,45 @@ class AWSBedrockService extends AIProviderBase {
         : {}),
       ...(Object.keys(additional).length > 0 ? { additionalModelRequestFields: additional } : {}),
     };
+    this.markPromptCache(input, persona);
+    validateFinalThinkingPayload('bedrock', input, this.modelId);
+    return input;
+  }
+
+  /**
+   * Adds the cache points. The static one ends the part of the system prompt that every
+   * conversation shares. On Claude, tools come before it in the prompt, so it covers them too.
+   */
+  private markPromptCache(input: ConverseCommandInput, persona: IAIPersona): void {
+    const caching = this.promptCaching;
+    if (!caching || !this.marksPromptCache) return;
+    const marker = bedrockMarker(caching.dialect === "bedrock-claude" ? caching.ttl : "5m");
+    const { stable, session } = this.systemSections(persona);
+    if (stable) {
+      input.system = [{ text: stable }, marker, ...(session ? [{ text: session }] : [])];
+    }
+    const markTools = caching.dialect === "bedrock-system-tools" || (caching.dialect === "bedrock-claude" && !stable);
+    if (markTools && input.toolConfig?.tools?.length) {
+      input.toolConfig = { ...input.toolConfig, tools: [...input.toolConfig.tools, marker as Tool] };
+    }
+    if (caching.dialect !== "bedrock-claude") return;
+
+    const head = [input.toolConfig?.tools, input.system];
+    const headMarkers = head.flatMap((part: any) => part || []).filter((block: any) => block?.cachePoint).length;
+    const messages = input.messages || [];
+    const markers = this.planMessageMarkers(messages, head, headMarkers, {
+      cacheable: (block) => !block?.reasoningContent && !(typeof block?.text === "string" && !block.text.trim()),
+    });
+    if (markers.length === 0) return;
+    // The caller keeps `messages` for the next round of a tool loop, so only copies are marked.
+    // Going backwards keeps the positions of the markers still to be placed.
+    const marked = [...messages];
+    for (const { message, block, ttl } of [...markers].reverse()) {
+      const content = [...(marked[message].content || [])];
+      content.splice(block + 1, 0, bedrockMarker(ttl) as ContentBlock);
+      marked[message] = { ...marked[message], content };
+    }
+    input.messages = marked;
   }
 
   // ---------------------------------------------------------------------------
@@ -801,6 +807,10 @@ class AWSBedrockService extends AIProviderBase {
       completionTokens,
       cacheHitTokens: cacheRead,
       cacheMissTokens: input + cacheWrite,
+      cacheWriteTokens: cacheWrite,
+      cacheLongWriteTokens: (usage?.cacheDetails || [])
+        .filter((detail: any) => detail?.ttl === "1h")
+        .reduce((sum: number, detail: any) => sum + (detail.inputTokens || 0), 0),
       contextTokens: promptTokens + completionTokens,
     };
   }
@@ -869,7 +879,7 @@ class AWSBedrockService extends AIProviderBase {
     maxToolIterations: number;
     usage: TurnUsage;
   }> {
-    const usage: TurnUsage = { promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0, contextTokens: 0 };
+    const usage: TurnUsage = { promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0, cacheWriteTokens: 0, cacheLongWriteTokens: 0, contextTokens: 0 };
     // Only calls that actually ran: not the structured-output schema tool, and
     // not a call in a final response that stopped for another reason.
     const allToolCalls: ToolCall[] = [];
@@ -883,7 +893,7 @@ class AWSBedrockService extends AIProviderBase {
 
     for (let iteration = 0; iteration < maxToolIterations; iteration++) {
       iterations = iteration + 1;
-      const response: ConverseCommandOutput = await this.sendWithThinkingRecovery(messages, () =>
+      const response: ConverseCommandOutput = await this.sendRequest(messages, async () =>
         this.bedrockClient.send(new ConverseCommand(this.buildConverseInput(messages, persona, providerConfig))),
       );
 
@@ -892,8 +902,11 @@ class AWSBedrockService extends AIProviderBase {
       usage.completionTokens += turn.completionTokens;
       usage.cacheHitTokens += turn.cacheHitTokens;
       usage.cacheMissTokens += turn.cacheMissTokens;
+      usage.cacheWriteTokens += turn.cacheWriteTokens;
+      usage.cacheLongWriteTokens += turn.cacheLongWriteTokens;
       // Each round re-sends the whole history, so the last request is the conversation's size.
       usage.contextTokens = turn.contextTokens;
+      this.recordPromptCache(turn);
 
       const content = response.output?.message?.content || [];
       for (const b of content) {
@@ -1010,7 +1023,7 @@ class AWSBedrockService extends AIProviderBase {
       });
     }
 
-    const response = await this.sendWithThinkingRecovery(messages, () => {
+    const response = await this.sendRequest(messages, async () => {
       const input: ConverseStreamCommandInput = this.buildConverseInput(messages, persona, providerConfig);
       return this.bedrockClient.send(new ConverseStreamCommand(input));
     });
@@ -1019,7 +1032,7 @@ class AWSBedrockService extends AIProviderBase {
     let text = "";
     let reasoning = "";
     let finishReason = "end_turn";
-    let usage: TurnUsage = { promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0, contextTokens: 0 };
+    let usage: TurnUsage = { promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0, cacheWriteTokens: 0, cacheLongWriteTokens: 0, contextTokens: 0 };
     const toolCalls: ToolCall[] = [];
     const thinkingBlocks: any[] = [];
     const blocks = new Map<number, { kind: "text" | "tool" | "reasoning"; id?: string; name?: string; json: string; reasoning: string; signature?: string; redacted?: string }>();
@@ -1106,6 +1119,7 @@ class AWSBedrockService extends AIProviderBase {
         finishReason = event.messageStop.stopReason || finishReason;
       } else if (event.metadata?.usage) {
         usage = this.readUsage(event.metadata.usage);
+        this.recordPromptCache(usage);
       } else {
         const failure =
           event.internalServerException ||
@@ -1183,6 +1197,8 @@ class AWSBedrockService extends AIProviderBase {
       totalTokens: usage.promptTokens + usage.completionTokens,
       cacheHitTokens: usage.cacheHitTokens,
       cacheMissTokens: usage.cacheMissTokens,
+      cacheWriteTokens: usage.cacheWriteTokens,
+      ...(usage.cacheLongWriteTokens > 0 ? { cacheLongWriteTokens: usage.cacheLongWriteTokens } : {}),
       ...(usage.contextTokens > 0 ? { contextTokens: usage.contextTokens } : {}),
     };
   }

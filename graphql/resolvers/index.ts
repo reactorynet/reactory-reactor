@@ -13,6 +13,7 @@ import ReactorProviderAuth from './ReactorProviderAuth';
 import ReactorAIUsage from './ReactorAIUsage';
 import ReactorContinuation from './ReactorContinuation';
 import ReactorProgramme from './ReactorProgramme';
+import ReactorToolConfig from './ReactorToolConfig';
 
 export default mergeGraphResolver([
   ReactorChat,
@@ -29,4 +30,5 @@ export default mergeGraphResolver([
   ReactorAIUsage,
   ReactorContinuation,
   ReactorProgramme,
+  ReactorToolConfig,
 ]);

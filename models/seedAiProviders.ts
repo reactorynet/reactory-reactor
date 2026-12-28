@@ -53,6 +53,8 @@ function applyProviderFields(provider: ReactoryAiProvider, p: ProviderConfig): v
   provider.authMethod = normalizeAuthMethod(p.authMethod);
   provider.oauthConfig = normalizeOAuthConfig(p.oauth) ?? null;
   provider.awsConfig = normalizeAwsConfig(p.aws) ?? null;
+  // As with cache rates, a sync does not erase a setting the YAML has no value for.
+  provider.promptCaching = p.promptCaching ?? undefined;
   provider.capabilities = p.capabilities || [];
   provider.rateLimits = p.rateLimits;
   provider.status = p.status || {
@@ -74,6 +76,11 @@ function applyModelFields(model: ReactoryAiModel, m: ProviderModelConfig, sortOr
   model.supportedMediaTypes = m.supportedMediaTypes || ['text'];
   model.inputCostPerTokenUsdCents = m.inputCostPerTokenUsdCents ?? undefined;
   model.outputCostPerTokenUsdCents = m.outputCostPerTokenUsdCents ?? undefined;
+  // Undefined leaves a stored rate alone, so a sync does not erase cache rates
+  // an administrator set for a model the YAML has none for.
+  model.cacheHitCostPerTokenUsdCents = m.cacheHitCostPerTokenUsdCents ?? undefined;
+  model.cacheMissCostPerTokenUsdCents = m.cacheMissCostPerTokenUsdCents ?? undefined;
+  model.cacheWriteCostPerTokenUsdCents = m.cacheWriteCostPerTokenUsdCents ?? undefined;
   model.costPerToken = m.costPerToken ?? undefined;
   model.rpm = m.rpm ?? undefined;
   model.itpm = m.itpm ?? undefined;
@@ -81,6 +88,7 @@ function applyModelFields(model: ReactoryAiModel, m: ProviderModelConfig, sortOr
   model.maxParallelRequests = m.maxParallelRequests ?? undefined;
   model.samplingConfig = m.sampling;
   model.thinkingConfig = m.thinking;
+  model.promptCaching = m.promptCaching ?? undefined;
   model.sortOrder = sortOrder;
 }
 

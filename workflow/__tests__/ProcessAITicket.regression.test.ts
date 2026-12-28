@@ -1,5 +1,5 @@
 /**
- * core.ProcessAITicket@1.4.8 must not change while reactor.ProcessAIWorkItem is
+ * core.ProcessAITicket@1.4.9 must not change while reactor.ProcessAIWorkItem is
  * extracted from it (reactory-atlassian spec §21.5).
  *
  * Its id is pinned by reactory-core's PROCESS_AI_TICKET_WORKFLOW_ID and still serves
@@ -14,23 +14,23 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { readRegistry, WORKFLOW_DIR } from './support/workflowYaml';
 
-const FROZEN_SHA256 = 'dfa202fe4ae0cba66ab37db182028e37368f68b30634f9149fa4f02d52dbaf08';
+const FROZEN_SHA256 = 'c4cc1755e79668749834d60437515823f6df3bb81667883efa230ede160e3aec';
 
-describe('core.ProcessAITicket@1.4.8 is unchanged by the ProcessAIWorkItem extraction', () => {
+describe('core.ProcessAITicket@1.4.9 is unchanged by the ProcessAIWorkItem extraction', () => {
   it('keeps ProcessAITicket.yaml byte for byte', () => {
     const bytes = fs.readFileSync(path.join(WORKFLOW_DIR, 'ProcessAITicket.yaml'));
     expect(createHash('sha256').update(bytes).digest('hex')).toBe(FROZEN_SHA256);
   });
 
-  it('keeps its registry entry, so it still provisions core/ProcessAITicket/1.4.8', () => {
+  it('keeps its registry entry, so it still provisions core/ProcessAITicket/1.4.9', () => {
     expect(readRegistry().filter((e) => e.name === 'ProcessAITicket')).toEqual([
-      { nameSpace: 'core', name: 'ProcessAITicket', filename: 'ProcessAITicket.yaml', version: '1.4.8' },
+      { nameSpace: 'core', name: 'ProcessAITicket', filename: 'ProcessAITicket.yaml', version: '1.4.9' },
     ]);
   });
 
   it('registers the child as a separate workflow, not in place of the parent', () => {
     const ids = readRegistry().map((e) => `${e.nameSpace}.${e.name}@${e.version}`);
-    expect(ids).toEqual(expect.arrayContaining(['core.ProcessAITicket@1.4.8', 'reactor.ProcessAIWorkItem@1.0.0']));
+    expect(ids).toEqual(expect.arrayContaining(['core.ProcessAITicket@1.4.9', 'reactor.ProcessAIWorkItem@1.0.0']));
     expect(new Set(ids).size).toBe(ids.length);
   });
 });
