@@ -1,0 +1,91 @@
+import {
+  anthropicMarker, bedrockMarker, forgetMarkerRefusals, isMarkerRefusal, markersRefused,
+  normalizePromptCaching, rememberMarkerRefusal, resolvePromptCaching, sortByName,
+} from '../promptCache';
+
+const resolve = (args: Partial<Parameters<typeof resolvePromptCaching>[0]>) =>
+  resolvePromptCaching({ type: 'anthropic', providerId: 'anthropic', modelId: 'claude-opus-4-8', env: {}, ...args });
+
+describe('promptCache', () => {
+  beforeEach(() => forgetMarkerRefusals());
+
+  describe('resolvePromptCaching', () => {
+    it.each([
+      ['anthropic', 'claude-opus-4-8', 'anthropic'],
+      ['bedrock', 'us.anthropic.claude-sonnet-5-5', 'bedrock-claude'],
+      ['bedrock', 'anthropic.claude-haiku-4-5', 'bedrock-claude'],
+      ['bedrock', 'eu.amazon.nova-pro-v1:0', 'bedrock-nova'],
+      ['bedrock', 'global.amazon.ergo-1.0', 'bedrock-system-tools'],
+      // Converse refuses a cachePoint for these.
+      ['bedrock', 'global.openai.gpt-5.6-sol', 'none'],
+      ['bedrock', 'qwen.qwen3-32b-v1:0', 'none'],
+      ['some-gateway', 'claude-opus-4-8', 'none'],
+    ])('caches by default: %s %s -> %s', (type, modelId, dialect) => {
+      expect(resolve({ type, modelId }).dialect).toBe(dialect);
+    });
+
+    it('defaults to five minutes', () => {
+      expect(resolve({}).ttl).toBe('5m');
+    });
+
+    it('lets the model override its provider, field by field', () => {
+      expect(resolve({ provider: { mode: 'off', ttl: '1h' }, model: { mode: 'auto' } }))
+        .toMatchObject({ dialect: 'anthropic', ttl: '1h' });
+      expect(resolve({ model: { mode: 'off' } }).dialect).toBe('none');
+    });
+
+    it('marks an unrecognised Bedrock id only when told to', () => {
+      const modelId = 'arn:aws:bedrock:eu-west-1:000000000000:application-inference-profile/abc';
+      expect(resolve({ type: 'bedrock', modelId }).dialect).toBe('none');
+      expect(resolve({ type: 'bedrock', modelId, model: { mode: 'explicit' } }).dialect).toBe('bedrock-claude');
+    });
+
+    it.each(['off', 'false', '0', ' OFF '])('is turned off for the server by REACTOR_PROMPT_CACHING=%s', (value) => {
+      expect(resolve({ model: { mode: 'explicit' }, env: { REACTOR_PROMPT_CACHING: value } }).dialect).toBe('none');
+    });
+
+    it('does not mark a prompt that is never sent again', () => {
+      expect(resolve({ oneShot: true }).dialect).toBe('none');
+    });
+  });
+
+  it('normalizes settings and leaves out what is invalid', () => {
+    expect(normalizePromptCaching({ mode: 'auto', ttl: '1h', anchors: [600000, '300000', -1, 'x', 300000] }))
+      .toEqual({ mode: 'auto', ttl: '1h', anchors: [300000, 600000] });
+    expect(normalizePromptCaching({ mode: 'sometimes', ttl: '2h' })).toBeUndefined();
+    expect(normalizePromptCaching(null)).toBeUndefined();
+    // A bare `off` in YAML 1.1 is the boolean false.
+    expect(normalizePromptCaching(false)).toEqual({ mode: 'off' });
+    expect(normalizePromptCaching({ mode: false })).toEqual({ mode: 'off' });
+  });
+
+  it('remembers a refusal for an hour, per provider and model', () => {
+    const { key } = resolve({});
+    rememberMarkerRefusal(key, 1_000);
+    expect(markersRefused(key, 1_000 + 59 * 60_000)).toBe(true);
+    expect(markersRefused('anthropic/claude-sonnet-4-6', 1_000)).toBe(false);
+    expect(markersRefused(key, 1_000 + 61 * 60_000)).toBe(false);
+  });
+
+  it('recognises a refusal of the markers, and nothing else', () => {
+    expect(isMarkerRefusal({ status: 400, message: 'system.0.cache_control: Extra inputs are not permitted' })).toBe(true);
+    expect(isMarkerRefusal({ name: 'AccessDeniedException', message: 'You invoked an unsupported model or your request did not allow prompt caching.' })).toBe(true);
+    expect(isMarkerRefusal({ name: 'ValidationException', message: 'cachePoint is not supported by this model' })).toBe(true);
+    expect(isMarkerRefusal({ status: 400, message: 'max_tokens is too large' })).toBe(false);
+    expect(isMarkerRefusal({ status: 500, message: 'cache_control backend error' })).toBe(false);
+    expect(isMarkerRefusal(undefined)).toBe(false);
+  });
+
+  it('leaves the default lifetime out of a marker, because some models refuse the field', () => {
+    expect(anthropicMarker('5m')).toEqual({ type: 'ephemeral' });
+    expect(anthropicMarker('1h')).toEqual({ type: 'ephemeral', ttl: '1h' });
+    expect(bedrockMarker('5m')).toEqual({ cachePoint: { type: 'default' } });
+    expect(bedrockMarker('1h')).toEqual({ cachePoint: { type: 'default', ttl: '1h' } });
+  });
+
+  it('sorts by name without changing the input', () => {
+    const tools = [{ n: 'write' }, { n: 'Read' }, { n: 'exec' }];
+    expect(sortByName(tools, (t) => t.n).map((t) => t.n)).toEqual(['Read', 'exec', 'write']);
+    expect(tools[0].n).toBe('write');
+  });
+});

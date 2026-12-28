@@ -10,6 +10,8 @@ import {
   type ProviderOAuthConfig,
 } from './provider-auth';
 
+import { normalizePromptCaching, type PromptCachingSettings } from '../../services/reactor/promptCache';
+
 export type { ProviderAuthMethod, ProviderAwsConfig, ProviderOAuthConfig } from './provider-auth';
 export { normalizeAuthMethod, normalizeAwsConfig, normalizeOAuthConfig, PROVIDER_AUTH_METHODS } from './provider-auth';
 
@@ -106,6 +108,8 @@ export interface ProviderModelConfig {
    * See {@link resolveThinkingSupport} for how this is read.
    */
   thinking?: ModelThinkingSupport;
+  /** Prompt caching for this model; wins over the provider's setting, field by field. */
+  promptCaching?: PromptCachingSettings | null;
 }
 
 export interface ProviderStatusConfig {
@@ -147,6 +151,8 @@ export interface ProviderConfig {
   oauth?: ProviderOAuthConfig;
   /** AWS settings (region, profile, role); used only when `authMethod` is `AWS_SIGV4`. */
   aws?: ProviderAwsConfig;
+  /** Prompt caching for every model of the provider. Absent: decided per model. */
+  promptCaching?: PromptCachingSettings | null;
   rateLimits?: {
     requestsPerMinute?: number;
     tokensPerMinute?: number;
@@ -177,6 +183,8 @@ interface ProviderYamlEntry {
   oauth?: unknown;
   /** AWS settings: `{ region, profile?, roleArn?, roleSessionName? }`. */
   aws?: unknown;
+  /** Prompt caching: `{ mode?, ttl?, anchors? }` or `off`. */
+  promptCaching?: unknown;
   models?: ProviderModelConfig[];
 }
 
@@ -222,6 +230,7 @@ function toProviderConfig(entry: ProviderYamlEntry): ProviderConfig {
   const models: ProviderModelConfig[] = (entry.models || []).map(m => ({
     ...m,
     providerId: entry.id,
+    ...(m.promptCaching !== undefined ? { promptCaching: normalizePromptCaching(m.promptCaching) } : {}),
   }));
 
   const providerType =
@@ -232,6 +241,7 @@ function toProviderConfig(entry: ProviderYamlEntry): ProviderConfig {
   const authMethod = normalizeAuthMethod(entry.authMethod);
   const oauth = normalizeOAuthConfig(entry.oauth);
   const aws = normalizeAwsConfig(entry.aws);
+  const promptCaching = normalizePromptCaching(entry.promptCaching);
 
   return {
     id: entry.id,
@@ -240,6 +250,7 @@ function toProviderConfig(entry: ProviderYamlEntry): ProviderConfig {
     authMethod,
     ...(oauth ? { oauth } : {}),
     ...(aws ? { aws } : {}),
+    ...(promptCaching ? { promptCaching } : {}),
     endpointUrl: entry.endpointUrl,
     apiVersion: entry.apiVersion,
     models,

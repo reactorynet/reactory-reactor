@@ -191,6 +191,7 @@ describe("ReactorConversationService - provider resolution", () => {
     const fakeService = (name: string) => ({
       initialize: jest.fn(async () => undefined),
       excludeInFlightTurn: jest.fn(),
+      configurePromptCaching: jest.fn(),
       chat: jest.fn(async () => ({ servedBy: name })),
     });
 
@@ -217,6 +218,31 @@ describe("ReactorConversationService - provider resolution", () => {
       expect(service.anthropicService.initialize).toHaveBeenCalledTimes(1);
       expect(service.anthropicService.initialize.mock.calls[0][1]).toBe(persona);
       expect(service.openaiService.chat).not.toHaveBeenCalled();
+    });
+
+    it("tells the provider how to cache, using the model's and the provider's settings", async () => {
+      const cachingFor = async (entry: any, args: any = {}) => {
+        service.anthropicService = fakeService("anthropic");
+        service.providerService = {
+          assertModelAccess: jest.fn(async () => undefined),
+          resolveServiceType: jest.fn(async () => "anthropic"),
+          getProvider: jest.fn(async () => entry),
+        };
+        const persona = { id: "p1", providerId: "claude-gateway", modelId: "claude-haiku-5-5", config: {} };
+        await service.executeProviderChat("claude-gateway", undefined, persona, {
+          personaId: "p1", message: "hi", providerConfig: { thinkingResolved: true }, ...args,
+        });
+        const configure = service.anthropicService.configurePromptCaching;
+        // `initialize` clears the setting, so it has to come first.
+        expect(service.anthropicService.initialize.mock.invocationCallOrder[0]).toBeLessThan(configure.mock.invocationCallOrder[0]);
+        return configure.mock.calls[0][0];
+      };
+      const model = { id: "claude-haiku-5-5" };
+
+      expect(await cachingFor({ models: [model] })).toMatchObject({ dialect: "anthropic", ttl: "5m" });
+      expect(await cachingFor({ promptCaching: { ttl: "1h" }, models: [model] })).toMatchObject({ dialect: "anthropic", ttl: "1h" });
+      expect(await cachingFor({ models: [{ ...model, promptCaching: { mode: "off" } }] })).toMatchObject({ dialect: "none" });
+      expect(await cachingFor({ models: [model] }, { oneShot: true })).toMatchObject({ dialect: "none" });
     });
 
     it("calls no provider when the user may not use the model", async () => {

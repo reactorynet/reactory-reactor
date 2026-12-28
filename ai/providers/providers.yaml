@@ -18,6 +18,14 @@
 # Note: Several providers expose account/tier specific limits only.
 # For those models, values are null and should be resolved at runtime from provider dashboards.
 #
+# promptCaching (optional, on a provider or a model; the model wins field by field):
+#   promptCaching:
+#     mode: auto    # auto (default) | explicit | implicit | off
+#     ttl: 5m       # 5m (default) | 1h, Claude only; a 1h write costs 2x input instead of 1.25x
+# auto sends cache markers where the provider type and model are known to accept them. Use
+# explicit for a Claude model behind a Bedrock inference profile ARN, and off for an endpoint
+# that refuses the fields. REACTOR_PROMPT_CACHING=off turns caching off for the whole server.
+#
 # providerType (optional): integration type, stored on the DB entity when seeded
 # (defaults to the lowercased id).
 #

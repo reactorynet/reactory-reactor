@@ -76,15 +76,41 @@ export function nextResponseLanguage(previous: ResponseLanguageState | undefined
 
 const begin = '\n<reactory-response-language>\n';
 const end = '\n</reactory-response-language>';
-export function stripResponseLanguageInstruction(content: string): string {
+const sessionBegin = '\n<reactory-session>\n';
+const sessionEnd = '\n</reactory-session>';
+
+function stripTagged(content: string, open: string, close: string): string {
   let output = content;
   let start: number;
-  while ((start = output.indexOf(begin)) >= 0) {
-    const finish = output.indexOf(end, start);
+  while ((start = output.indexOf(open)) >= 0) {
+    const finish = output.indexOf(close, start);
     if (finish < 0) break;
-    output = output.slice(0, start) + output.slice(finish + end.length);
+    output = output.slice(0, start) + output.slice(finish + close.length);
   }
   return output;
+}
+/** Removes everything this module appends: the session details and the language instruction. */
+export function stripResponseLanguageInstruction(content: string): string {
+  return stripTagged(stripTagged(content, sessionBegin, sessionEnd), begin, end);
+}
+/**
+ * Splits a system prompt into the persona's own text, which is the same for every conversation,
+ * and what this module appended for one session. The first part can be cached on its own.
+ */
+export function splitSessionInstructions(content: string): { stable: string; session: string } {
+  const stable = stripResponseLanguageInstruction(content);
+  return content.startsWith(stable)
+    ? { stable, session: content.slice(stable.length).trim() }
+    : { stable: content, session: '' };
+}
+/**
+ * The date a conversation started. It is fixed for the conversation, unlike the current date,
+ * which would change the prompt under a cached (and, on Claude, signed) history.
+ */
+export function sessionDetails(started?: Date | string | number | null): string {
+  const date = started ? new Date(started) : undefined;
+  if (!date || Number.isNaN(date.getTime())) return '';
+  return `${sessionBegin}This conversation started on ${date.toISOString().slice(0, 10)} (UTC). It may be continued on a later date.${sessionEnd}`;
 }
 export function languageInstruction(state: ResponseLanguageState): string {
   const language = normalizeVoiceLanguage(state.responseLanguage);
@@ -93,8 +119,8 @@ export function languageInstruction(state: ResponseLanguageState): string {
 
 /** Fresh objects, one instruction on every system context path. Providers such
  * as Gemini read only the first system message; Anthropic builds from persona. */
-export function applyResponseLanguage(persona: any, history: any[], state: ResponseLanguageState) {
-  const instruction = languageInstruction(state);
+export function applyResponseLanguage(persona: any, history: any[], state: ResponseLanguageState, started?: Date | string | number | null) {
+  const instruction = sessionDetails(started) + languageInstruction(state);
   const prompt = persona?.prompts?.system;
   const scopedPersona = prompt ? { ...persona, prompts: { ...persona.prompts, system: { ...prompt, content: stripResponseLanguageInstruction(prompt.content || '') + instruction } } } : persona;
   let applied = false;

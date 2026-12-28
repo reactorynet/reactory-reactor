@@ -63,6 +63,8 @@ export interface CacheTokenSplit {
   missTokens?: number | null;
   /** The part of the misses that was written to the cache. */
   writeTokens?: number | null;
+  /** The part of the writes with a one-hour lifetime. */
+  longWriteTokens?: number | null;
 }
 
 /**
@@ -72,6 +74,9 @@ export interface CacheTokenSplit {
  * provider that writes for free, so a missing rate never understates the cost.
  */
 export const DEFAULT_CACHE_WRITE_MULTIPLIER = 1.25;
+
+/** A one-hour write costs 2x plain input on Claude, against 1.25x for the default lifetime. */
+export const LONG_CACHE_WRITE_FACTOR = 2 / DEFAULT_CACHE_WRITE_MULTIPLIER;
 
 /**
  * Providers whose models run on our own infrastructure.
@@ -182,11 +187,16 @@ export const calculateCostUsdCents = (
   const writeTokens = Number.isFinite(writeRaw as number)
     ? Math.min(Math.max(writeRaw as number, 0), billableMisses)
     : 0;
+  const longRaw = cache?.longWriteTokens;
+  const longWriteTokens = Number.isFinite(longRaw as number)
+    ? Math.min(Math.max(longRaw as number, 0), writeTokens)
+    : 0;
 
   const raw =
     (hitTokens ?? 0) * rates.cacheHitCents +
     (billableMisses - writeTokens) * rates.cacheMissCents +
-    writeTokens * rates.cacheWriteCents +
+    (writeTokens - longWriteTokens) * rates.cacheWriteCents +
+    longWriteTokens * rates.cacheWriteCents * LONG_CACHE_WRITE_FACTOR +
     completion * rates.outputCents;
 
   return Math.round(raw * 1_000_000) / 1_000_000;
@@ -516,6 +526,8 @@ export const extractUsage = (
   cacheMissTokens: number | null;
   /** The part of `cacheMissTokens` written to the cache. */
   cacheWriteTokens: number | null;
+  /** The part of `cacheWriteTokens` with a one-hour lifetime. */
+  cacheLongWriteTokens: number | null;
   source: 'provider' | 'none';
 } => {
   const usage = (providerResponse as any)?.usage;
@@ -527,6 +539,7 @@ export const extractUsage = (
       cacheHitTokens: null,
       cacheMissTokens: null,
       cacheWriteTokens: null,
+      cacheLongWriteTokens: null,
       source: 'none',
     };
   }
@@ -605,6 +618,7 @@ export const extractUsage = (
     cacheHitTokens,
     cacheMissTokens,
     cacheWriteTokens,
+    cacheLongWriteTokens: readOptional(usage.cacheLongWriteTokens),
     source: hasAny ? 'provider' : 'none',
   };
 };

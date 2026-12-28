@@ -1,3 +1,4 @@
+import type { PromptCachingSettings } from '../services/reactor/promptCache';
 import {
   Entity,
   PrimaryGeneratedColumn,
@@ -118,6 +119,13 @@ export default class ReactoryAiModel {
 
   @Column({ type: 'jsonb', nullable: true })
   thinkingConfig?: ModelThinkingSupportJson;
+
+  /**
+   * Prompt caching: `{mode?, ttl?, anchors?}`. NULL: decided from the provider type and model.
+   * See `services/reactor/promptCache.ts`. Added by migration AddPromptCaching20261228130000.
+   */
+  @Column({ type: 'jsonb', nullable: true })
+  promptCaching?: PromptCachingSettings | null;
 
   /**
    * Who may use the model, on top of the provider's own roles: a user holding any one of

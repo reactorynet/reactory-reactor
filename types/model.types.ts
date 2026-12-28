@@ -593,6 +593,8 @@ export interface AIChatCompletionUsage {
    * OpenAI: `prompt_tokens_details.cache_write_tokens`.
    */
   cacheWriteTokens?: number | null;
+  /** The part of `cacheWriteTokens` with a one-hour lifetime, which costs more again. */
+  cacheLongWriteTokens?: number | null;
   /**
    * The size of the conversation as the model last saw it: the prompt plus the
    * completion of the LAST model request in this turn.

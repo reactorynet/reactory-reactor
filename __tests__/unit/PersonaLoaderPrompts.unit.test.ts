@@ -153,6 +153,20 @@ describe('system-prompt helpers', () => {
     expect(prompt).toContain('${env.SOME_VAR}');
   });
 
+  it('renders the same text at any time, so that it can be cached', () => {
+    jest.useFakeTimers();
+    try {
+      const render = () => buildSystemPrompt({ persona: "Today's date: ${date}", features: 'F' });
+      jest.setSystemTime(new Date('2026-12-28T10:00:00Z'));
+      const first = render();
+      jest.setSystemTime(new Date('2027-01-04T10:00:00Z'));
+      expect(render()).toBe(first);
+      expect(first).toContain('session details');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('only resolves known directives', () => {
     const content = 'A ${buildSystemPrompt()} B ${someUnknownThing()} C';
     const resolved = resolvePromptDirectives(content, { persona: 'PERSONA', features: 'FEATURES' });
