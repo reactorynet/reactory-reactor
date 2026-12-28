@@ -1,3 +1,4 @@
+import { normalizePromptCaching } from './promptCache';
 import { validateThinkingSupport, validateThinkingAdapter } from './thinking';
 import Reactory from "@reactorynet/reactory-core";
 import { service } from "@reactory/server-core/application/decorators/service";
@@ -193,6 +194,7 @@ function entityToProviderConfig(entity: ReactoryAiProvider): ProviderConfig {
     sortOrder: m.sortOrder,
     sampling: m.samplingConfig,
     thinking: m.thinkingConfig,
+    promptCaching: normalizePromptCaching(m.promptCaching),
   }));
 
   return {
@@ -214,6 +216,7 @@ function entityToProviderConfig(entity: ReactoryAiProvider): ProviderConfig {
     authMethod: normalizeAuthMethod(entity.authMethod),
     ...(entity.oauthConfig ? { oauth: normalizeOAuthConfig(entity.oauthConfig) } : {}),
     ...(entity.awsConfig ? { aws: normalizeAwsConfig(entity.awsConfig) } : {}),
+    promptCaching: normalizePromptCaching(entity.promptCaching),
     status: {
       available: entity.status?.available ?? false,
       lastChecked: entity.status?.lastChecked ? new Date(entity.status.lastChecked) : new Date(),
@@ -852,6 +855,7 @@ class ReactorProviderService implements IReactorProviderService {
       entity.authMethod = authMethod;
       entity.oauthConfig = auth.oauth ?? null;
       entity.awsConfig = auth.aws ?? null;
+      entity.promptCaching = normalizePromptCaching(input.promptCaching) ?? null;
       entity.status = input.status || {
         available: initiallyAvailable,
         lastChecked: new Date(),
@@ -878,6 +882,7 @@ class ReactorProviderService implements IReactorProviderService {
       apiVersion: input.apiVersion,
       authComponentFqn: input.authComponentFqn,
       defaultModel: input.defaultModelId,
+      promptCaching: normalizePromptCaching(input.promptCaching),
       capabilities: input.capabilities || [],
       credentialRequirements: input.credentialRequirements || [],
       credentialEnvVars: input.credentialEnvVars || {},
@@ -929,6 +934,7 @@ class ReactorProviderService implements IReactorProviderService {
       if (input.capabilities !== undefined) entity.capabilities = input.capabilities;
       if (input.roles !== undefined) entity.roles = providerRoles(input.roles);
       if (input.rateLimits !== undefined) entity.rateLimits = input.rateLimits;
+      if (input.promptCaching !== undefined) entity.promptCaching = normalizePromptCaching(input.promptCaching) ?? null;
       if (input.status !== undefined) entity.status = { ...entity.status, ...input.status };
       if (input.isEnabled !== undefined) entity.isEnabled = input.isEnabled;
       await repo.save(entity);
@@ -957,6 +963,7 @@ class ReactorProviderService implements IReactorProviderService {
     if (input.capabilities !== undefined) provider.capabilities = input.capabilities;
     if (input.roles !== undefined) provider.roles = providerRoles(input.roles);
     if (input.rateLimits !== undefined) provider.rateLimits = input.rateLimits;
+    if (input.promptCaching !== undefined) provider.promptCaching = normalizePromptCaching(input.promptCaching);
     return provider;
   }
 
@@ -1020,6 +1027,7 @@ class ReactorProviderService implements IReactorProviderService {
       model.maxParallelRequests = input.maxParallelRequests;
       model.samplingConfig = input.sampling;
       model.thinkingConfig = input.thinking;
+      model.promptCaching = normalizePromptCaching(input.promptCaching) ?? null;
       model.cacheHitCostPerTokenUsdCents = input.cacheHitCostPerTokenUsdCents;
       model.cacheMissCostPerTokenUsdCents = input.cacheMissCostPerTokenUsdCents;
       model.cacheWriteCostPerTokenUsdCents = input.cacheWriteCostPerTokenUsdCents;
@@ -1063,6 +1071,7 @@ class ReactorProviderService implements IReactorProviderService {
       sortOrder: input.sortOrder || 0,
       sampling: input.sampling,
       thinking: input.thinking,
+      promptCaching: normalizePromptCaching(input.promptCaching),
     };
     provider.models.push(modelConfig);
     return modelConfig;
@@ -1152,6 +1161,7 @@ class ReactorProviderService implements IReactorProviderService {
       if (input.otpm !== undefined) model.otpm = input.otpm;
       if (input.sampling !== undefined) model.samplingConfig = input.sampling;
       if (input.thinking !== undefined) model.thinkingConfig = input.thinking;
+      if (input.promptCaching !== undefined) model.promptCaching = normalizePromptCaching(input.promptCaching) ?? null;
       if (input.roles !== undefined) model.roles = modelRoles(input.roles);
       if (input.isEnabled !== undefined) model.isEnabled = input.isEnabled;
       if (input.sortOrder !== undefined) model.sortOrder = input.sortOrder;
@@ -1201,6 +1211,7 @@ class ReactorProviderService implements IReactorProviderService {
         if (input.sortOrder !== undefined) m.sortOrder = input.sortOrder;
         if (input.sampling !== undefined) m.sampling = input.sampling;
         if (input.thinking !== undefined) m.thinking = input.thinking;
+        if (input.promptCaching !== undefined) m.promptCaching = normalizePromptCaching(input.promptCaching);
         return m;
       }
     }

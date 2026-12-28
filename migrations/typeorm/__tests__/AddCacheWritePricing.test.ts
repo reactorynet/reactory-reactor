@@ -43,7 +43,7 @@ describe('AddCacheWritePricing20261228120000', () => {
     [ReactorConversationMessage, 'cacheWriteTokens', { name: 'cache_write_tokens', type: 'integer', nullable: true }],
   ])('matches the entity column on %p', (entity, propertyName, options) => {
     const column = getMetadataArgsStorage().columns.find(
-      (entry) => entry.target === entity && entry.propertyName === propertyName
+      (entry: any) => entry.target === entity && entry.propertyName === propertyName
     );
     expect(column?.options).toMatchObject(options);
   });

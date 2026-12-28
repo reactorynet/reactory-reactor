@@ -1,3 +1,4 @@
+import { PROMPT_DATE_REFERENCE } from '../loader/system-prompt';
 import { ingest } from "@reactory/server-core/utils/io"
 import path from "path";
 import { registerModuleSearchIndexes } from '@reactory/server-modules/reactory-reactor/services/graph/searchIndexCatalog';
@@ -150,7 +151,7 @@ const buildSystemPrompt = (userRoles: string[] = ['USER'], availableTools: any[]
   const resourceDescription = buildResourceDescriptions(BOOKTUTOR_RESOURCES);
   
   return lodash.template(BOOKTUTOR_PERSONA_TEXT + '\n\n' + BOOKTUTOR_FEATURES_TEXT)({
-    date: new Date().toISOString(),
+    date: PROMPT_DATE_REFERENCE,
     toolDescriptions,
     resourceDescription,
     userRole: userRoles.join(', '),

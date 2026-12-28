@@ -1,4 +1,4 @@
-import { applyResponseLanguage, explicitLanguageCommand, nextResponseLanguage, stripResponseLanguageInstruction, persistResponseLanguage } from '../../services/reactor/language/responseLanguage';
+import { applyResponseLanguage, explicitLanguageCommand, nextResponseLanguage, stripResponseLanguageInstruction, splitSessionInstructions, persistResponseLanguage } from '../../services/reactor/language/responseLanguage';
 const initial = () => nextResponseLanguage(undefined, { language: 'es' });
 describe('response language policy', () => {
   it('defaults to active selection, then persisted account locale', () => {
@@ -80,6 +80,18 @@ describe('runtime language prompt composition', () => {
     expect(second.history[0].content).not.toContain('Respond in es.');
     expect(second.persona.prompts.system.content.split('<reactory-response-language>').length).toBe(2);
     expect(stripResponseLanguageInstruction(second.persona.prompts.system.content)).toBe('You are Reactor.');
+  });
+  it('states the start date once and splits it, with the language, from the shared prompt', () => {
+    const started = '2026-12-20T23:30:00Z';
+    const once = applyResponseLanguage(persona, [{ role: 'system', content: 'Original' }], initial(), started);
+    const twice = applyResponseLanguage(once.persona, once.history, initial(), started);
+    const content = twice.persona.prompts.system.content;
+    expect(content.match(/started on 2026-12-20/g)).toHaveLength(1);
+    expect(twice.history[0].content.match(/started on 2026-12-20/g)).toHaveLength(1);
+    const { stable, session } = splitSessionInstructions(content);
+    expect(stable).toBe('You are Reactor.');
+    expect(session).toContain('started on 2026-12-20');
+    expect(session).toContain('Respond in');
   });
   it('does not leak a previous user language into the same shared persona', () => {
     const spanish = applyResponseLanguage(persona, [], initial());

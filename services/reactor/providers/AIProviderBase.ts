@@ -1,4 +1,6 @@
-import { applyResponseLanguage, nextResponseLanguage, stripResponseLanguageInstruction, ResponseLanguageState } from '../language/responseLanguage';
+import { applyResponseLanguage, nextResponseLanguage, splitSessionInstructions, stripResponseLanguageInstruction, ResponseLanguageState } from '../language/responseLanguage';
+import { isMarkerRefusal, rememberMarkerRefusal, ResolvedPromptCaching } from '../promptCache';
+import { withCompactionSummaries } from '../compaction';
 import Reactory from "@reactorynet/reactory-core";
 import Mongoose from "mongoose";
 import ReactorConversationModel from "@reactory/server-modules/reactory-reactor/models/ReactorChatState";
@@ -34,6 +36,8 @@ abstract class AIProviderBase implements IAIProviderService {
   chatStateModel: Mongoose.Document;
   chatState: ChatState;
   personaProvider: any;
+  /** Set for each request by `configurePromptCaching`. Without it nothing is cached. */
+  protected promptCaching?: ResolvedPromptCaching;
 
   constructor(props: any, context: Reactory.Server.IReactoryContext) {
     this.context = context;
@@ -132,6 +136,56 @@ abstract class AIProviderBase implements IAIProviderService {
       );
       throw new AIProviderError('Failed to persist chat state');
     }
+  }
+
+  /**
+   * The model the next request names. OpenAI-compatible and Ollama requests name the model
+   * stored on the conversation, which can differ from the persona's; a service that sends
+   * another one overrides this. Known once `initialize` has run.
+   */
+  public get requestModelId(): string | undefined {
+    return this.chatState?.modelId;
+  }
+
+  /** How to cache the next request. Call after `initialize`, which clears it. */
+  public configurePromptCaching(caching?: ResolvedPromptCaching): void {
+    this.promptCaching = caching;
+  }
+
+  /** True when this request carries explicit cache markers. */
+  protected get marksPromptCache(): boolean {
+    return !!this.promptCaching && this.promptCaching.dialect !== 'none';
+  }
+
+  /**
+   * Sends a request, and sends it again without cache markers when the endpoint refuses them.
+   * `send` must build the request itself, so that the second attempt is built without markers.
+   */
+  protected async sendWithMarkerFallback<T>(send: () => Promise<T>): Promise<T> {
+    try {
+      return await send();
+    } catch (error: any) {
+      if (!this.marksPromptCache || !isMarkerRefusal(error)) throw error;
+      const { key } = this.promptCaching!;
+      rememberMarkerRefusal(key);
+      this.promptCaching = { ...this.promptCaching!, dialect: 'none' };
+      this.context.warn(
+        `${key} refused prompt cache markers; sending without them. Set promptCaching.mode to "off" for it to skip this check.`,
+        { error: error?.message, conversationId: this.chatState?.id },
+        `${this.name}.sendWithMarkerFallback`,
+      );
+      return send();
+    }
+  }
+
+  /**
+   * The system prompt in two parts: the persona's text, shared by every conversation, and what
+   * belongs to this one (start date, language, compaction summaries). For providers that send
+   * the system prompt as a request field.
+   */
+  protected systemSections(persona: IAIPersona): { stable: string; session: string } {
+    const { stable, session } = splitSessionInstructions(this.createSystemPrompt(persona).content || '');
+    return { stable: stable.trimEnd(), session: withCompactionSummaries(session, this.chatState?.history) };
   }
 
   /**
@@ -311,7 +365,7 @@ abstract class AIProviderBase implements IAIProviderService {
     const languageState = this.responseLanguageState || (persistedLanguage?.uiLanguage ? persistedLanguage : undefined) || nextResponseLanguage(
       undefined, {}, (this.context.user as any)?.il8n?.locale || 'en',
     );
-    const scopedPersona = applyResponseLanguage(persona, [], languageState).persona;
+    const scopedPersona = applyResponseLanguage(persona, [], languageState, this.chatState?.started).persona;
     const promptContent = resolvePromptDirectives(scopedPersona.prompts.system.content || "", {
       persona: persona.persona,
       features: persona.features,
@@ -354,6 +408,7 @@ abstract class AIProviderBase implements IAIProviderService {
   public async initialize(chatSessionId: string, persona: IAIPersona, languageSnapshot?: ResponseLanguageState): Promise<void> {
     this.responseLanguageState = languageSnapshot ? { ...languageSnapshot } : undefined;
     this.chatStateModel = null;
+    this.promptCaching = undefined;
     try {
       await this.initializeClient(persona);
       
@@ -395,7 +450,7 @@ abstract class AIProviderBase implements IAIProviderService {
         undefined, {}, (this.context.user as any)?.il8n?.locale || 'en',
       );
       this.responseLanguageState = languageState;
-      const scoped = applyResponseLanguage(persona, this.chatState.history, languageState);
+      const scoped = applyResponseLanguage(persona, this.chatState.history, languageState, this.chatState.started);
       this.chatState.history = scoped.history;
       persona = scoped.persona;
 

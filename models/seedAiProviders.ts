@@ -53,6 +53,8 @@ function applyProviderFields(provider: ReactoryAiProvider, p: ProviderConfig): v
   provider.authMethod = normalizeAuthMethod(p.authMethod);
   provider.oauthConfig = normalizeOAuthConfig(p.oauth) ?? null;
   provider.awsConfig = normalizeAwsConfig(p.aws) ?? null;
+  // As with cache rates, a sync does not erase a setting the YAML has no value for.
+  provider.promptCaching = p.promptCaching ?? undefined;
   provider.capabilities = p.capabilities || [];
   provider.rateLimits = p.rateLimits;
   provider.status = p.status || {
@@ -86,6 +88,7 @@ function applyModelFields(model: ReactoryAiModel, m: ProviderModelConfig, sortOr
   model.maxParallelRequests = m.maxParallelRequests ?? undefined;
   model.samplingConfig = m.sampling;
   model.thinkingConfig = m.thinking;
+  model.promptCaching = m.promptCaching ?? undefined;
   model.sortOrder = sortOrder;
 }
 

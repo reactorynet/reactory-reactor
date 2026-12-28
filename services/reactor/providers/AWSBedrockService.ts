@@ -40,6 +40,8 @@ import AIProviderBase from "./AIProviderBase";
 import { AIProviderError } from "./AIProviderError";
 import { findRegistryProvider } from "./registryEndpoint";
 import { orderToolResultsAfterCalls } from "./toolResultOrder";
+import { sendWithThinkingRecovery } from "./thinkingRecovery";
+import { bedrockMarker, sortByName } from "../promptCache";
 import { BedrockTextSplitter, writesInlineThinkingTags } from "./bedrockTextSplitter";
 import {
   describeBedrockError,
@@ -168,6 +170,8 @@ interface TurnUsage {
   cacheMissTokens: number;
   /** The part of `cacheMissTokens` that was written to the cache. */
   cacheWriteTokens: number;
+  /** The part of `cacheWriteTokens` with a one-hour lifetime. */
+  cacheLongWriteTokens: number;
   /** Prompt + completion of the LAST request: the conversation's size, not a sum. */
   contextTokens: number;
 }
@@ -226,6 +230,11 @@ class AWSBedrockService extends AIProviderBase {
   constructor(props: any, context: Reactory.Server.IReactoryContext) {
     super(props, context);
     this.streamingMode = props.streamingMode || StreamingMode.NONE;
+  }
+
+  /** Requests name the persona's model (see `initializeClient`), not the conversation's. */
+  public get requestModelId(): string | undefined {
+    return this.modelId;
   }
 
   async getStreamingCapabilities(): Promise<AIStreamingCapabilities> {
@@ -570,72 +579,18 @@ class AWSBedrockService extends AIProviderBase {
       .filter((msg) => (msg.content || []).length > 0);
   }
 
-  /**
-   * Removes reasoning blocks in place, from the assistant turns before the latest user turn
-   * ("earlier") or from every turn ("all"). The latest user turn is the last user message with
-   * something other than tool results: the turns after it are the current tool round. True when
-   * it removed a block.
-   */
-  private removeReasoningInPlace(messages: Message[], scope: "earlier" | "all"): boolean {
-    let end = messages.length;
-    if (scope === "earlier") {
-      end = 0;
-      for (let i = messages.length - 1; i >= 0; i--) {
-        const msg = messages[i];
-        if (msg.role === "user" && (msg.content || []).some((b: any) => !b?.toolResult)) {
-          end = i;
-          break;
-        }
-      }
-    }
-    let removed = false;
-    for (let i = 0; i < end; i++) {
-      const msg = messages[i];
-      if (msg.role !== "assistant") continue;
-      const content = (msg.content || []).filter((b: any) => !b?.reasoningContent);
-      if (content.length !== (msg.content || []).length) {
-        messages[i] = { ...msg, content };
-        removed = true;
-      }
-    }
-    return removed;
-  }
-
-  /**
-   * Sends a request built from `messages`, recovering from a refused thinking block.
-   *
-   * Claude's thinking blocks are bound to the conversation that produced them: the system
-   * prompt, the tools and every message before the block. When that prefix changed since (an
-   * edited or added earlier turn, attachments that moved to the latest turn, a compaction, a
-   * new persona prompt), Bedrock refuses the request before any output. Removing a leading run
-   * of thinking blocks keeps the rest valid, so this retries without the earlier turns'
-   * reasoning, and then without any. The removal is made in `messages` itself, so later rounds
-   * of a tool loop send what was accepted.
-   */
-  private async sendWithThinkingRecovery<T>(messages: Message[], send: () => Promise<T>): Promise<T> {
-    try {
-      return await send();
-    } catch (error) {
-      if (!isThinkingBindingError(error)) throw error;
-      let refused: any = error;
-      for (const scope of ["earlier", "all"] as const) {
-        if (!this.removeReasoningInPlace(messages, scope)) continue;
-        this.context.warn(
-          `Amazon Bedrock refused replayed thinking blocks; retrying without the reasoning of ${
-            scope === "earlier" ? "earlier turns" : "any turn"
-          }`,
-          { error: refused?.message, modelId: this.modelId, conversationId: this.chatState?.id },
-          "AWSBedrockService.sendWithThinkingRecovery",
-        );
-        try {
-          return await send();
-        } catch (retryError) {
-          if (!isThinkingBindingError(retryError)) throw retryError;
-          refused = retryError;
-        }
-      }
-      throw refused;
-    }
+  /** Sends a request built from `messages`, with the recoveries a refused request allows. */
+  private sendRequest<T>(messages: Message[], send: () => Promise<T>): Promise<T> {
+    return sendWithThinkingRecovery(messages, () => this.sendWithMarkerFallback(send), {
+      isBindingError: isThinkingBindingError,
+      isThinking: (block) => !!block?.reasoningContent,
+      isToolResult: (block) => !!block?.toolResult,
+      onRetry: (omitted, error) => this.context.warn(
+        `Amazon Bedrock refused replayed thinking blocks; retrying without the reasoning of ${omitted}`,
+        { error: error?.message, modelId: this.modelId, conversationId: this.chatState?.id },
+        "AWSBedrockService.sendRequest",
+      ),
+    });
   }
 
   /**
@@ -676,7 +631,7 @@ class AWSBedrockService extends AIProviderBase {
         },
       } as Tool);
     }
-    return result;
+    return sortByName(result, (tool: any) => tool.toolSpec.name);
   }
 
   // ---------------------------------------------------------------------------
@@ -793,8 +748,27 @@ class AWSBedrockService extends AIProviderBase {
         : {}),
       ...(Object.keys(additional).length > 0 ? { additionalModelRequestFields: additional } : {}),
     };
+    this.markPromptCache(input, persona);
     validateFinalThinkingPayload('bedrock', input, this.modelId);
     return input;
+  }
+
+  /**
+   * Adds the cache points. The static one ends the part of the system prompt that every
+   * conversation shares. On Claude, tools come before it in the prompt, so it covers them too.
+   */
+  private markPromptCache(input: ConverseCommandInput, persona: IAIPersona): void {
+    const caching = this.promptCaching;
+    if (!caching || !this.marksPromptCache) return;
+    const marker = bedrockMarker(caching.dialect === "bedrock-claude" ? caching.ttl : "5m");
+    const { stable, session } = this.systemSections(persona);
+    if (stable) {
+      input.system = [{ text: stable }, marker, ...(session ? [{ text: session }] : [])];
+    }
+    const markTools = caching.dialect === "bedrock-system-tools" || (caching.dialect === "bedrock-claude" && !stable);
+    if (markTools && input.toolConfig?.tools?.length) {
+      input.toolConfig = { ...input.toolConfig, tools: [...input.toolConfig.tools, marker as Tool] };
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -813,6 +787,9 @@ class AWSBedrockService extends AIProviderBase {
       cacheHitTokens: cacheRead,
       cacheMissTokens: input + cacheWrite,
       cacheWriteTokens: cacheWrite,
+      cacheLongWriteTokens: (usage?.cacheDetails || [])
+        .filter((detail: any) => detail?.ttl === "1h")
+        .reduce((sum: number, detail: any) => sum + (detail.inputTokens || 0), 0),
       contextTokens: promptTokens + completionTokens,
     };
   }
@@ -881,7 +858,7 @@ class AWSBedrockService extends AIProviderBase {
     maxToolIterations: number;
     usage: TurnUsage;
   }> {
-    const usage: TurnUsage = { promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0, cacheWriteTokens: 0, contextTokens: 0 };
+    const usage: TurnUsage = { promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0, cacheWriteTokens: 0, cacheLongWriteTokens: 0, contextTokens: 0 };
     // Only calls that actually ran: not the structured-output schema tool, and
     // not a call in a final response that stopped for another reason.
     const allToolCalls: ToolCall[] = [];
@@ -895,7 +872,7 @@ class AWSBedrockService extends AIProviderBase {
 
     for (let iteration = 0; iteration < maxToolIterations; iteration++) {
       iterations = iteration + 1;
-      const response: ConverseCommandOutput = await this.sendWithThinkingRecovery(messages, () =>
+      const response: ConverseCommandOutput = await this.sendRequest(messages, async () =>
         this.bedrockClient.send(new ConverseCommand(this.buildConverseInput(messages, persona, providerConfig))),
       );
 
@@ -905,6 +882,7 @@ class AWSBedrockService extends AIProviderBase {
       usage.cacheHitTokens += turn.cacheHitTokens;
       usage.cacheMissTokens += turn.cacheMissTokens;
       usage.cacheWriteTokens += turn.cacheWriteTokens;
+      usage.cacheLongWriteTokens += turn.cacheLongWriteTokens;
       // Each round re-sends the whole history, so the last request is the conversation's size.
       usage.contextTokens = turn.contextTokens;
 
@@ -1023,7 +1001,7 @@ class AWSBedrockService extends AIProviderBase {
       });
     }
 
-    const response = await this.sendWithThinkingRecovery(messages, () => {
+    const response = await this.sendRequest(messages, async () => {
       const input: ConverseStreamCommandInput = this.buildConverseInput(messages, persona, providerConfig);
       return this.bedrockClient.send(new ConverseStreamCommand(input));
     });
@@ -1032,7 +1010,7 @@ class AWSBedrockService extends AIProviderBase {
     let text = "";
     let reasoning = "";
     let finishReason = "end_turn";
-    let usage: TurnUsage = { promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0, cacheWriteTokens: 0, contextTokens: 0 };
+    let usage: TurnUsage = { promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0, cacheWriteTokens: 0, cacheLongWriteTokens: 0, contextTokens: 0 };
     const toolCalls: ToolCall[] = [];
     const thinkingBlocks: any[] = [];
     const blocks = new Map<number, { kind: "text" | "tool" | "reasoning"; id?: string; name?: string; json: string; reasoning: string; signature?: string; redacted?: string }>();
@@ -1197,6 +1175,7 @@ class AWSBedrockService extends AIProviderBase {
       cacheHitTokens: usage.cacheHitTokens,
       cacheMissTokens: usage.cacheMissTokens,
       cacheWriteTokens: usage.cacheWriteTokens,
+      ...(usage.cacheLongWriteTokens > 0 ? { cacheLongWriteTokens: usage.cacheLongWriteTokens } : {}),
       ...(usage.contextTokens > 0 ? { contextTokens: usage.contextTokens } : {}),
     };
   }

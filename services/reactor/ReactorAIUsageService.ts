@@ -22,6 +22,8 @@ export interface RecordUsageInput {
   cacheHitTokens?: number | null;
   cacheMissTokens?: number | null;
   cacheWriteTokens?: number | null;
+  /** The part of the writes with a one-hour lifetime. */
+  cacheLongWriteTokens?: number | null;
   durationMs?: number;
   timeToFirstTokenMs?: number;
   use_case?: string;
@@ -182,6 +184,7 @@ export class ReactorAIUsageService {
         hitTokens: input.cacheHitTokens,
         missTokens: input.cacheMissTokens,
         writeTokens: input.cacheWriteTokens,
+        longWriteTokens: input.cacheLongWriteTokens,
       }
     );
 

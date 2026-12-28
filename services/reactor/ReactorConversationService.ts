@@ -13,6 +13,7 @@ import { thinkingExecutionScope } from './thinkingAccess';
 import { buildThinkingSnapshot, applyThinkingSnapshot, resumeThinkingSnapshot, type ThinkingSnapshot } from './thinkingSnapshot';
 import { preferenceFor } from './thinking';
 import { thinkingModel } from './thinkingPreferences';
+import { resolvePromptCaching, type ResolvedPromptCaching } from './promptCache';
 import { nextResponseLanguage, LanguagePreference, persistResponseLanguage } from './language/responseLanguage';
 import Reactory from "@reactorynet/reactory-core";
 import { service } from "@reactory/server-core/application/decorators/service";
@@ -2221,6 +2222,7 @@ export default class ReactorConversationService
           message: `Please summarize the following conversation transcript:\n\n${transcript}`,
           role: 'user',
           streamingMode: StreamingMode.NONE,
+          oneShot: true,
         },
       );
 
@@ -4682,6 +4684,7 @@ export default class ReactorConversationService
               hitTokens: usage.cacheHitTokens,
               missTokens: usage.cacheMissTokens,
               writeTokens: usage.cacheWriteTokens,
+              longWriteTokens: usage.cacheLongWriteTokens,
             }
           )
         : null;
@@ -5904,6 +5907,41 @@ export default class ReactorConversationService
     await this.providerService.assertModelAccess(provider, loaded);
   }
 
+  /**
+   * Tells an initialized service how to cache its next request, using the settings of the model
+   * that request will name.
+   */
+  private async configurePromptCaching(
+    service: { requestModelId?: string; configurePromptCaching(caching: ResolvedPromptCaching): void },
+    providerId: string,
+    type: string,
+    personaModelId?: string,
+    oneShot?: boolean,
+  ): Promise<void> {
+    const modelId = service.requestModelId ?? personaModelId;
+    service.configurePromptCaching(await this.promptCachingFor(providerId, type, modelId, oneShot));
+  }
+
+  /** How to cache a request to this model. A failed registry read falls back to the defaults. */
+  private async promptCachingFor(
+    providerId: string,
+    type: string,
+    modelId?: string,
+    oneShot?: boolean,
+  ): Promise<ResolvedPromptCaching> {
+    let entry: Awaited<ReturnType<typeof this.providerService.getProvider>> | undefined;
+    try {
+      entry = await this.providerService.getProvider?.(providerId);
+    } catch (error: any) {
+      this.context?.debug?.(`Prompt caching settings unavailable for ${providerId}: ${error?.message}`);
+    }
+    const model = entry?.models?.find((candidate: { id: string }) => candidate.id === modelId);
+    return resolvePromptCaching({
+      type, providerId, modelId, oneShot,
+      provider: entry?.promptCaching, model: model?.promptCaching,
+    });
+  }
+
   private async executeProviderChat(
     provider: string,
     chatSessionId: string | undefined,
@@ -5927,6 +5965,8 @@ export default class ReactorConversationService
       /** Adapter notifies before response events, tool effects or persistence. */
       onResponseStarted?: () => void;
       responseLanguageState?: import('./language/responseLanguage').ResponseLanguageState;
+      /** The prompt is never sent again, so nothing in it is worth caching. */
+      oneShot?: boolean;
     }
   ): Promise<any> {
     // Access gate. Every chat request in this service goes through here: user turns, tool
@@ -6003,6 +6043,7 @@ export default class ReactorConversationService
           }
           await this.bedrockService.initialize(chatSessionId, routedPersona, chatArgs.responseLanguageState);
           this.bedrockService.excludeInFlightTurn(chatArgs.currentTurnMessageId);
+          await this.configurePromptCaching(this.bedrockService, provider, serviceType, persona?.modelId, chatArgs.oneShot);
           return await this.bedrockService.chat({
             ...chatArgs,
             persistState: false, // Don't persist here since we handle it in ReactorConversationService
@@ -6011,6 +6052,7 @@ export default class ReactorConversationService
           // Anthropic service implementation
           await this.anthropicService.initialize(chatSessionId, routedPersona, chatArgs.responseLanguageState);
           this.anthropicService.excludeInFlightTurn(chatArgs.currentTurnMessageId);
+          await this.configurePromptCaching(this.anthropicService, provider, serviceType, persona?.modelId, chatArgs.oneShot);
           return await this.anthropicService.chat({
             ...chatArgs,
             persistState: false, // Don't persist here since we handle it in ReactorConversationService
@@ -8668,6 +8710,7 @@ export default class ReactorConversationService
             cacheHitTokens: cacheUsage.cacheHitTokens,
             cacheMissTokens: cacheUsage.cacheMissTokens,
             cacheWriteTokens: cacheUsage.cacheWriteTokens,
+            cacheLongWriteTokens: cacheUsage.cacheLongWriteTokens,
             use_case: conversation.use_case || 'standalone',
             status: 'success',
             toolCallsCount: responseMessage?.tool_calls?.length || 0,

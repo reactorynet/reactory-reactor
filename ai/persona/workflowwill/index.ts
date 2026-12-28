@@ -1,3 +1,4 @@
+import { PROMPT_DATE_REFERENCE } from '../loader/system-prompt';
 import { ingest } from "@reactory/server-core/utils/io"
 import path from "path";
 import appearance from './appearance';
@@ -186,7 +187,7 @@ const buildSystemPrompt = (userRoles: string[] = ['USER'], availableTools: any[]
   const resourceDescription = buildResourceDescriptions(WORKFLOW_RESOURCES);
 
   return (WORKFLOW_PERSONA_TEXT + '\n\n' + WORKFLOW_FEATURES_TEXT)
-    .replace(/<%= date %>/g, new Date().toISOString())
+    .replace(/<%= date %>/g, PROMPT_DATE_REFERENCE)
     .replace(/<%= userRole %>/g, userRoles.join(', '))
     .replace(/<%= roleSpecificCapabilities %>/g, roleCapabilities)
     .replace(/<%= resourceDescription %>/g, resourceDescription)

@@ -189,6 +189,11 @@ const env = [
     defaultValue: 'prompt',
   },
   {
+    key: 'REACTOR_PROMPT_CACHING',
+    description: 'Set to off to stop sending prompt cache settings to every AI provider. Per provider or model, use promptCaching in the registry instead.',
+    defaultValue: 'on',
+  },
+  {
     key: 'REACTOR_TOOL_ENVIRONMENT',
     description: 'Overrides the detected tool execution environment for availability checks. Accepts LOCAL or CLOUD. Normally unset: a desktop install (IS_DESKTOP_INSTALL) is LOCAL, anything else is CLOUD.',
   },
