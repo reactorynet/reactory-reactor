@@ -40,6 +40,64 @@ export const AI_PROVIDER_EDIT_FORM = 'reactor.AiProviderEdit@1.0.0';
  * resolved definition per form id (see forms/aiProviders/edit/schema.ts). */
 export const AI_PROVIDER_CREATE_FORM = 'reactor.AiProviderCreate@1.0.0';
 
+/**
+ * The fields the providers grid shows, selected again by the save mutations so
+ * the `provider` in the change event is a complete row. The detail panel merges
+ * that object into its state, and the editor opens from it.
+ */
+const PROVIDER_RESULT_FIELDS = `
+  id
+  name
+  description
+  providerType
+  endpointUrl
+  apiVersion
+  defaultModel
+  authComponentFqn
+  capabilities
+  roles
+  credentialRequirements
+  isEnabled
+  authMethod
+  oauth { issuer clientId scopes audience }
+  aws { region profile roleArn roleSessionName }
+  rateLimits { requestsPerMinute tokensPerMinute concurrentRequests }
+  credentialEnvVars { field envVar }
+`;
+
+const RATE_LIMIT_KEYS = ['requestsPerMinute', 'tokensPerMinute', 'concurrentRequests'];
+
+/**
+ * `ReactorProviderRateLimitsInput` from the form's rate limits. The value is
+ * rebuilt key by key, because a grid row carries the output type's `__typename`
+ * and GraphQL rejects any field the input type does not define. Blank fields are
+ * left out. Returns `undefined` when there is nothing to send, and `null` when
+ * the object is present but every field is empty, which clears the limits.
+ */
+export const buildRateLimitsInput = (rateLimits: any): Record<string, number> | null | undefined => {
+  if (!rateLimits || typeof rateLimits !== 'object') return undefined;
+  const input: Record<string, number> = {};
+  RATE_LIMIT_KEYS.forEach((key) => {
+    const raw = rateLimits[key];
+    if (raw === undefined || raw === null || raw === '') return;
+    const value = Number(raw);
+    if (Number.isFinite(value)) input[key] = Math.trunc(value);
+  });
+  return Object.keys(input).length > 0 ? input : null;
+};
+
+/**
+ * `[ReactorProviderCredentialEnvVarInput!]` from the form's list. Rows are rebuilt so a
+ * row from the grid does not carry `__typename`; blank rows are dropped. The server
+ * validates the names. Returns `undefined` when the form has no list.
+ */
+export const buildCredentialEnvVarsInput = (rows: any): Array<{ field: string; envVar: string }> | undefined => {
+  if (!Array.isArray(rows)) return undefined;
+  return rows
+    .map((row: any) => ({ field: `${row?.field ?? ''}`.trim(), envVar: `${row?.envVar ?? ''}`.trim() }))
+    .filter((row) => row.field !== '' || row.envVar !== '');
+};
+
 /** Resolves the editor form FQN for the given mode. */
 export const aiProviderEditorFormFor = (mode: 'create' | 'edit'): string =>
   mode === 'edit' ? AI_PROVIDER_EDIT_FORM : AI_PROVIDER_CREATE_FORM;
@@ -74,6 +132,12 @@ export interface IAiProviderWorkflowModule {
   testConnection(args: { provider?: any; rowData?: any; testModelId?: string }): Promise<any | null>;
   /** Re-sync baseline providers from providers.yaml into the database. */
   syncFromYaml(args?: { overwrite?: boolean }): Promise<any | null>;
+  /** The app-wide key status of a provider (stored secret names, masked hint). ADMIN only. */
+  getAppAuth(args: { providerId: string }): Promise<any | null>;
+  /** Saves the app-wide credentials of a provider. ADMIN only. */
+  saveAppAuth(args: { providerId: string; credentials: Record<string, string> }): Promise<any | null>;
+  /** Removes the app-wide credentials of a provider. ADMIN only. */
+  removeAppAuth(args: { providerId: string }): Promise<boolean>;
   notifyProviderChange(action: string, payload?: Omit<IAiProviderChangePayload, 'action'>): void;
 }
 
@@ -151,7 +215,8 @@ const AiProviderWorkflow = (props: IAiProviderWorkflowProps): IAiProviderWorkflo
       'authComponentFqn',
       'capabilities',
       'roles',
-      'rateLimits',
+      // Missing from this list, so the editor's checkboxes were dropped on every save.
+      'credentialRequirements',
       'isEnabled',
     ].forEach((key) => {
       const value = source[key];
@@ -171,6 +236,16 @@ const AiProviderWorkflow = (props: IAiProviderWorkflowProps): IAiProviderWorkflo
 
     if (typeof input.isEnabled !== 'boolean') {
       input.isEnabled = source.isEnabled !== false;
+    }
+
+    const rateLimits = buildRateLimitsInput(source.rateLimits);
+    if (rateLimits !== undefined) input.rateLimits = rateLimits;
+
+    // Environment variables only apply to API keys; for another method the list is not
+    // in the form at all and the stored one is left as it is.
+    if ((source.authMethod ?? 'API_KEY') === 'API_KEY') {
+      const envVars = buildCredentialEnvVarsInput(source.credentialEnvVars);
+      if (envVars !== undefined) input.credentialEnvVars = envVars;
     }
 
     // Auth method, and the OAuth client settings only when users sign in. The
@@ -223,18 +298,7 @@ const AiProviderWorkflow = (props: IAiProviderWorkflowProps): IAiProviderWorkflo
         }
         result = await reactory.graphqlMutation<any, any>(
           `mutation ReactorUpdateAiProvider($id: String!, $input: ReactorUpdateAiProviderInput!) {
-            ReactorUpdateAiProvider(id: $id, input: $input) {
-              id
-              name
-              description
-              providerType
-              endpointUrl
-              apiVersion
-              defaultModel
-              authComponentFqn
-              roles
-              isEnabled
-            }
+            ReactorUpdateAiProvider(id: $id, input: $input) {${PROVIDER_RESULT_FIELDS}}
           }`,
           { id, input }
         );
@@ -251,18 +315,7 @@ const AiProviderWorkflow = (props: IAiProviderWorkflowProps): IAiProviderWorkflo
         }
         result = await reactory.graphqlMutation<any, any>(
           `mutation ReactorCreateAiProvider($input: ReactorCreateAiProviderInput!) {
-            ReactorCreateAiProvider(input: $input) {
-              id
-              name
-              description
-              providerType
-              endpointUrl
-              apiVersion
-              defaultModel
-              authComponentFqn
-              roles
-              isEnabled
-            }
+            ReactorCreateAiProvider(input: $input) {${PROVIDER_RESULT_FIELDS}}
           }`,
           { input }
         );
@@ -431,6 +484,58 @@ const AiProviderWorkflow = (props: IAiProviderWorkflowProps): IAiProviderWorkflo
     }
   };
 
+  const AUTH_STATUS_FIELDS = `
+    provider configured isDefault isAppDefault source endpoint organization maskedKeyHint
+    authMethod storedSecretFields fieldValues signedIn signedInAs sessionExpiresAt signInSupported
+  `;
+
+  const getAppAuth = async ({ providerId }: { providerId: string }) => {
+    try {
+      const result = await reactory.graphqlQuery<any, any>(
+        `query ReactorAppProviderAuth($providerId: String!) {
+          ReactorAppProviderAuth(providerId: $providerId) {${AUTH_STATUS_FIELDS}}
+        }`,
+        { providerId },
+        { fetchPolicy: 'network-only' }
+      );
+      return result?.data?.ReactorAppProviderAuth ?? null;
+    } catch (error) {
+      reactory.log('AiProviderWorkflow: getAppAuth failed', { providerId, error }, 'error');
+      return null;
+    }
+  };
+
+  /** Throws the server's message so the dialog can show it next to the fields. */
+  const saveAppAuth = async ({ providerId, credentials }: { providerId: string; credentials: Record<string, string> }) => {
+    const result = await reactory.graphqlMutation<any, any>(
+      `mutation ReactorSaveProviderAuth($input: ReactorSaveProviderAuthInput!) {
+        ReactorSaveProviderAuth(input: $input) {${AUTH_STATUS_FIELDS}}
+      }`,
+      { input: { providerId, credentials, setAsAppDefault: true, setAsAccountDefault: false } }
+    );
+    const saved = result?.data?.ReactorSaveProviderAuth;
+    if (!saved) throw new Error(result?.errors?.[0]?.message || 'Could not save the app key');
+    reactory.createNotification('App key saved. Everyone without a key of their own now uses it.', { type: 'success' });
+    emitProviderChange('appAuthChanged', { providerId });
+    return saved;
+  };
+
+  const removeAppAuth = async ({ providerId }: { providerId: string }) => {
+    const result = await reactory.graphqlMutation<any, any>(
+      `mutation ReactorRemoveAppProviderAuth($providerId: String!) {
+        ReactorRemoveAppProviderAuth(providerId: $providerId)
+      }`,
+      { providerId }
+    );
+    if (result?.errors?.length) throw new Error(result.errors[0].message);
+    const removed = result?.data?.ReactorRemoveAppProviderAuth === true;
+    if (removed) {
+      reactory.createNotification('App key removed', { type: 'success' });
+      emitProviderChange('appAuthChanged', { providerId });
+    }
+    return removed;
+  };
+
   return {
     notifyProviderChange: emitProviderChange,
     addNew: () => requestEdit({ mode: 'create' }),
@@ -441,6 +546,9 @@ const AiProviderWorkflow = (props: IAiProviderWorkflowProps): IAiProviderWorkflo
     deleteProvider: removeProviders,
     testConnection,
     syncFromYaml,
+    getAppAuth,
+    saveAppAuth,
+    removeAppAuth,
   };
 };
 
@@ -453,8 +561,9 @@ const Definition: any = {
   componentType: 'workflow',
 };
 
+// `typeof` so the module can also be imported outside a browser (unit tests).
 //@ts-ignore
-if (window && window.reactory) {
+if (typeof window !== 'undefined' && window.reactory) {
   //@ts-ignore
   const reactory: Reactory.Client.IReactoryApi = window.reactory.api as Reactory.Client.IReactoryApi;
   reactory.registerComponent(

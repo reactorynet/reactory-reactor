@@ -10,6 +10,7 @@ import ReactorSkills from './ai/skills';
 import { mcpOAuthPassportProvider } from './ai/macro/mcp/oauth/routes';
 import env from './env';
 import { registerProviderRoleSource } from './services/reactor/providerRoleSource';
+import { REACTOR_MODULE_ROLES } from './roles';
 
 const ClientCertificate = require.resolve('./certs/reactory-web-client.cert');
 const {
@@ -68,20 +69,7 @@ const ReactorModule: Reactory.Server.IReactoryModule = {
     skills: ReactorSkills,
   },
   description: 'Reactory Reactor Module',
-  roles: [
-    // Chrome Browser Bridge: grants the chrome_* tools and the pairing page
-    // without the broader developer roles.
-    'CHROME_USER',
-    'FORM_DEVELOPER',
-    'PROJECT_REPORTER',
-    'SUPERADMIN',
-    'SUPPORT',
-    'SUPPORT_ADMIN',
-    'SYSADMIN',
-    'TESTER',
-    'WORKFLOW_ADMIN',
-    'WORKFLOW_OPERATOR',
-  ],
+  roles: REACTOR_MODULE_ROLES,
 };
 
 export default ReactorModule;

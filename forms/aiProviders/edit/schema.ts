@@ -10,6 +10,28 @@ import Reactory from '@reactorynet/reactory-core';
  * resolved first. Registering distinct form ids - reactor.AiProviderEdit and
  * reactor.AiProviderCreate - keeps create and edit schemas deterministic.
  */
+/**
+ * Provider integration types, as stored in `reactory_ai_providers.providerType`.
+ *
+ * Single source of truth for the editor's schema enum, the grid schema enum and
+ * the editor's SelectWidget options. Only the types that
+ * ReactorConversationService.executeProviderChat can serve:
+ *  - `anthropic`, `bedrock` - own services, routed by type (ReactorProviderService.TYPE_ROUTED_SERVICES)
+ *  - `google`, `ollama`     - own services (GoogleAIService, OllamaAIService)
+ *  - `openai`, `xai`        - OpenAIService (the default branch); xai has its own endpoint preset
+ * Keep in sync with the switch in executeProviderChat.
+ */
+export const PROVIDER_TYPE_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'openai', label: 'OpenAI' },
+  { value: 'xai', label: 'xAI (Grok)' },
+  { value: 'anthropic', label: 'Anthropic' },
+  { value: 'google', label: 'Google Gemini' },
+  { value: 'bedrock', label: 'Amazon Bedrock' },
+  { value: 'ollama', label: 'Ollama' },
+];
+
+export const PROVIDER_TYPES = PROVIDER_TYPE_OPTIONS.map((option) => option.value);
+
 /** Auth methods, as the GraphQL enum `ReactorProviderAuthMethod`. */
 export const AUTH_METHOD_OPTIONS = ['API_KEY', 'OAUTH_DEVICE', 'NONE', 'AWS_SIGV4'];
 
@@ -45,6 +67,37 @@ export const OAuthConfigSchema = {
       type: 'string',
       title: 'Audience',
       description: 'Optional. Sent as the audience parameter when the IdP needs one.',
+    },
+  },
+};
+
+/**
+ * Which server environment variable holds each credential, shown only for API_KEY.
+ * The last place the server looks for a key: after the user's own key, the app-wide key
+ * and the persona. Names only, never values.
+ */
+export const CredentialEnvVarsSchema = {
+  type: 'array',
+  title: 'Environment variables',
+  description:
+    "The server reads the key from these variables when there is no app-wide key and the user has none of their own. Give the variable's name, e.g. OPENAI_API_KEY, never the key itself.",
+  items: {
+    type: 'object',
+    required: ['field', 'envVar'],
+    properties: {
+      field: {
+        type: 'string',
+        title: 'Credential',
+        enum: ['apiKey', 'endpoint', 'apiVersion', 'organization', 'deploymentName'],
+        enumNames: ['API key', 'Endpoint URL', 'API version', 'Organization', 'Deployment name'],
+        default: 'apiKey',
+      },
+      envVar: {
+        type: 'string',
+        title: 'Variable name',
+        // The server validates the name too; the form only helps.
+        pattern: '^[A-Za-z_][A-Za-z0-9_]*$',
+      },
     },
   },
 };
@@ -107,18 +160,10 @@ const buildSchema = (isEdit: boolean): Reactory.Schema.AnySchema => ({
     providerType: {
       type: 'string',
       title: 'Provider Type',
-      enum: [
-        'openai',
-        'anthropic',
-        'google',
-        'azure-openai',
-        'ollama',
-        'bedrock',
-        'cohere',
-        'deepseek',
-        'custom',
-      ],
-      default: 'custom',
+      description: 'Which integration serves this provider. Use OpenAI for any other OpenAI-compatible API.',
+      enum: PROVIDER_TYPES,
+      enumNames: PROVIDER_TYPE_OPTIONS.map((option) => option.label),
+      default: 'openai',
     },
     endpointUrl: {
       type: 'string',
@@ -205,7 +250,13 @@ const buildSchema = (isEdit: boolean): Reactory.Schema.AnySchema => ({
   dependencies: {
     authMethod: {
       oneOf: [
-        { properties: { authMethod: { enum: ['API_KEY', 'NONE'] } } },
+        {
+          properties: {
+            authMethod: { enum: ['API_KEY'] },
+            credentialEnvVars: CredentialEnvVarsSchema,
+          },
+        },
+        { properties: { authMethod: { enum: ['NONE'] } } },
         {
           properties: {
             authMethod: { enum: ['OAUTH_DEVICE'] },
@@ -230,5 +281,6 @@ export const AiProviderEditSchema = buildSchema(true);
 
 /** Create schema - provider id is required and editable. */
 export const AiProviderCreateSchema = buildSchema(false);
+
 
 export default AiProviderEditSchema;

@@ -142,6 +142,24 @@ type ReactorProviderConfig {
   aws: ReactorProviderAwsConfig
   "Credential inputs for the configure dialog. Empty for OAUTH_DEVICE, NONE and AWS_SIGV4."
   credentialFields: [ReactorProviderCredentialField!]!
+  """
+  Which server environment variable holds each credential, e.g. apiKey -> OPENAI_API_KEY.
+  Variable names only, never values. Only for ADMIN users; empty for anyone else.
+  """
+  credentialEnvVars: [ReactorProviderCredentialEnvVar!]!
+}
+
+"A credential field and the server environment variable that holds its value."
+type ReactorProviderCredentialEnvVar {
+  "Credential field, e.g. apiKey, endpoint or deploymentName."
+  field: String!
+  "Environment variable name, e.g. OPENAI_API_KEY."
+  envVar: String!
+}
+
+input ReactorProviderCredentialEnvVarInput {
+  field: String!
+  envVar: String!
 }
 
 """
@@ -332,6 +350,19 @@ extend type Query {
   ReactorUserProviderAuth: [ReactorProviderAuthConfig!]!
 
   """
+  Whether the current user may keep their own provider key on their account: they hold
+  the AI_ALLOW_PROVIDER_USER_KEY role. Without it they use the app-wide key or the
+  server's environment.
+  """
+  ReactorCanStoreUserProviderKey: Boolean!
+
+  """
+  The app-wide credential status of a provider (stored secret names, non-secret values,
+  masked key hint). Never a secret value. ADMIN only.
+  """
+  ReactorAppProviderAuth(providerId: String!): ReactorProviderAuthConfig!
+
+  """
   Get all providers for administrative management with optional filtering and server-side paging.
   """
   ReactorAiProvidersAdmin(filter: ReactorAiProviderFilterInput, paging: PagingRequest): ReactorAiProvidersPagedResponse!
@@ -381,6 +412,8 @@ input ReactorCreateAiProviderInput {
   defaultModelId: String
   authComponentFqn: String
   credentialRequirements: [String!]
+  "Which environment variable holds each credential. Names only; send [] to clear."
+  credentialEnvVars: [ReactorProviderCredentialEnvVarInput!]
   capabilities: [String!]
   roles: [String!]
   rateLimits: ReactorProviderRateLimitsInput
@@ -399,6 +432,8 @@ input ReactorUpdateAiProviderInput {
   defaultModelId: String
   authComponentFqn: String
   credentialRequirements: [String!]
+  "Which environment variable holds each credential. Names only; send [] to clear."
+  credentialEnvVars: [ReactorProviderCredentialEnvVarInput!]
   capabilities: [String!]
   roles: [String!]
   rateLimits: ReactorProviderRateLimitsInput
@@ -479,6 +514,9 @@ extend type Mutation {
   provider this is a sign-out (revoke + remove).
   """
   ReactorRemoveProviderAuth(input: ReactorRemoveProviderAuthInput!): Boolean!
+
+  "Removes the app-wide credentials of a provider. ADMIN only."
+  ReactorRemoveAppProviderAuth(providerId: String!): Boolean!
 
   "Starts a device sign-in for the current user. The device code stays on the server."
   ReactorStartProviderSignIn(providerId: String!): ReactorProviderSignInChallenge!

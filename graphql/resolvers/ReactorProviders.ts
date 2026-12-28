@@ -4,6 +4,7 @@ import ApiError, { InsufficientPermissions } from "@reactory/server-core/excepti
 import { hasAnyContextRole, requireSignedIn } from "@reactory/server-modules/reactory-reactor/services/reactor/access";
 import { hasAdministrativeRole } from "@reactory/server-modules/reactory-reactor/services/reactor/identity";
 import {
+  credentialEnvVarList,
   deriveCredentialFields,
   normalizeAuthMethod,
   type ProviderAuthMethod,
@@ -87,6 +88,20 @@ class ReactorProvidersResolver {
   @property("ReactorProviderConfig", "credentialFields")
   ReactorProviderConfigCredentialFields(provider: ProviderAuthFieldsSource): ProviderCredentialField[] {
     return deriveCredentialFields(provider ?? {});
+  }
+
+  /**
+   * Which environment variable holds each credential. Names, not values, but they still
+   * say where the server keeps its keys, so only ADMIN users see them.
+   */
+  @property("ReactorProviderConfig", "credentialEnvVars")
+  ReactorProviderConfigCredentialEnvVars(
+    provider: ProviderAuthFieldsSource,
+    _args: unknown,
+    context: Reactory.Server.IReactoryContext
+  ): Array<{ field: string; envVar: string }> {
+    if (!hasAnyContextRole(context, PROVIDER_ADMIN_ROLES)) return [];
+    return credentialEnvVarList(provider?.credentialEnvVars);
   }
 
   @query("ReactorProviders")

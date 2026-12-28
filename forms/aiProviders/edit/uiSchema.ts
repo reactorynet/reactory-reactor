@@ -1,4 +1,5 @@
 import Reactory from '@reactorynet/reactory-core';
+import { PROVIDER_TYPE_OPTIONS } from './schema';
 
 /**
  * UI schema for the AI Provider editor.
@@ -42,7 +43,7 @@ const uiSchema: Reactory.Schema.IFormUISchema = {
     {
       title: 'Access',
       icon: 'key',
-      fields: ['authMethod', 'oauth', 'aws', 'capabilities', 'roles', 'credentialRequirements', 'isEnabled'],
+      fields: ['authMethod', 'oauth', 'aws', 'credentialEnvVars', 'capabilities', 'roles', 'credentialRequirements', 'isEnabled'],
     },
     {
       title: 'Limits',
@@ -71,6 +72,7 @@ const uiSchema: Reactory.Schema.IFormUISchema = {
     { authMethod: { xs: 12, sm: 12, md: 6, lg: 6 } },
     { oauth: { xs: 12 } },
     { aws: { xs: 12 } },
+    { credentialEnvVars: { xs: 12 } },
     {
       capabilities: { xs: 12, sm: 12, md: 6, lg: 6 },
       roles: { xs: 12, sm: 12, md: 6, lg: 6 },
@@ -87,6 +89,15 @@ const uiSchema: Reactory.Schema.IFormUISchema = {
   },
   name: {
     'ui:placeholder': 'OpenAI',
+  },
+  providerType: {
+    // Reactory's SelectWidget reads its options from selectOptions; it does not
+    // fall back to the schema enum, so without these it lists only "None".
+    'ui:widget': 'SelectWidget',
+    'ui:options': {
+      selectOptions: PROVIDER_TYPE_OPTIONS.map(({ value, label }) => ({ value, label })),
+      remoteData: false,
+    },
   },
   description: {
     'ui:widget': 'textarea',
@@ -158,6 +169,40 @@ const uiSchema: Reactory.Schema.IFormUISchema = {
     },
     audience: {
       'ui:placeholder': 'api://gateway',
+    },
+  },
+  // Shown only for API_KEY (schema `dependencies`). Variable names, never keys: the
+  // app-wide key itself is set from the provider's detail panel (Set app key).
+  credentialEnvVars: {
+    'ui:options': {
+      variant: 'section',
+      allowAdd: true,
+      allowDelete: true,
+      allowReorder: false,
+    },
+    items: {
+      'ui:grid-layout': [
+        {
+          field: { xs: 12, sm: 5, md: 4, lg: 4 },
+          envVar: { xs: 12, sm: 7, md: 8, lg: 8 },
+        },
+      ],
+      field: {
+        'ui:widget': 'SelectWidget',
+        'ui:options': {
+          selectOptions: [
+            { value: 'apiKey', label: 'API key' },
+            { value: 'endpoint', label: 'Endpoint URL' },
+            { value: 'apiVersion', label: 'API version' },
+            { value: 'organization', label: 'Organization' },
+            { value: 'deploymentName', label: 'Deployment name' },
+          ],
+          remoteData: false,
+        },
+      },
+      envVar: {
+        'ui:placeholder': 'OPENAI_API_KEY',
+      },
     },
   },
   // Shown only for AWS_SIGV4 (schema `dependencies`).

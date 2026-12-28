@@ -47,7 +47,9 @@ const makeContext = (overrides: Partial<Reactory.Server.IReactoryContext> & { us
   return {
     user: overrides.user ?? makeUser(),
     partner: overrides.partner ?? { auth_config: [], save: jest.fn(async () => true) },
-    hasRole: overrides.hasRole ?? ((_r: string) => false),
+    // Keeping a key on the account needs AI_ALLOW_PROVIDER_USER_KEY; these tests are about
+    // what happens once it is allowed. ReactorProviderService.userKeyRole.test.ts covers the gate.
+    hasRole: overrides.hasRole ?? ((r: string) => r === 'AI_ALLOW_PROVIDER_USER_KEY'),
     error: jest.fn(),
     log: jest.fn(),
     warn: jest.fn(),

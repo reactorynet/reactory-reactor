@@ -9,10 +9,12 @@ import {
 } from "../../utils/credential-encryption";
 import { ReactorPostgresDataSource, ReactoryAiProvider, ReactoryAiModel, seedAiProviders } from "../../models";
 import {
+  AI_ALLOW_PROVIDER_USER_KEY_ROLE,
   deriveCredentialFields,
   isSecretCredentialField,
   normalizeAuthMethod,
   normalizeAwsConfig,
+  normalizeCredentialEnvVars,
   normalizeOAuthConfig,
   resolveProviderAuthSettings,
   type ProviderAuthMethod,
@@ -818,7 +820,7 @@ class ReactorProviderService implements IReactorProviderService {
       entity.authComponentFqn = input.authComponentFqn;
       entity.defaultModelId = input.defaultModelId;
       entity.credentialRequirements = input.credentialRequirements || [];
-      entity.credentialEnvVars = input.credentialEnvVars || {};
+      entity.credentialEnvVars = normalizeCredentialEnvVars(input.credentialEnvVars);
       entity.capabilities = input.capabilities || [];
       entity.roles = providerRoles(input.roles);
       entity.rateLimits = input.rateLimits;
@@ -852,7 +854,7 @@ class ReactorProviderService implements IReactorProviderService {
       defaultModel: input.defaultModelId,
       capabilities: input.capabilities || [],
       credentialRequirements: input.credentialRequirements || [],
-      credentialEnvVars: input.credentialEnvVars || {},
+      credentialEnvVars: normalizeCredentialEnvVars(input.credentialEnvVars),
       roles: providerRoles(input.roles),
       rateLimits: input.rateLimits,
       isEnabled: input.isEnabled !== false,
@@ -897,7 +899,7 @@ class ReactorProviderService implements IReactorProviderService {
       if (input.authComponentFqn !== undefined) entity.authComponentFqn = input.authComponentFqn;
       if (input.defaultModelId !== undefined) entity.defaultModelId = input.defaultModelId;
       if (input.credentialRequirements !== undefined) entity.credentialRequirements = input.credentialRequirements;
-      if (input.credentialEnvVars !== undefined) entity.credentialEnvVars = input.credentialEnvVars;
+      if (input.credentialEnvVars !== undefined) entity.credentialEnvVars = normalizeCredentialEnvVars(input.credentialEnvVars);
       if (input.capabilities !== undefined) entity.capabilities = input.capabilities;
       if (input.roles !== undefined) entity.roles = providerRoles(input.roles);
       if (input.rateLimits !== undefined) entity.rateLimits = input.rateLimits;
@@ -928,6 +930,8 @@ class ReactorProviderService implements IReactorProviderService {
     if (input.capabilities !== undefined) provider.capabilities = input.capabilities;
     if (input.roles !== undefined) provider.roles = providerRoles(input.roles);
     if (input.rateLimits !== undefined) provider.rateLimits = input.rateLimits;
+    if (input.credentialRequirements !== undefined) provider.credentialRequirements = input.credentialRequirements;
+    if (input.credentialEnvVars !== undefined) provider.credentialEnvVars = normalizeCredentialEnvVars(input.credentialEnvVars);
     return provider;
   }
 
@@ -1781,11 +1785,54 @@ class ReactorProviderService implements IReactorProviderService {
   }
 
   /**
+   * Whether the current user may keep their own key for a provider. Administrators set
+   * the app-wide key instead; they need the role too to keep a key of their own.
+   */
+  canStoreUserProviderKey(): boolean {
+    try {
+      return this.context?.hasRole?.(AI_ALLOW_PROVIDER_USER_KEY_ROLE) === true;
+    } catch {
+      // The anonymous fallback user's hasRole throws.
+      return false;
+    }
+  }
+
+  /**
+   * The app-wide (partner.auth_config) credential status of a provider, for the admin
+   * provider screen: which secrets are stored, the non-secret values and a masked key
+   * hint. Never a secret value. ADMIN only.
+   */
+  async getAppProviderAuth(providerId: string): Promise<ReactorProviderAuthStatus> {
+    if (!(this.context.hasRole?.("ADMIN") ?? false)) {
+      throw new Error("Only ADMIN users can read the app-wide provider credentials");
+    }
+    const provider = await this.getProvider(providerId);
+    const appAuth = this.findAppAuth(providerId);
+    // The app entry keeps its values under `properties`; buildAuthStatus reads `props`.
+    // Read the same way as a user entry: the same echo, and nothing secret.
+    const asEntry: StoredAuthEntry | undefined = appAuth ? { ...appAuth, props: appAuth.properties } : undefined;
+    const status = this.buildAuthStatus(providerId, provider, asEntry, appAuth);
+    return {
+      ...status,
+      configured: !!appAuth?.enabled,
+      isDefault: false,
+      isAppDefault: !!appAuth?.enabled,
+      source: appAuth?.enabled ? "app" : "none",
+    };
+  }
+
+  /**
    * Saves provider auth credentials for the current user. Encrypts sensitive
    * values, writes to user.authentications[ai-provider:<id>], and — when
    * setAsAccountDefault is true — clears isDefault on every other ai-provider:*
    * auth the user holds so only one provider is flagged as default at a time.
-   * When setAsAppDefault is true (ADMIN only), updates partner.auth_config.
+   *
+   * When setAsAppDefault is true (ADMIN only) the credentials are the app-wide ones
+   * and are written to partner.auth_config only. They are not also stored on the
+   * administrator's account: a user's key wins over the app key, so a copy there would
+   * keep the administrator on that copy after the app key changes.
+   *
+   * Keeping a key of one's own needs the AI_ALLOW_PROVIDER_USER_KEY role.
    *
    * A secret field that is omitted or blank keeps its stored value, so a user
    * can change only the endpoint. OAUTH_DEVICE providers take no credentials
@@ -1850,9 +1897,20 @@ class ReactorProviderService implements IReactorProviderService {
       return this.buildAuthStatus(providerId, provider, this.findUserAuth(providerId), undefined);
     }
 
-    // Keep stored secrets the request leaves blank.
-    const existingEntry = this.findUserAuth(providerId);
-    const existingRaw = plainProps(existingEntry?.props);
+    // Keep stored secrets the request leaves blank: from the app entry for an app-wide
+    // save, else from the user's own entry.
+    if (setAsAppDefault) {
+      if (!(this.context.hasRole?.("ADMIN") ?? false)) {
+        throw new Error("Only ADMIN users can set app-level provider defaults");
+      }
+    } else if (!this.canStoreUserProviderKey()) {
+      throw new Error(
+        `You cannot keep your own key for ${providerName}: that needs the ${AI_ALLOW_PROVIDER_USER_KEY_ROLE} role. ` +
+          "Ask an administrator to set the key for everyone in this app, or to give you the role."
+      );
+    }
+    const existingEntry = setAsAppDefault ? this.findAppAuth(providerId) : this.findUserAuth(providerId);
+    const existingRaw = plainProps(setAsAppDefault ? existingEntry?.properties : existingEntry?.props);
     let existing: Record<string, unknown> = {};
     if (existingRaw) {
       try {
@@ -1874,6 +1932,26 @@ class ReactorProviderService implements IReactorProviderService {
       }
     }
 
+    const encrypted = encryptCredentials(credentials);
+
+    if (setAsAppDefault) {
+      // App-wide only: see the method comment. ADMIN was checked above.
+      const partner = this.context.partner as any;
+      if (!partner) throw new Error("There is no application to store the app-wide key on.");
+      const existingConfigs: any[] = partner.auth_config || [];
+      const existingIdx = existingConfigs.findIndex((c: any) => c.provider === authKey);
+      const authConfigEntry = { provider: authKey, enabled: true, properties: encrypted };
+      if (existingIdx >= 0) {
+        existingConfigs[existingIdx] = authConfigEntry;
+      } else {
+        existingConfigs.push(authConfigEntry);
+      }
+      partner.auth_config = existingConfigs;
+      partner.markModified?.("auth_config");
+      await partner.save();
+      return this.getAppProviderAuth(providerId);
+    }
+
     // An entry left by an OAuth sign-in (the provider was switched to API keys)
     // must not be merged into: it would keep the tokens. An AWS_SIGV4 entry holds
     // only flags and is replaced the same way.
@@ -1881,7 +1959,6 @@ class ReactorProviderService implements IReactorProviderService {
       await user.removeAuthentication(authKey);
     }
 
-    const encrypted = encryptCredentials(credentials);
     if (setAsAccountDefault !== undefined) {
       encrypted.isDefault = setAsAccountDefault === true;
     }
@@ -1898,37 +1975,11 @@ class ReactorProviderService implements IReactorProviderService {
       lastLogin: new Date(),
     });
 
-    if (setAsAppDefault) {
-      const isAdmin = this.context.hasRole?.("ADMIN") ?? false;
-      if (!isAdmin) {
-        throw new Error("Only ADMIN users can set app-level provider defaults");
-      }
-
-      const partner = this.context.partner as any;
-      if (partner) {
-        const existingConfigs: any[] = partner.auth_config || [];
-        const existingIdx = existingConfigs.findIndex((c: any) => c.provider === authKey);
-        const authConfigEntry = {
-          provider: authKey,
-          enabled: true,
-          properties: encrypted,
-        };
-        if (existingIdx >= 0) {
-          existingConfigs[existingIdx] = authConfigEntry;
-        } else {
-          existingConfigs.push(authConfigEntry);
-        }
-        partner.auth_config = existingConfigs;
-        await partner.save();
-      }
-    }
-
     const status = this.buildAuthStatus(providerId, provider, this.findUserAuth(providerId), this.findAppAuth(providerId));
     return {
       ...status,
       configured: true,
       isDefault: setAsAccountDefault !== false,
-      isAppDefault: setAsAppDefault === true || status.isAppDefault,
       source: "user",
     };
   }
@@ -1962,6 +2013,25 @@ class ReactorProviderService implements IReactorProviderService {
     }
     const authKey = `${AUTH_KEY_PREFIX}${providerId}`;
     await this.currentUser()?.removeAuthentication(authKey);
+    return true;
+  }
+
+  /**
+   * Removes the app-wide credentials of a provider (partner.auth_config). Users then
+   * fall back to their own key, if they may keep one, or the environment. ADMIN only.
+   */
+  async removeAppProviderAuth(providerId: string): Promise<boolean> {
+    if (!(this.context.hasRole?.("ADMIN") ?? false)) {
+      throw new Error("Only ADMIN users can remove the app-wide provider credentials");
+    }
+    const partner = this.context.partner as any;
+    const authKey = `${AUTH_KEY_PREFIX}${providerId}`;
+    const configs: any[] = partner?.auth_config || [];
+    const remaining = configs.filter((c: any) => c.provider !== authKey);
+    if (!partner || remaining.length === configs.length) return false;
+    partner.auth_config = remaining;
+    partner.markModified?.("auth_config");
+    await partner.save();
     return true;
   }
 

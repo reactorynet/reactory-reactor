@@ -101,6 +101,36 @@ describe('AI provider forms', () => {
     expect(options.map((option) => option.value)).toEqual(schema.properties.authMethod.enum);
   });
 
+  it('lists every provider type in the editor dropdown, for create and edit', () => {
+    [AiProviderEditForm, AiProviderCreateForm].forEach((form) => {
+      const ui = form.uiSchema as Record<string, any>;
+      const schema = form.schema as Record<string, any>;
+      const options: Array<{ value: string; label: string }> =
+        ui.providerType['ui:options'].selectOptions;
+
+      expect(ui.providerType['ui:widget']).toBe('SelectWidget');
+      expect(options.map((option) => option.value)).toEqual(schema.properties.providerType.enum);
+      options.forEach((option) => expect(option.label).toBeTruthy());
+    });
+  });
+
+  it('offers only the provider types ReactorConversationService can route', () => {
+    const schema = AiProviderEditForm.schema as Record<string, any>;
+    const types: string[] = schema.properties.providerType.enum;
+    // executeProviderChat: ollama, google, bedrock, anthropic, and the
+    // OpenAIService default (openai, xai).
+    expect([...types].sort()).toEqual(['anthropic', 'bedrock', 'google', 'ollama', 'openai', 'xai']);
+    expect(schema.properties.providerType.default).toBe('openai');
+  });
+
+  it('filters the grid by the same provider types as the editor', () => {
+    const grid = AiProvidersGridForm.schema as Record<string, any>;
+    const editor = AiProviderEditForm.schema as Record<string, any>;
+    expect(grid.properties.providers.items.properties.providerType.enum).toEqual(
+      editor.properties.providerType.enum
+    );
+  });
+
   it('groups the provider editor fields into tabs', () => {
     const ui: any = AiProviderEditForm.uiSchema;
     const layout: Array<{ title?: string; fields?: string[] }> = ui['ui:tab-layout'];
@@ -150,7 +180,10 @@ describe('AI provider forms', () => {
     const oauthBranch = branches.find((branch) => branch.properties?.authMethod?.enum?.includes('OAUTH_DEVICE'));
     const otherBranch = branches.find((branch) => branch.properties?.authMethod?.enum?.includes('API_KEY'));
     expect(otherBranch?.properties?.oauth).toBeUndefined();
-    expect(otherBranch?.properties?.authMethod?.enum).toEqual(['API_KEY', 'NONE']);
+    // API_KEY has its own branch (it adds the environment variable list); NONE adds nothing.
+    expect(otherBranch?.properties?.authMethod?.enum).toEqual(['API_KEY']);
+    const noneBranch = branches.find((branch) => branch.properties?.authMethod?.enum?.includes('NONE'));
+    expect(Object.keys(noneBranch?.properties ?? {})).toEqual(['authMethod']);
     expect(oauthBranch?.required).toEqual(['oauth']);
     expect(Object.keys(oauthBranch?.properties?.oauth?.properties ?? {})).toEqual(['issuer', 'clientId', 'scopes', 'audience']);
     expect(oauthBranch?.properties?.oauth?.required).toEqual(['issuer', 'clientId', 'scopes']);

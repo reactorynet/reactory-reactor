@@ -41,6 +41,10 @@ const providersQuery: Reactory.Forms.IReactoryFormQuery = {
           tokensPerMinute
           concurrentRequests
         }
+        credentialEnvVars {
+          field
+          envVar
+        }
         status {
           available
           lastChecked
