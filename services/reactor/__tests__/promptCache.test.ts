@@ -24,6 +24,7 @@ describe('promptCache', () => {
       ['openai', 'gpt-5.6-sol', 'openai-breakpoints'],
       ['openai', 'gpt-6-luna', 'openai-breakpoints'],
       ['xai', 'grok-4.5', 'xai'],
+      ['x-ai', 'grok-4.5', 'xai'],
       ['ollama', 'qwen3.6', 'ollama'],
       // These cache on their own, or may refuse a field they do not know.
       ['google', 'gemini-3.8-flash', 'none'],
@@ -33,6 +34,16 @@ describe('promptCache', () => {
       ['some-gateway', 'gpt-5.6-sol', 'none'],
     ])('caches by default: %s %s -> %s', (type, modelId, dialect) => {
       expect(resolve({ type, modelId }).dialect).toBe(dialect);
+    });
+
+    it('recognises xAI under another id by its declared type, and takes no other type from there', () => {
+      const declared = (providerType: string) =>
+        resolve({ type: 'my-gateway', providerId: 'my-gateway', providerType, modelId: 'some-model' }).dialect;
+      expect(declared('xai')).toBe('xai');
+      // `openai` is declared for every OpenAI-compatible endpoint, which may refuse the fields. An
+      // `ollama` provider with another id is not served by the Ollama service.
+      expect(declared('openai')).toBe('none');
+      expect(declared('ollama')).toBe('none');
     });
 
     it('defaults to five minutes', () => {

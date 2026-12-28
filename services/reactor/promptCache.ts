@@ -122,7 +122,7 @@ function takesBreakpoints(modelId: string): boolean {
   return major > 5 || (major === 5 && Number(version[2] ?? 0) >= 6);
 }
 
-function dialectFor(type: string, modelId: string, mode: PromptCachingMode): PromptCacheDialect {
+function dialectFor(type: string, declaredType: string, modelId: string, mode: PromptCachingMode): PromptCacheDialect {
   if (mode === 'off' || mode === 'implicit') return 'none';
   if (type === 'anthropic') return 'anthropic';
   if (type === 'bedrock') {
@@ -134,7 +134,9 @@ function dialectFor(type: string, modelId: string, mode: PromptCachingMode): Pro
     return mode === 'explicit' ? 'bedrock-claude' : 'none';
   }
   if (type === 'ollama') return 'ollama';
-  if (type === 'xai') return 'xai';
+  // xAI is served by the OpenAI-compatible service, where `type` is the provider's id. It is
+  // recognised by either of its usual ids, or by the type its registry entry declares.
+  if ([type, declaredType].some((name) => name === 'xai' || name === 'x-ai')) return 'xai';
   if (type === 'google') return 'none';
   // Everything else is served through the OpenAI-compatible service. Only OpenAI itself is known
   // to accept these fields; another endpoint may answer an unknown field with an error.
@@ -143,8 +145,13 @@ function dialectFor(type: string, modelId: string, mode: PromptCachingMode): Pro
 }
 
 export interface ResolvePromptCachingArgs {
-  /** The service that serves the provider: `anthropic`, `bedrock`, `google`, `ollama`, ... */
+  /**
+   * The service that serves the provider: `anthropic`, `bedrock`, `google` or `ollama`. For the
+   * OpenAI-compatible service, which serves every other provider, this is the provider's id.
+   */
   type: string;
+  /** The `providerType` of the registry entry. */
+  providerType?: string | null;
   providerId: string;
   modelId?: string;
   provider?: PromptCachingSettings | null;
@@ -163,7 +170,9 @@ export function resolvePromptCaching(args: ResolvePromptCachingArgs): ResolvedPr
   const key = `${args.providerId}/${modelId}`.toLowerCase();
   const disabled = args.oneShot || promptCachingDisabled(args.env) || markersRefused(key);
   return {
-    dialect: disabled ? 'none' : dialectFor(`${args.type}`.toLowerCase(), modelId, settings.mode ?? 'auto'),
+    dialect: disabled ? 'none' : dialectFor(
+      `${args.type}`.toLowerCase(), `${args.providerType ?? ''}`.toLowerCase(), modelId, settings.mode ?? 'auto',
+    ),
     ttl: settings.ttl ?? '5m',
     ttlConfigured: settings.ttl !== undefined,
     anchors: anchorsFor(args.contextLength, settings.anchors),

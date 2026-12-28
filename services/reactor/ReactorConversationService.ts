@@ -5940,7 +5940,7 @@ export default class ReactorConversationService
     }
     const model = entry?.models?.find((candidate: { id: string }) => candidate.id === modelId);
     return resolvePromptCaching({
-      type, providerId, modelId, oneShot,
+      type, providerType: entry?.providerType, providerId, modelId, oneShot,
       provider: entry?.promptCaching, model: model?.promptCaching, contextLength: model?.contextLength,
     });
   }
