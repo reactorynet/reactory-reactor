@@ -57,7 +57,7 @@ describe('promptCache', () => {
     [undefined, undefined, []],
     [1_000_000, [200_000, 990_000], [200_000]],
     [200_000, [100_000], [100_000]], // set on purpose for a smaller model
-    [1_000_000, [], []],
+    [1_000_000, [], [300_000, 600_000]], // an empty list is not a choice
   ])('context %s with configured anchors %j gets %j', (contextLength, configured, expected) => {
     expect(anchorsFor(contextLength as any, configured as any)).toEqual(expected);
     expect(resolve({ contextLength: contextLength as any, model: { anchors: configured as any } }).anchors).toEqual(expected);

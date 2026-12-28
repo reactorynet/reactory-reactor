@@ -220,11 +220,14 @@ describe("ReactorConversationService - compaction durability", () => {
         spies.push(update);
         update.mockClear();
         await service.compactConversationHistory(String(conversation._id), 95_000, 100_000);
-        return { order, calls: update.mock.calls as any[], id: String(conversation._id) };
+        const owner = service.context.user._id.toHexString();
+        return { order, calls: update.mock.calls as any[], id: String(conversation._id), owner };
       };
       const done = await resets(true);
       expect(done.order).toEqual(["summary", "archive", "reset"]);
-      expect(done.calls[0][0]).toEqual({ _id: done.id });
+      expect(done.calls[0][0]).toEqual({
+        _id: done.id, user: done.owner, $or: [{ clientKey: "reactory" }, { clientKey: null }],
+      });
       expect(done.calls[0][1]).toMatchObject({
         $inc: { "promptCache.epoch": 1 },
         $unset: { "promptCache.anchors": 1, "promptCache.tail": 1 },

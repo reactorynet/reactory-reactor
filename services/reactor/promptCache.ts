@@ -63,7 +63,7 @@ const COMPACTION_POINT = 0.95;
 /** The anchors for a model: the configured ones, or the defaults when its context is long. */
 export function anchorsFor(contextLength?: number | null, configured?: number[]): number[] {
   const context = Number(contextLength) || 0;
-  const wanted = configured ?? (context >= LONG_CONTEXT_TOKENS ? [...DEFAULT_ANCHORS] : []);
+  const wanted = configured?.length ? configured : context >= LONG_CONTEXT_TOKENS ? DEFAULT_ANCHORS : [];
   return wanted.filter((anchor) => !context || anchor < context * COMPACTION_POINT);
 }
 

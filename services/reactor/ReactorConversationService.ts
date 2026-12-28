@@ -5948,10 +5948,13 @@ export default class ReactorConversationService
   /**
    * Forgets where the conversation's cache markers were, after messages were archived. Never
    * throws: a marker left behind no longer matches the transcript and is dropped when it is used.
+   * Like other writes of conversation state, it only reaches a conversation of this user and tenant.
    */
   private async resetPromptCache(conversationId: string, reason: string): Promise<void> {
     try {
-      await ReactorConversationModel.updateOne({ _id: conversationId }, resetPromptCacheUpdate(reason)).exec();
+      await ReactorConversationModel.updateOne(
+        thinkingExecutionScope(this.context, conversationId), resetPromptCacheUpdate(reason),
+      ).exec();
     } catch (error: any) {
       this.sessionLog("warn", "Prompt cache markers were not reset", { conversationId, reason, error: error?.message }, conversationId);
     }
@@ -5961,8 +5964,10 @@ export default class ReactorConversationService
   private async savePromptCache(conversationId: string | undefined, state?: PromptCacheState): Promise<void> {
     if (!conversationId || !state) return;
     try {
-      const { filter, update } = savePromptCacheUpdate(conversationId, state);
-      await ReactorConversationModel.updateOne(filter, update).exec();
+      const { filter, update } = savePromptCacheUpdate(state);
+      await ReactorConversationModel.updateOne(
+        { ...thinkingExecutionScope(this.context, conversationId), ...filter }, update,
+      ).exec();
     } catch (error: any) {
       this.sessionLog("warn", "Prompt cache markers were not saved", { conversationId, error: error?.message }, conversationId);
     }

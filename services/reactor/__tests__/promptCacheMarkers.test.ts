@@ -214,10 +214,10 @@ describe('stored state', () => {
   const usage = { promptTokens: 1_000, read: 0, written: 1_000 };
 
   it('is written only when no reset happened since it was loaded', () => {
-    expect(savePromptCacheUpdate('c1', stateAfter(undefined, KEY, plan, usage)).filter)
-      .toEqual({ _id: 'c1', 'promptCache.epoch': { $in: [0, null] } });
-    const later = savePromptCacheUpdate('c1', stateAfter({ epoch: 3 }, KEY, plan, usage));
-    expect(later.filter).toEqual({ _id: 'c1', 'promptCache.epoch': 3 });
+    expect(savePromptCacheUpdate(stateAfter(undefined, KEY, plan, usage)).filter)
+      .toEqual({ 'promptCache.epoch': { $in: [0, null] } });
+    const later = savePromptCacheUpdate(stateAfter({ epoch: 3 }, KEY, plan, usage));
+    expect(later.filter).toEqual({ 'promptCache.epoch': 3 });
     expect(later.update.$set).toMatchObject({ 'promptCache.epoch': 3, 'promptCache.key': KEY, 'promptCache.anchors': [] });
     expect(later.update.$set['promptCache.tail']).toMatchObject({ hash: plan.tail!.hash, promptTokens: 1_000 });
   });
