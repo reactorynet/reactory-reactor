@@ -15,7 +15,7 @@ whether it works.
 | Bedrock, other models | Nothing: Converse refuses it | |
 | OpenAI, gpt-5.6 and later | `prompt_cache_key`, and breakpoints on the system prompt and at 300k and 600k | 30 minutes or more |
 | OpenAI, earlier models | `prompt_cache_key`; the model caches on its own | Set by OpenAI |
-| xAI | `x-grok-conv-id`; the model caches on its own | Set by xAI |
+| xAI (provider id `xai` or `x-ai`, or `providerType: xai`) | `x-grok-conv-id`; the model caches on its own | Set by xAI |
 | Ollama | `keep_alive`, when `ttl` is configured. The prompt of a loaded model is reused | As long as the model stays loaded |
 | Gemini, DeepSeek | Nothing: they cache on their own | Set by the provider |
 | Azure OpenAI, Copilot, other endpoints | Nothing, unless `mode` is `explicit` | |
@@ -55,6 +55,9 @@ promptCaching:
   anchors: [300000, 600000]
 ```
 
+`anchors` are the prompt sizes that get a fixed marker. Left out or empty, they are 300,000 and
+600,000 for a model with 500,000 tokens of context or more, and none for a smaller one.
+
 | `mode` | Meaning |
 |---|---|
 | `auto` | Send cache fields where the provider and model are known to accept them. The default |
@@ -75,7 +78,8 @@ five follows the previous one within the lifetime. A tool loop does; a chat with
 not, and a one-hour lifetime may suit it better.
 
 Set `cacheHitCostPerTokenUsdCents` and `cacheWriteCostPerTokenUsdCents` on a model so that recorded
-costs are right. Without them, a read is recorded at the input cost and a write at 1.25x.
+costs are right. Without them, a read is recorded at the input cost and a write at 1.25x. The write
+cost is that of a 5-minute write; a 1-hour write is always recorded at 2x the input cost.
 
 ## Is it working?
 
@@ -91,8 +95,8 @@ checks this for every provider.
 A cache matches only an identical start, in the order tools, system prompt, messages.
 
 - Do not put the time, a random id or anything that differs per request in a persona prompt.
-  `${date}` in a persona renders a reference to the conversation's start date, which each
-  conversation states after the prompt.
+  `${date}` in a persona does not render a date. It renders "see the session details at the end of
+  these instructions", where each conversation states the date it started.
 - Do not change or move an earlier message. A file stays with the message that attached it.
 - Put what belongs to one conversation after the persona's text; see `systemSections` in
   `AIProviderBase.ts`.

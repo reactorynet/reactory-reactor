@@ -200,7 +200,7 @@ const buildSchema = (isEdit: boolean): Reactory.Schema.AnySchema => ({
         anchors: {
           type: 'array',
           title: 'Fixed markers (tokens)',
-          description: 'Prompt sizes that get a fixed cache marker. Empty: 300,000 and 600,000 for models with 500,000 tokens of context or more.',
+          description: 'Prompt sizes that get a fixed cache marker. Leave empty for the default: 300,000 and 600,000 for models with 500,000 tokens of context or more.',
           items: { type: 'integer', minimum: 1 },
         },
       },
