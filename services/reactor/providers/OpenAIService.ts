@@ -18,6 +18,7 @@ import OpenAI, { ClientOptions } from "openai";
 import AIPersonaProvider from "../AIPersonaProvider";
 import AIProviderBase from "./AIProviderBase";
 import { unnamedFilesNote } from "./sessionFiles";
+import { completeToolIds } from "./toolIds";
 import { conversationCacheKey, sortByName, withBreakpoint, withoutCacheFields } from "../promptCache";
 import { extractUsage } from "../usagePricing";
 import { splitSessionInstructions } from "../language/responseLanguage";
@@ -396,7 +397,8 @@ class OpenAIService extends AIProviderBase {
     providerConfig?: ReactorProviderConfig,
   ): Promise<OpenAI.Chat.Completions.ChatCompletionCreateParams> {
     const { chatState } = this;
-    const { history, modelId } = chatState;
+    const { modelId } = chatState;
+    const history = completeToolIds(chatState.history);
 
     const systemMessages: ChatCompletionMessageParam[] = [];
     const conversationMessages: ChatCompletionMessageParam[] = [];
@@ -497,6 +499,12 @@ class OpenAIService extends AIProviderBase {
     return this.withPromptCache(payload);
   }
 
+  /** Undefined without a conversation: one key for all of those would send them to one server. */
+  private get conversationKey(): string | undefined {
+    const id = this.chatState?.id;
+    return id ? conversationCacheKey(`${id}`) : undefined;
+  }
+
   /**
    * Adds the cache fields. OpenAI marks the last message by itself, so explicit breakpoints go on
    * the part of the system prompt that every conversation shares and on the anchors of a long
@@ -505,7 +513,8 @@ class OpenAIService extends AIProviderBase {
   private withPromptCache<T extends OpenAI.Chat.Completions.ChatCompletionCreateParams>(payload: T): T {
     const dialect = this.promptCaching?.dialect;
     if (dialect !== "openai-key" && dialect !== "openai-breakpoints") return payload;
-    const keyed: T = { prompt_cache_key: conversationCacheKey(`${this.chatState?.id ?? ""}`), ...payload };
+    const key = this.conversationKey;
+    const keyed: T = { ...(key ? { prompt_cache_key: key } : {}), ...payload };
     if (dialect === "openai-key") return keyed;
 
     const messages: any[] = [...keyed.messages];
@@ -548,8 +557,9 @@ class OpenAIService extends AIProviderBase {
     return this.sendWithMarkerFallback(async () => {
       // Only after a refusal. With caching off, a cache field in the request is the caller's own.
       const request = marked && !this.marksPromptCache ? withoutCacheFields(prompt) : prompt;
-      return this.promptCaching?.dialect === "xai"
-        ? this.ai.chat.completions.create(request, { headers: { "x-grok-conv-id": conversationCacheKey(`${this.chatState?.id ?? ""}`) } })
+      const conversation = this.promptCaching?.dialect === "xai" ? this.conversationKey : undefined;
+      return conversation
+        ? this.ai.chat.completions.create(request, { headers: { "x-grok-conv-id": conversation } })
         : this.ai.chat.completions.create(request);
     });
   }

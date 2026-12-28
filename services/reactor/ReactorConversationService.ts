@@ -5910,6 +5910,21 @@ export default class ReactorConversationService
     await this.providerService.assertModelAccess(provider, loaded);
   }
 
+  /**
+   * Tells an initialized service how to cache its next request, using the settings of the model
+   * that request will name.
+   */
+  private async configurePromptCaching(
+    service: { requestModelId?: string; configurePromptCaching(caching: ResolvedPromptCaching): void },
+    providerId: string,
+    type: string,
+    personaModelId?: string,
+    oneShot?: boolean,
+  ): Promise<void> {
+    const modelId = service.requestModelId ?? personaModelId;
+    service.configurePromptCaching(await this.promptCachingFor(providerId, type, modelId, oneShot));
+  }
+
   /** How to cache a request to this model. A failed registry read falls back to the defaults. */
   private async promptCachingFor(
     providerId: string,
@@ -5925,7 +5940,7 @@ export default class ReactorConversationService
     }
     const model = entry?.models?.find((candidate: { id: string }) => candidate.id === modelId);
     return resolvePromptCaching({
-      type, providerId, modelId, oneShot,
+      type, providerType: entry?.providerType, providerId, modelId, oneShot,
       provider: entry?.promptCaching, model: model?.promptCaching, contextLength: model?.contextLength,
     });
   }
@@ -5933,10 +5948,13 @@ export default class ReactorConversationService
   /**
    * Forgets where the conversation's cache markers were, after messages were archived. Never
    * throws: a marker left behind no longer matches the transcript and is dropped when it is used.
+   * Like other writes of conversation state, it only reaches a conversation of this user and tenant.
    */
   private async resetPromptCache(conversationId: string, reason: string): Promise<void> {
     try {
-      await ReactorConversationModel.updateOne({ _id: conversationId }, resetPromptCacheUpdate(reason)).exec();
+      await ReactorConversationModel.updateOne(
+        thinkingExecutionScope(this.context, conversationId), resetPromptCacheUpdate(reason),
+      ).exec();
     } catch (error: any) {
       this.sessionLog("warn", "Prompt cache markers were not reset", { conversationId, reason, error: error?.message }, conversationId);
     }
@@ -5946,8 +5964,10 @@ export default class ReactorConversationService
   private async savePromptCache(conversationId: string | undefined, state?: PromptCacheState): Promise<void> {
     if (!conversationId || !state) return;
     try {
-      const { filter, update } = savePromptCacheUpdate(conversationId, state);
-      await ReactorConversationModel.updateOne(filter, update).exec();
+      const { filter, update } = savePromptCacheUpdate(state);
+      await ReactorConversationModel.updateOne(
+        { ...thinkingExecutionScope(this.context, conversationId), ...filter }, update,
+      ).exec();
     } catch (error: any) {
       this.sessionLog("warn", "Prompt cache markers were not saved", { conversationId, error: error?.message }, conversationId);
     }
@@ -6026,8 +6046,6 @@ export default class ReactorConversationService
     const serviceType =
       (await this.providerService.resolveServiceType?.(provider)) ?? provider?.toLowerCase();
 
-    const promptCaching = await this.promptCachingFor(provider, serviceType, persona?.modelId, chatArgs.oneShot);
-
     const llmStartTime = Date.now();
     try {
       switch (serviceType) {
@@ -6036,7 +6054,7 @@ export default class ReactorConversationService
           await this.ollamaService.initialize(chatSessionId, routedPersona, chatArgs.responseLanguageState);
           await this.assertLoadedModelAccess(provider, persona?.modelId, this.ollamaService);
           this.ollamaService.excludeInFlightTurn(chatArgs.currentTurnMessageId);
-          this.ollamaService.configurePromptCaching(promptCaching);
+          await this.configurePromptCaching(this.ollamaService, provider, serviceType, persona?.modelId, chatArgs.oneShot);
           return await this.ollamaService.chat({
             ...chatArgs,
             persistState: false, // Don't persist here since we handle it in ReactorConversationService
@@ -6057,7 +6075,7 @@ export default class ReactorConversationService
           }
           await this.bedrockService.initialize(chatSessionId, routedPersona, chatArgs.responseLanguageState);
           this.bedrockService.excludeInFlightTurn(chatArgs.currentTurnMessageId);
-          this.bedrockService.configurePromptCaching(promptCaching);
+          await this.configurePromptCaching(this.bedrockService, provider, serviceType, persona?.modelId, chatArgs.oneShot);
           {
             const completion = await this.bedrockService.chat({
               ...chatArgs,
@@ -6070,7 +6088,7 @@ export default class ReactorConversationService
           // Anthropic service implementation
           await this.anthropicService.initialize(chatSessionId, routedPersona, chatArgs.responseLanguageState);
           this.anthropicService.excludeInFlightTurn(chatArgs.currentTurnMessageId);
-          this.anthropicService.configurePromptCaching(promptCaching);
+          await this.configurePromptCaching(this.anthropicService, provider, serviceType, persona?.modelId, chatArgs.oneShot);
           {
             const completion = await this.anthropicService.chat({
               ...chatArgs,
@@ -6084,7 +6102,7 @@ export default class ReactorConversationService
           await this.openaiService.initialize(chatSessionId, routedPersona, chatArgs.responseLanguageState);
           await this.assertLoadedModelAccess(provider, persona?.modelId, this.openaiService);
           this.openaiService.excludeInFlightTurn(chatArgs.currentTurnMessageId);
-          this.openaiService.configurePromptCaching(promptCaching);
+          await this.configurePromptCaching(this.openaiService, provider, serviceType, persona?.modelId, chatArgs.oneShot);
           {
             const completion = await this.openaiService.chat({
               ...chatArgs,

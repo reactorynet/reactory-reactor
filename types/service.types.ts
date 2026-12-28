@@ -245,6 +245,7 @@ export interface IOpenAIService extends Reactory.Service.IReactoryService {
   initialize(chatSessionId: string, persona: IAIPersona, languageSnapshot?: ResponseLanguageState): Promise<void>;
   /** How to cache the next request; see AIProviderBase. */
   configurePromptCaching(caching?: import('../services/reactor/promptCache').ResolvedPromptCaching): void;
+  readonly requestModelId?: string;
   takePromptCacheState(): import('../services/reactor/promptCacheMarkers').PromptCacheState | undefined;
   // Fine Tuning API Methods
   createFineTuningJob(params: CreateFineTuningJobParams): Promise<FineTuningObjectJob>;

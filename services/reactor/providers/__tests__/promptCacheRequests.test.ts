@@ -387,6 +387,18 @@ describe('OpenAI-compatible requests', () => {
     expect(svc.ai.chat.completions.create.mock.calls[0][0].prompt_cache_key).toBe('mine');
   });
 
+  it('sends no key or header without a conversation, rather than one that all of them share', async () => {
+    for (const type of ['openai', 'xai']) {
+      const svc = openai({ type });
+      svc.chatState.id = undefined;
+      svc.ai = { chat: { completions: { create: jest.fn(async () => ({ choices: [{ index: 0, message: { role: 'assistant', content: 'ok' } }] })) } } };
+      await svc.getAIResponse(await svc.createPrompt('hi'));
+      const [request, options] = svc.ai.chat.completions.create.mock.calls[0];
+      expect(request).not.toHaveProperty('prompt_cache_key');
+      expect(options).toBeUndefined();
+    }
+  });
+
   it('xAI: the conversation header, and no field in the body', async () => {
     const svc = openai({ type: 'xai' }, 'grok-4.5');
     svc.ai = { chat: { completions: { create: jest.fn(async () => ({ choices: [{ index: 0, message: { role: 'assistant', content: 'ok' } }] })) } } };
@@ -410,5 +422,25 @@ describe('Ollama', () => {
     expect(await ollama()).not.toHaveProperty('keep_alive');
     expect(await ollama({ ttl: '1h' })).toHaveProperty('keep_alive', '1h');
     expect(await ollama({ ttl: '1h', mode: 'off' })).not.toHaveProperty('keep_alive');
+  });
+});
+
+describe('requestModelId', () => {
+  it('is the model the request names, even when the conversation stores another one', () => {
+    const claude = anthropic();
+    claude.chatState.modelId = 'stored-model';
+    expect(claude.buildRequestParams(userTurn, persona).model).toBe(claude.requestModelId);
+    const converse = bedrock();
+    converse.chatState.modelId = 'stored-model';
+    expect(converse.buildConverseInput([{ role: 'user', content: [{ text: 'hi' }] }], persona).modelId).toBe(converse.requestModelId);
+  });
+
+  it('is the stored model for OpenAI-compatible and Ollama requests, which send that one', async () => {
+    const stored = (svc: any) => { svc.chatState.modelId = 'stored-model'; svc.chatState.history = []; return svc; };
+    const openai = stored(prepare(new OpenAIService({ apiKey: 'x' } as any, context()), 'persona-model', { type: 'openai' }));
+    openai.modelSupportsFunctionCalling = async () => false;
+    expect(openai.requestModelId).toBe('stored-model');
+    expect((await openai.createPrompt('hi')).model).toBe('stored-model');
+    expect(stored(prepare(new OllamaAIService({} as any, context()), 'persona-model')).requestModelId).toBe('stored-model');
   });
 });

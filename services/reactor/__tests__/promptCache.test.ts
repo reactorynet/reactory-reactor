@@ -24,6 +24,7 @@ describe('promptCache', () => {
       ['openai', 'gpt-5.6-sol', 'openai-breakpoints'],
       ['openai', 'gpt-6-luna', 'openai-breakpoints'],
       ['xai', 'grok-4.5', 'xai'],
+      ['x-ai', 'grok-4.5', 'xai'],
       ['ollama', 'qwen3.6', 'ollama'],
       // These cache on their own, or may refuse a field they do not know.
       ['google', 'gemini-3.8-flash', 'none'],
@@ -33,6 +34,16 @@ describe('promptCache', () => {
       ['some-gateway', 'gpt-5.6-sol', 'none'],
     ])('caches by default: %s %s -> %s', (type, modelId, dialect) => {
       expect(resolve({ type, modelId }).dialect).toBe(dialect);
+    });
+
+    it('recognises xAI under another id by its declared type, and takes no other type from there', () => {
+      const declared = (providerType: string) =>
+        resolve({ type: 'my-gateway', providerId: 'my-gateway', providerType, modelId: 'some-model' }).dialect;
+      expect(declared('xai')).toBe('xai');
+      // `openai` is declared for every OpenAI-compatible endpoint, which may refuse the fields. An
+      // `ollama` provider with another id is not served by the Ollama service.
+      expect(declared('openai')).toBe('none');
+      expect(declared('ollama')).toBe('none');
     });
 
     it('defaults to five minutes', () => {
@@ -78,7 +89,7 @@ describe('promptCache', () => {
     [undefined, undefined, []],
     [1_000_000, [200_000, 990_000], [200_000]],
     [200_000, [100_000], [100_000]], // set on purpose for a smaller model
-    [1_000_000, [], []],
+    [1_000_000, [], [300_000, 600_000]], // an empty list is not a choice
   ])('context %s with configured anchors %j gets %j', (contextLength, configured, expected) => {
     expect(anchorsFor(contextLength as any, configured as any)).toEqual(expected);
     expect(resolve({ contextLength: contextLength as any, model: { anchors: configured as any } }).anchors).toEqual(expected);
@@ -89,6 +100,9 @@ describe('promptCache', () => {
       .toEqual({ mode: 'auto', ttl: '1h', anchors: [300000, 600000] });
     expect(normalizePromptCaching({ mode: 'sometimes', ttl: '2h' })).toBeUndefined();
     expect(normalizePromptCaching(null)).toBeUndefined();
+    // What a form sends for a list nobody filled in: not set, rather than "none".
+    expect(normalizePromptCaching({ anchors: [] })).toBeUndefined();
+    expect(normalizePromptCaching({ mode: 'auto', anchors: ['x'] })).toEqual({ mode: 'auto' });
     // A bare `off` in YAML 1.1 is the boolean false.
     expect(normalizePromptCaching(false)).toEqual({ mode: 'off' });
     expect(normalizePromptCaching({ mode: false })).toEqual({ mode: 'off' });
