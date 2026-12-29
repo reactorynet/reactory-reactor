@@ -80,7 +80,7 @@ export const CredentialEnvVarsSchema = {
   type: 'array',
   title: 'Environment variables',
   description:
-    "The server reads the key from these variables when there is no app-wide key and the user has none of their own. Give the variable's name, e.g. OPENAI_API_KEY, never the key itself.",
+    "The server reads the key from these variables when there is no app-wide key and the user has none of their own. Give the variable's name, e.g. OPENAI_API_KEY, never the key itself. Only a SUPERADMIN can change these.",
   items: {
     type: 'object',
     required: ['field', 'envVar'],

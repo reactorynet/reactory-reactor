@@ -834,6 +834,7 @@ class ReactorProviderService implements IReactorProviderService {
     // A sign-in provider has no server credentials to probe; each user signs in.
     // An AWS provider uses the server's credential chain; the connection test proves it.
     const initiallyAvailable = authMethod === "OAUTH_DEVICE" || authMethod === "AWS_SIGV4";
+    this.assertMayMapEnvironment(input.credentialEnvVars, undefined);
     if (ReactorPostgresDataSource.isInitialized) {
       const repo = ReactorPostgresDataSource.getRepository(ReactoryAiProvider);
       const existing = await repo.findOne({ where: { id } });
@@ -908,6 +909,30 @@ class ReactorProviderService implements IReactorProviderService {
   }
 
   /**
+   * Refuses a change to which environment variables hold a provider's credentials, except by a
+   * SUPERADMIN. The value of a mapped variable is sent to the provider's endpoint, which an ADMIN
+   * can also set, so choosing the variable is the same as reading any secret of the server.
+   * The editor sends the mapping with every save, so an unchanged one is allowed.
+   */
+  private assertMayMapEnvironment(next: unknown, current: Record<string, string> | null | undefined): void {
+    if (next === undefined) return;
+    const canonical = (mapping: Record<string, string>) => JSON.stringify(Object.entries(mapping).sort(([a], [b]) => (a < b ? -1 : 1)));
+    if (canonical(normalizeCredentialEnvVars(next)) === canonical(current ?? {})) return;
+    let allowed = false;
+    try {
+      allowed = this.context?.hasRole?.("SUPERADMIN") === true;
+    } catch {
+      // The anonymous fallback user's hasRole throws.
+    }
+    if (!allowed) {
+      throw new Error(
+        "Only a SUPERADMIN can change which environment variables hold a provider's credentials. " +
+          "To give everyone in this app a key, set the app key instead."
+      );
+    }
+  }
+
+  /**
    * Update an existing AI provider entity
    */
   async updateProvider(id: string, input: any): Promise<ProviderConfig> {
@@ -917,6 +942,7 @@ class ReactorProviderService implements IReactorProviderService {
       if (!entity) {
         throw new Error(`Provider '${id}' not found`);
       }
+      this.assertMayMapEnvironment(input.credentialEnvVars, entity.credentialEnvVars);
       const auth = resolveProviderAuthSettings(
         { authMethod: input.authMethod, oauth: input.oauth, aws: input.aws },
         { authMethod: entity.authMethod, oauth: entity.oauthConfig, aws: entity.awsConfig }
@@ -947,6 +973,7 @@ class ReactorProviderService implements IReactorProviderService {
 
     const provider = this.providers.get(id);
     if (!provider) throw new Error(`Provider '${id}' not found`);
+    this.assertMayMapEnvironment(input.credentialEnvVars, provider.credentialEnvVars);
     const auth = resolveProviderAuthSettings(
       { authMethod: input.authMethod, oauth: input.oauth, aws: input.aws },
       { authMethod: provider.authMethod, oauth: provider.oauth, aws: provider.aws }
@@ -2023,6 +2050,7 @@ class ReactorProviderService implements IReactorProviderService {
       partner.auth_config = existingConfigs;
       partner.markModified?.("auth_config");
       await partner.save();
+      await this.removeCopyOfAppKey(user, providerId, existing);
       return this.getAppProviderAuth(providerId);
     }
 
@@ -2088,6 +2116,25 @@ class ReactorProviderService implements IReactorProviderService {
     const authKey = `${AUTH_KEY_PREFIX}${providerId}`;
     await this.currentUser()?.removeAuthentication(authKey);
     return true;
+  }
+
+  /**
+   * Saving an app key used to store the same credentials on the administrator's own account, where
+   * they win over the app key. Removes that copy when the app key is saved again. Credentials that
+   * differ from the previous app key are the administrator's own and stay.
+   */
+  private async removeCopyOfAppKey(user: any, providerId: string, previousAppKey: Record<string, unknown>): Promise<void> {
+    const own = plainProps(this.findUserAuth(providerId)?.props);
+    if (!own || Object.keys(previousAppKey).length === 0) return;
+    const canonical = ({ isDefault: _isDefault, ...credentials }: Record<string, unknown>) =>
+      JSON.stringify(Object.entries(credentials).filter(([, value]) => !isBlank(value)).sort(([a], [b]) => (a < b ? -1 : 1)));
+    try {
+      if (canonical(decryptCredentials(own)) !== canonical(previousAppKey)) return;
+      await user.removeAuthentication(`${AUTH_KEY_PREFIX}${providerId}`);
+    } catch (err) {
+      // The app key is saved; only this account may keep using the old one.
+      this.context.error?.(`Could not remove the copy of the app key for ${providerId}`, err);
+    }
   }
 
   /**

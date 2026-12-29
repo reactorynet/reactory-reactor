@@ -98,7 +98,7 @@ export const buildCredentialEnvVarsInput = (rows: any): Array<{ field: string; e
     .filter((row) => row.field !== '' || row.envVar !== '');
 };
 
-/** The types the editor offers; PROVIDER_TYPES in ../edit/schema.ts, which this file cannot import. */
+/** ROUTED_PROVIDER_TYPES in ai/providers/provider-types.ts, which this client module cannot import. */
 const EDITABLE_PROVIDER_TYPES = ['openai', 'xai', 'anthropic', 'google', 'bedrock', 'ollama'];
 
 /**
@@ -346,8 +346,10 @@ const AiProviderWorkflow = (props: IAiProviderWorkflowProps): IAiProviderWorkflo
       reactory.createNotification(message, { type: 'error' });
       return null;
     } catch (error) {
+      // The server's reason, when it gave one: a save can be refused for want of a role.
       reactory.createNotification(
-        isEdit ? 'Error updating provider' : 'Error creating provider',
+        (error as any)?.graphQLErrors?.[0]?.message
+          || (isEdit ? 'Error updating provider' : 'Error creating provider'),
         { type: 'error' }
       );
       reactory.log('AiProviderWorkflow: saveProvider failed', { error }, 'error');

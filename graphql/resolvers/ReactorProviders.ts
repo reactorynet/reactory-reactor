@@ -3,6 +3,7 @@ import { IReactorProviderService, IAIPersonaProviderService } from "@reactory/se
 import ApiError, { InsufficientPermissions } from "@reactory/server-core/exceptions";
 import { hasAnyContextRole, requireSignedIn } from "@reactory/server-modules/reactory-reactor/services/reactor/access";
 import { hasAdministrativeRole } from "@reactory/server-modules/reactory-reactor/services/reactor/identity";
+import { servedProviderType } from "@reactory/server-modules/reactory-reactor/ai/providers/provider-types";
 import {
   credentialEnvVarList,
   deriveCredentialFields,
@@ -154,7 +155,7 @@ class ReactorProvidersResolver {
         providers = providers.filter((p: any) => p.isEnabled !== !isEnabled);
       }
       if (providerType) {
-        providers = providers.filter((p: any) => p.providerType === providerType || p.id === providerType);
+        providers = providers.filter((p: any) => p.providerType === providerType || p.id === providerType || servedProviderType(p) === providerType);
       }
       if (searchString) {
         const lower = searchString.toLowerCase();

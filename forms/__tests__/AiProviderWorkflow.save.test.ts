@@ -5,6 +5,7 @@ import AiProviderWorkflow, {
   withEditableType,
 } from '../aiProviders/widgets/reactor.AiProviderWorkflow';
 import AiProviderEditForm from '../aiProviders/edit';
+import { ROUTED_PROVIDER_TYPES, servedProviderType } from '../../ai/providers/provider-types';
 
 /**
  * The editor's save path: what reaches the GraphQL input, and the change event
@@ -132,6 +133,15 @@ describe('withEditableType', () => {
     ['custom', 'Google', 'google'],
   ])('shows the stored type %s of %s as %s', (providerType, id, expected) => {
     expect(withEditableType({ id, providerType, name: 'n' })).toEqual({ id, providerType: expected, name: 'n' });
+  });
+
+  it('agrees with the server about how such a provider is served', () => {
+    expect([...types].sort()).toEqual([...ROUTED_PROVIDER_TYPES].sort());
+    for (const id of ['my-gateway', 'ollama', 'azure-openai']) {
+      for (const providerType of ['custom', 'cohere', undefined, 'anthropic']) {
+        expect(withEditableType({ id, providerType }).providerType).toBe(servedProviderType({ id, providerType }));
+      }
+    }
   });
 
   it('leaves every type the editor offers alone', () => {

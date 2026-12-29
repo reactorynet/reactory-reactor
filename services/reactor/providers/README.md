@@ -287,9 +287,11 @@ The first of these that has a key is used:
   used, and its owner can remove it.
 - **The app-wide key is stored on the application only.** It is no longer copied to the
   administrator's own account, where the copy would have kept being used after the app key changed.
+  A copy left from before is removed when that administrator next saves the app key.
 - **The environment variable mapping is edited on the provider** (Access tab). It holds names, not
-  values, and only `ADMIN` can read or change it. The server sends the value of a mapped variable
-  to the provider's endpoint, so give `ADMIN` only to people who may use the server's keys.
+  values. `ADMIN` can see it, but only `SUPERADMIN` can change it: the server sends the value of a
+  mapped variable to the provider's endpoint, so whoever chooses the variable can read any secret
+  of the server.
 - Nobody can read a stored key back. The screens show which fields are stored and a masked hint.
 
 **`credentialFields`** (API_KEY only) are derived from the provider's

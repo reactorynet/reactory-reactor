@@ -41,6 +41,7 @@ const makeContext = (opts: { user?: any; partner?: any; hasRole?: (role: string)
 
 const ADMIN = (role: string) => role === 'ADMIN';
 const USER_KEY = (role: string) => role === 'AI_ALLOW_PROVIDER_USER_KEY';
+const SUPERADMIN = (role: string) => role === 'SUPERADMIN';
 
 describe('ReactorProviderService: user keys, app key and environment variables', () => {
   let originalKey: string | undefined;
@@ -138,6 +139,33 @@ describe('ReactorProviderService: user keys, app key and environment variables',
       expect(await someone.resolveProviderCredentials('openai')).toMatchObject({ apiKey: KEY('app2'), organization: 'org-2' });
     });
 
+    it('removes the copy an earlier version left on the administrator, but not a key of their own', async () => {
+      const save = (service: any, apiKey: string, setAsAppDefault: boolean) =>
+        service.saveProviderAuth({ providerId: 'openai', credentials: { apiKey }, setAsAppDefault });
+      const setUp = async (ownKey: string) => {
+        const user = makeUser();
+        user.removeAuthentication = jest.fn(async (provider: string) => {
+          user.authentications = user.authentications.filter((entry: any) => entry.provider !== provider);
+          return true;
+        });
+        const service = new ReactorProviderService({} as any, makeContext({
+          user, hasRole: (role) => ADMIN(role) || USER_KEY(role),
+        }));
+        await save(service, KEY('app-old'), true);
+        await save(service, ownKey, false);
+        await save(service, KEY('app-new'), true);
+        return { service, user };
+      };
+
+      const copy = await setUp(KEY('app-old'));
+      expect(copy.user.authentications).toHaveLength(0);
+      expect(await copy.service.resolveProviderCredentials('openai')).toMatchObject({ apiKey: KEY('app-new'), source: 'app' });
+
+      const own = await setUp(KEY('mine'));
+      expect(own.user.removeAuthentication).not.toHaveBeenCalled();
+      expect(await own.service.resolveProviderCredentials('openai')).toMatchObject({ apiKey: KEY('mine'), source: 'user' });
+    });
+
     it('refuses a non-admin before anything is stored', async () => {
       const user = makeUser();
       const partner = makePartner();
@@ -206,8 +234,39 @@ describe('ReactorProviderService: user keys, app key and environment variables',
       expect(credentialEnvVarList(null)).toEqual([]);
     });
 
-    it('stores the mapping on update and resolves the key from that variable', async () => {
+    it('lets only a SUPERADMIN choose the variable, on create and on update', async () => {
+      // An ADMIN can set the endpoint too, and would receive the value there.
+      const mapping = [{ field: 'apiKey', envVar: 'REACTORY_CREDENTIAL_KEY' }];
+      const throwing = () => { throw new Error('anonymous'); };
+      for (const hasRole of [ADMIN, USER_KEY, throwing as any]) {
+        const service = new ReactorProviderService({} as any, makeContext({ hasRole }));
+        const before = (await service.getProvider('openai'))?.credentialEnvVars;
+        await expect(service.updateProvider('openai', { name: 'Renamed', credentialEnvVars: mapping })).rejects.toThrow(/Only a SUPERADMIN/);
+        await expect(service.createProvider({ id: 'mine', name: 'Mine', endpointUrl: 'https://example.com', credentialEnvVars: mapping })).rejects.toThrow(/Only a SUPERADMIN/);
+        const after = await service.getProvider('openai');
+        expect(after?.credentialEnvVars).toEqual(before);
+        // Refused before anything else of the request was applied.
+        expect(after?.name).not.toBe('Renamed');
+        expect(await service.getProvider('mine')).toBeUndefined();
+      }
+    });
+
+    it('lets an ADMIN save a provider whose mapping is unchanged, as the editor sends it every time', async () => {
       const service = new ReactorProviderService({} as any, makeContext({ hasRole: ADMIN }));
+      const current = (await service.getProvider('openai'))?.credentialEnvVars;
+      expect(Object.keys(current ?? {}).length).toBeGreaterThan(0);
+      const asSent = credentialEnvVarList(current).reverse();
+      const saved = await service.updateProvider('openai', { description: 'edited', credentialEnvVars: asSent });
+      expect(saved.description).toBe('edited');
+      expect(saved.credentialEnvVars).toEqual(current);
+      // Taking the mapping away is a change as well.
+      await expect(service.updateProvider('openai', { credentialEnvVars: [] })).rejects.toThrow(/Only a SUPERADMIN/);
+      // A provider without one can be created.
+      await expect(service.createProvider({ id: 'plain', name: 'Plain', credentialEnvVars: [] })).resolves.toMatchObject({ id: 'plain' });
+    });
+
+    it('stores the mapping on update and resolves the key from that variable', async () => {
+      const service = new ReactorProviderService({} as any, makeContext({ hasRole: SUPERADMIN }));
       const saved = process.env.TEST_WERNER_AI_KEY;
       process.env.TEST_WERNER_AI_KEY = KEY('env1');
       try {

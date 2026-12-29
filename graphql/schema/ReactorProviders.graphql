@@ -481,7 +481,7 @@ input ReactorCreateAiProviderInput {
   defaultModelId: String
   authComponentFqn: String
   credentialRequirements: [String!]
-  "Which environment variable holds each credential. Names only; send [] to clear."
+  "Which environment variable holds each credential. Names only; send [] to clear. Only a SUPERADMIN can change it."
   credentialEnvVars: [ReactorProviderCredentialEnvVarInput!]
   capabilities: [String!]
   roles: [String!]
@@ -501,7 +501,7 @@ input ReactorUpdateAiProviderInput {
   defaultModelId: String
   authComponentFqn: String
   credentialRequirements: [String!]
-  "Which environment variable holds each credential. Names only; send [] to clear."
+  "Which environment variable holds each credential. Names only; send [] to clear. Only a SUPERADMIN can change it."
   credentialEnvVars: [ReactorProviderCredentialEnvVarInput!]
   capabilities: [String!]
   roles: [String!]
