@@ -1,6 +1,7 @@
 import { legacyThinkingSupport } from './legacyThinking';
 import type { ModelThinkingSupport } from '../../ai/providers/provider-loader';
 import type { ReactorProviderConfig } from '../../types/model.types';
+import { refusesForcedToolChoice } from './providers/claudeStructuredOutput';
 import { assertNoThinkingRawConflict, cleanThinkingPreference, resolveEffectiveThinking, thinkingPayload, type ThinkingPreference, type EffectiveThinking } from './thinking';
 
 export interface ThinkingSnapshot {
@@ -35,7 +36,9 @@ function buildThinkingSnapshotInternal(args: {
   const { source, sources, explanation, ...selection } = effective;
   const hasControls = metadata?.supported === true || Object.keys(explicit).length > 0 || Object.keys(args.preference ?? {}).length > 0;
   const maxTokens = config?.maxTokens ?? args.persona?.maxTokens ?? (hasControls ? args.modelMaxTokens : undefined) ?? (type === 'anthropic' || type === 'bedrock' ? 16000 : undefined);
-  const forced = !!config?.structuredOutput || (config?.toolChoice != null && typeof config.toolChoice === 'object');
+  // Models that refuse a forced tool get neither from the adapters, so their thinking stays as configured.
+  const forced = !refusesForcedToolChoice(modelId)
+    && (!!config?.structuredOutput || (config?.toolChoice != null && typeof config.toolChoice === 'object'));
   let resolvedThinking: Record<string, any> | undefined;
   const usesNewControls = Object.keys(explicit).length > 0 || Object.keys(args.preference ?? {}).length > 0 || metadata?.supported === true;
   if (usesNewControls && (Object.keys(selection).length || Object.keys(explicit).length)) {

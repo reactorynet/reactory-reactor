@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, beforeEach, jest } from "@jest/globals";
 import { ObjectId } from "mongodb";
 import { ReactorProviderConfig } from "../../../../types/model.types";
+import { parseStructuredContent } from "../providerConfigTranslators";
 
 jest.unstable_mockModule("@anthropic-ai/sdk", () => ({
   __esModule: true,
@@ -439,4 +440,115 @@ describe('frozen empty thinking fragment with forced output',()=>{
   const params=svc.buildRequestParams([],persona,{providerConfig:{...config,modelThinking:{mode:'none'},resolvedThinking:{}}});
   expect(params.thinking).toBeUndefined();expect(params.tool_choice.type).toBe('tool');
  });
+});
+
+describe("structured output on models that refuse a forced tool", () => {
+  const modelId = "claude-opus-5-6";
+  const adaptive = { mode: "adaptive" as const, effort: "high" };
+  const structuredOutput = { schema: SCHEMA, name: "extraction" };
+  const tools = [{ name: "get_weather", input_schema: {} }];
+  const question = [{ role: "user", content: "q" }];
+
+  it("sends output_config.format beside the effort, keeps thinking, and switches the tools off", () => {
+    const svc = createService({ modelId, thinking: adaptive, personaTools: tools });
+    const params = svc.buildRequestParams(question, persona, { providerConfig: { structuredOutput } });
+    expect(params.output_config).toEqual({ effort: "high", format: { type: "json_schema", schema: SCHEMA } });
+    expect(params.thinking).toEqual({ type: "adaptive" });
+    expect(params.tools).toEqual(tools);
+    expect(params.tool_choice).toEqual({ type: "none" });
+  });
+
+  it("keeps the format when the turn's resolved thinking sets output_config", () => {
+    const svc = createService({ modelId, thinking: adaptive });
+    const params = svc.buildRequestParams(question, persona, {
+      providerConfig: { structuredOutput, modelThinking: { mode: "adaptive" }, resolvedThinking: { thinking: { type: "adaptive" }, output_config: { effort: "low" } } },
+    });
+    expect(params.output_config).toEqual({ effort: "low", format: { type: "json_schema", schema: SCHEMA } });
+  });
+
+  it("sends no tool choice when there are no tools", () => {
+    const params = createService({ modelId }).buildRequestParams(question, persona, { providerConfig: { structuredOutput } });
+    expect(params.tools).toBeUndefined();
+    expect(params).not.toHaveProperty("tool_choice");
+  });
+
+  it("asks for a tool chosen by name instead of forcing it, with or without a schema", () => {
+    const svc = createService({ modelId, thinking: adaptive, personaTools: tools });
+    for (const extra of [{}, { structuredOutput }]) {
+      const params = svc.buildRequestParams(question, persona, { providerConfig: { toolChoice: { name: "get_weather" }, ...extra } });
+      expect(params.tool_choice).toEqual({ type: "auto" });
+      expect(params.tools).toEqual(tools);
+      expect(params.messages[0].content).toEqual([
+        { type: "text", text: "q" }, { type: "text", text: expect.stringContaining("`get_weather`") },
+      ]);
+    }
+    expect(question).toEqual([{ role: "user", content: "q" }]);
+  });
+
+  const reply = (content: any[], stop_reason: string) => ({ content, stop_reason, usage: { input_tokens: 1, output_tokens: 1 } });
+
+  it("returns the text block as the structured answer, without the thinking", async () => {
+    const svc = createService({ modelId, thinking: adaptive });
+    svc.anthropic = { messages: { create: jest.fn(async () => reply(
+      [{ type: "thinking", thinking: "hm", signature: "s" }, { type: "text", text: '{"answer":"42"}' }], "end_turn",
+    )) } };
+    const result = await svc.runToolLoop([...question], persona, "s", "m", { structuredOutput });
+    expect(result.content).toBe('{"answer":"42"}');
+    expect(parseStructuredContent(result.content, { structuredOutput })).toEqual({ answer: "42" });
+    expect(svc.executeToolCall).not.toHaveBeenCalled();
+  });
+
+  it("runs the named tool, then returns the structured answer", async () => {
+    const svc = createService({ modelId, thinking: adaptive, personaTools: tools });
+    const create = jest.fn<any>()
+      .mockResolvedValueOnce(reply([{ type: "tool_use", id: "t1", name: "get_weather", input: {} }], "tool_use"))
+      .mockResolvedValueOnce(reply([{ type: "text", text: '{"answer":"3C"}' }], "end_turn"));
+    svc.anthropic = { messages: { create } };
+    const result = await svc.runToolLoop([...question], persona, "s", "m", { structuredOutput, toolChoice: { name: "get_weather" } });
+    expect(svc.executeToolCall).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(result.content)).toEqual({ answer: "3C" });
+    // The question must be identical in both rounds, or the first round's thinking is refused.
+    const [first, second] = create.mock.calls.map(([params]: any) => params.messages[0]);
+    expect(second).toEqual(first);
+  });
+
+  it("does not present output cut off at the limit as structured", async () => {
+    const svc = createService({ modelId, thinking: adaptive });
+    svc.anthropic = { messages: { create: jest.fn(async () => reply([{ type: "text", text: '{"answer":"4' }], "max_tokens")) } };
+    const result = await svc.runToolLoop([...question], persona, "s", "m", { structuredOutput });
+    expect(result.finishReason).toBe("max_tokens");
+    expect(parseStructuredContent(result.content, { structuredOutput })).toBeUndefined();
+  });
+
+  const stream = (text: string, stop_reason: string) => (async function* () {
+    yield { type: "message_start", message: { usage: { input_tokens: 1 } } };
+    yield { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } };
+    yield { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: text.slice(0, 5) } };
+    yield { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: text.slice(5) } };
+    yield { type: "content_block_stop", index: 0 };
+    yield { type: "message_delta", delta: { stop_reason }, usage: { output_tokens: 1 } };
+    yield { type: "message_stop" };
+  })();
+  const streamTurn = (svc: any) => {
+    svc.streamingMode = "SSE";
+    svc.streamingTransportManager = { sendEventToSession: jest.fn(async () => undefined) };
+    svc.chatState = { id: "s", history: [], persona };
+    return svc.handleStreamingRequest({ sessionId: "s", message: "q", persona, history: [{ role: "user", content: "q" }], providerConfig: { structuredOutput } });
+  };
+
+  it("streams the structured answer as text", async () => {
+    const svc = createService({ modelId, thinking: adaptive });
+    svc.anthropic = { messages: { create: jest.fn(async () => stream('{"answer":"42"}', "end_turn")) } };
+    const result = await streamTurn(svc);
+    expect(JSON.parse(result.content)).toEqual({ answer: "42" });
+    expect(result.toolCalls).toEqual([]);
+  });
+
+  it("fails the turn when the model could not match the schema", async () => {
+    const svc = createService({ modelId, thinking: adaptive });
+    svc.anthropic = { messages: { create: jest.fn(async () => reply([], "schema_enforcement_failed")) } };
+    await expect(svc.runToolLoop([...question], persona, "s", "m", { structuredOutput })).rejects.toThrow(/matches the requested schema/);
+    svc.anthropic = { messages: { create: jest.fn(async () => stream('{"answer', "schema_enforcement_failed")) } };
+    await expect(streamTurn(svc)).rejects.toThrow(/matches the requested schema/);
+  });
 });

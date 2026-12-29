@@ -121,6 +121,10 @@ After step 6, the value reaches every `chat()` — but each provider still drops
 
 ### 5.4 Anthropic (`AnthropicService.ts`) + Bedrock (`AWSBedrockService.ts`) — **High**
 
+> **Update 2026-12-29:** Opus/Sonnet 5.5+ and Fable/Mythos 5.1+ refuse a forced `tool_choice` with a 400. They now get the
+> schema natively (`output_config.format`; `outputConfig.textFormat` on Converse), see `providers/claudeStructuredOutput.ts`.
+> The forced tool below still applies to older Claude models. The SDK is at 1.8.0, so the 0.59.0 limits no longer hold.
+
 - SDK `@anthropic-ai/sdk@0.59.0` has **no native `response_format`** → use **forced tool_choice**.
 - Single shared builder `buildRequestParams()` at `AnthropicService.ts:601-639`, used by both stream (`:667`) and non-stream (`:857`) — one injection point for the request shape. `tool_choice` is **not set anywhere today** and must be added.
 - Steps:
