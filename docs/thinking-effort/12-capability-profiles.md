@@ -9,7 +9,14 @@ PR #126 added the thinking controls but no capability data, so every model showe
 
 To set a model's default level, set `effort` (or `defaultBudget`). To hide the control, set `supported: false`. A user's choice in the chat (Tools > Model & Provider) is saved for that conversation and model, and wins over persona and model defaults.
 
+## GPT-5.4 and later
+`/chat/completions` refuses a reasoning effort together with function tools, so the control is offered only where the level can be sent:
+- **OpenAI, and Azure at `https://<resource>.openai.azure.com/openai/v1`:** these models use the Responses API for every turn. `providers/openaiEndpoints.ts` decides this from the endpoint and the model; the protocol is `openai-responses`.
+- **Amazon Bedrock:** the same `reasoning` field, in Converse's `additionalModelRequestFields`. Forced structured output sends no thinking field.
+- **Copilot, Azure with an `api-version`, gateways:** no control. If a user's own credentials point to such an endpoint although the registry's does not, the turn runs without the level and the session log says so.
+
+Off is sent as effort `none`. GPT-5.4 is off by default, as at OpenAI. The others think at medium.
+
 ## Not covered
-- **OpenAI, GPT-5.4 and later:** `/v1/chat/completions` refuses `reasoning_effort` with function tools. Needs the Responses API.
 - **Claude Sonnet 5.5 off:** needs `thinking: {type: "between_tools"}`, which no adapter sends.
-- **xAI, Ollama, gateway models that are not Claude, GPT on Bedrock:** levels not verified. Configure them in the editor.
+- **xAI, Ollama, gateway models that are not Claude:** levels not verified. Configure them in the editor.

@@ -994,3 +994,20 @@ test('frozen empty thinking allows forced output on a model without thinking',()
  expect(result.toolConfig.toolChoice).toEqual({tool:{name:'get_weather'}});
  expect(result.additionalModelRequestFields).toBeUndefined();
 });
+
+describe('AWSBedrockService: GPT thinking levels', () => {
+  const question = [{ role: 'user', content: [{ text: 'q' }] }];
+  const claudeTurn = { role: 'assistant', content: [{ reasoningContent: { reasoningText: { text: 't', signature: 's' } } }, { text: 'a' }] };
+
+  it('sends the level beside the tools, and no reasoning of another model', () => {
+    const resolvedThinking = { reasoning: { effort: 'low', summary: 'auto' } };
+    const messages = [...question, claudeTurn, ...question];
+    const input = createService('global.openai.gpt-6-luna').buildConverseInput(messages, persona, { resolvedThinking });
+    expect(input.additionalModelRequestFields).toEqual(resolvedThinking);
+    expect(input.toolConfig.tools).toHaveLength(1);
+    expect(JSON.stringify(input.messages)).not.toContain('reasoningContent');
+    // Claude still gets its own back.
+    const claude = createService('eu.anthropic.claude-test').buildConverseInput(messages, persona, { resolvedThinking: { thinking: { type: 'adaptive' } } });
+    expect(JSON.stringify(claude.messages)).toContain('reasoningContent');
+  });
+});

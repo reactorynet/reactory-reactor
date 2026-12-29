@@ -1,6 +1,7 @@
 import { normalizePromptCaching } from './promptCache';
 import { validateThinkingSupport, validateThinkingAdapter } from './thinking';
 import { applyThinkingProfile } from '../../ai/providers/thinking-profiles';
+import { thinkingTypeFor } from './providers/openaiEndpoints';
 import Reactory from "@reactorynet/reactory-core";
 import { service } from "@reactory/server-core/application/decorators/service";
 import { IReactorProviderService, ReactorProviderAuthStatus, IModelContextLengthResolution, type ApiKeyProvider } from "../../types/service.types";
@@ -1021,8 +1022,8 @@ class ReactorProviderService implements IReactorProviderService {
    */
   private async validateModelThinking(providerId: string, modelId: string, thinking: any, maxTokens?: number) {
     const routed = await this.resolveServiceType(providerId);
-    const type = ['anthropic', 'bedrock', 'google', 'ollama'].includes(routed) ? routed : 'openai';
-    validateThinkingAdapter(type, modelId, thinking, maxTokens);
+    const provider = (await this.getThinkingProvider(providerId)) ?? { id: providerId };
+    validateThinkingAdapter(thinkingTypeFor(routed, provider, modelId), modelId, thinking, maxTokens);
   }
 
   async createModel(input: any): Promise<ProviderModelConfig> {
@@ -1462,7 +1463,7 @@ class ReactorProviderService implements IReactorProviderService {
       ...provider,
       models: (provider.models ?? []).map((model) => ({
         ...model,
-        thinking: applyThinkingProfile(type, model.id, model.thinking, model.maxOutputTokens),
+        thinking: applyThinkingProfile(thinkingTypeFor(type, provider, model.id), model.id, model.thinking, model.maxOutputTokens),
       })),
     };
   }

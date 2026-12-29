@@ -23,6 +23,7 @@ import {
   ReactorProviderConfig,
 } from "../../../types/model.types";
 import { structuredOutputDisablesTools, toBedrockConverseParams } from "./providerConfigTranslators";
+import { isBedrockGptModel } from "./openaiEndpoints";
 import {
   loadProviders,
   findModelById,
@@ -727,7 +728,9 @@ class AWSBedrockService extends AIProviderBase {
     const forcedTool = !!augmented.toolChoice && !("auto" in (augmented.toolChoice as any));
     const thinkingFields = this.resolveThinkingFields(persona, maxTokens, forcedTool, providerConfig);
 
-    let outbound = thinkingFields ? messages : this.stripReasoningBlocks(messages);
+    // GPT gets no reasoning back: the stored blocks can be Claude's, from before a model switch.
+    const replayReasoning = !!thinkingFields && !isBedrockGptModel(this.modelId);
+    let outbound = replayReasoning ? messages : this.stripReasoningBlocks(messages);
     if (tools.length === 0) outbound = this.flattenToolBlocks(outbound);
 
     const inferenceConfig: InferenceConfiguration = {

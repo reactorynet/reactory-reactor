@@ -20,6 +20,8 @@ describe('canonicalModelId', () => {
     ['anthropic.claude-haiku-4-5-20251001-v1:0', 'claude-haiku-4-5'],
     ['claude-haiku-4-5@20251001', 'claude-haiku-4-5'],
     ['claude-opus-5', 'claude-opus-5'],
+    ['global.openai.gpt-6.1-sol', 'gpt-6.1-sol'],
+    ['gpt-5.4-mini-2026-03-17', 'gpt-5.4-mini'],
   ])('%s is %s', (id, expected) => expect(canonicalModelId(id)).toBe(expected));
 });
 
@@ -78,7 +80,7 @@ describe('applyThinkingProfile', () => {
 test('every profile is valid for every service it names', () => {
   expect(loadThinkingProfiles().length).toBeGreaterThan(0);
   for (const { types, models, thinking } of loadThinkingProfiles()) for (const type of types) for (const id of models) {
-    expect(() => validateThinkingAdapter(type, type === 'bedrock' ? `eu.anthropic.${id}` : id, thinking, 16000)).not.toThrow();
+    expect(() => validateThinkingAdapter(type, type === 'bedrock' ? `global.${id.startsWith('gpt-') ? 'openai' : 'anthropic'}.${id}` : id, thinking, 16000)).not.toThrow();
   }
 });
 
@@ -134,5 +136,59 @@ describe('turns on a profiled model', () => {
     const haiku = applyThinkingProfile('anthropic', 'claude-haiku-4-5', { mode: 'none' });
     expect(buildThinkingSnapshot({ turnId: 't', providerId: 'p', modelId: 'claude-haiku-4-5', type: 'anthropic', metadata: haiku, config: { reasoningEffort: 'high' } as any })
       .resolvedThinking).toEqual({ thinking: { type: 'disabled' } });
+  });
+});
+
+describe('GPT', () => {
+  const bedrock = 'global.openai.gpt-6-luna';
+  const luna = applyThinkingProfile('bedrock', bedrock, undefined, 32000);
+  const run = (type: string, modelId: string, metadata: any, extra: any = {}) =>
+    buildThinkingSnapshot({ turnId: 't', providerId: 'p', modelId, type, metadata, ...extra });
+
+  test('gets a control only where a level can be sent beside tools', () => {
+    expect(applyThinkingProfile('openai-responses', 'gpt-5.6-sol', undefined)).toMatchObject({ supported: true, canDisable: true, levels: LEVELS, effort: 'medium' });
+    expect(luna).toMatchObject({ supported: true, canDisable: true, levels: LEVELS, effort: 'medium' });
+    expect(applyThinkingProfile('openai', 'gpt-5.6-sol', undefined)).toBeUndefined();
+    expect(applyThinkingProfile('bedrock', 'openai.gpt-oss-120b-1:0', undefined)).toBeUndefined();
+  });
+  test('thinks by default as it does without settings: medium, but off for GPT-5.4', () => {
+    expect(luna!.defaultEnabled).toBeUndefined();
+    expect(run('bedrock', bedrock, luna).resolvedThinking).toEqual({ reasoning: { effort: 'medium', summary: 'auto' } });
+    const old = applyThinkingProfile('openai-responses', 'gpt-5.4', undefined);
+    expect(run('openai-responses', 'gpt-5.4', old).resolvedThinking).toEqual({ reasoning: { effort: 'none' } });
+    expect(run('openai-responses', 'gpt-5.4', old, { preference: { effort: 'xhigh' } }).resolvedThinking).toEqual({ reasoning: { effort: 'xhigh', summary: 'auto' } });
+    expect(() => run('openai-responses', 'gpt-5.4', old, { config: { thinking: { effort: 'max' } } })).toThrow(/allowed level/);
+  });
+  test('Off sends effort none, except on models that always think', () => {
+    expect(run('bedrock', bedrock, luna, { preference: { enabled: false } }).resolvedThinking).toEqual({ reasoning: { effort: 'none' } });
+    const astra = applyThinkingProfile('openai-responses', 'gpt-6-astra', undefined);
+    expect(() => run('openai-responses', 'gpt-6-astra', astra, { config: { thinking: { enabled: false } } })).toThrow(/cannot disable/);
+  });
+  test("a workflow's reasoningEffort: none still means off", () => {
+    expect(run('bedrock', bedrock, luna, { config: { reasoningEffort: 'none' } }).resolvedThinking).toEqual({ reasoning: { effort: 'none' } });
+    expect(run('openai-responses', 'gpt-5.5', applyThinkingProfile('openai-responses', 'gpt-5.5', undefined), { config: { reasoningEffort: 'low' } }).resolvedThinking)
+      .toEqual({ reasoning: { effort: 'low', summary: 'auto' } });
+  });
+  test("forced structured output on Bedrock never sends Claude's thinking field", () => {
+    const structuredOutput = { schema: { type: 'object' } };
+    const snapshot = run('bedrock', bedrock, luna, { config: { structuredOutput } });
+    expect(snapshot.resolvedThinking).toEqual({});
+    expect(snapshot.effective.enabled).toBeUndefined();
+    // The Responses API takes a schema and a level together.
+    expect(run('openai-responses', 'gpt-5.5', applyThinkingProfile('openai-responses', 'gpt-5.5', undefined), { config: { structuredOutput } }).resolvedThinking)
+      .toEqual({ reasoning: { effort: 'medium', summary: 'auto' } });
+  });
+  test('the registry offers it for OpenAI and GPT on Bedrock, not for a gateway', async () => {
+    const provider = (id: string, providerType: string, modelKey: string, endpointUrl?: string) => ({ id, name: id, providerType, endpointUrl, models: [{ modelKey, name: modelKey, capabilities: [] as string[] }] });
+    mockFind.mockResolvedValue([
+      provider('second-openai', 'openai', 'gpt-5.6-sol', 'https://api.openai.com/v1'),
+      provider('gateway', 'openai', 'gpt-5.6-sol', 'https://gateway.example.com/v1'),
+      provider('copilot', 'openai', 'gpt-5.6-sol'),
+      provider('bedrock-eu', 'bedrock', bedrock),
+    ]);
+    const svc: any = Object.create(Service.prototype);
+    Object.assign(svc, { providers: new Map(), dbLoaded: false, loadPromise: null, registryReadFailed: false, registryLoadedAt: 0, loadedRegistryRevision: -1, context: { warn: jest.fn() } });
+    const supported = Object.fromEntries((await svc.getProviders()).map((p: any) => [p.id, p.models[0].thinking?.supported ?? false]));
+    expect(supported).toMatchObject({ 'second-openai': true, gateway: false, copilot: false, 'bedrock-eu': true });
   });
 });
