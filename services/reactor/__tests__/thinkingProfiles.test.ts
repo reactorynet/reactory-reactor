@@ -1,3 +1,4 @@
+import fs from 'fs';
 import { loadProviders } from '../../../ai/providers/provider-loader';
 import { applyThinkingProfile, canonicalModelId, loadThinkingProfiles } from '../../../ai/providers/thinking-profiles';
 import { validateThinkingAdapter } from '../thinking';
@@ -48,6 +49,26 @@ describe('applyThinkingProfile', () => {
   });
   test('a budget stays below a small output limit', () => {
     expect(applyThinkingProfile('anthropic', 'claude-haiku-4-5', { mode: 'none' }, 8000)).toMatchObject({ budgetMax: 7999, defaultBudget: 7999 });
+  });
+  test('keeps the entry as it is when the profile cannot be valid for it', () => {
+    // An output limit below the smallest thinking budget leaves no valid range.
+    const own = { mode: 'none' as const };
+    expect(applyThinkingProfile('anthropic', 'claude-haiku-4-5', own, 900)).toBe(own);
+  });
+  test.each([
+    ['unreadable', () => { throw new Error('ENOENT'); }],
+    ['malformed', () => 'profiles: [unclosed'],
+    ['empty', () => ''],
+  ])('an %s profile file leaves every model with its own entry', (_name, read) => {
+    jest.isolateModules(() => {
+      const fresh = require('../../../ai/providers/thinking-profiles');
+      const readFile = jest.spyOn(fs, 'readFileSync').mockImplementation(read as any);
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        expect(fresh.loadThinkingProfiles()).toEqual([]);
+        expect(fresh.applyThinkingProfile('anthropic', 'claude-opus-5-5', legacy)).toBe(legacy);
+      } finally { readFile.mockRestore(); warn.mockRestore(); }
+    });
   });
   test('drops a default effort the model does not have', () => {
     expect(applyThinkingProfile('anthropic', 'claude-opus-4-6', { mode: 'adaptive', effort: 'xhigh' })!.effort).toBeUndefined();
@@ -101,10 +122,13 @@ describe('turns on a profiled model', () => {
   });
   test('structured output with reasoningEffort still runs, and never sends "disabled" to a model that refuses it', () => {
     const config: any = { structuredOutput: { schema: { type: 'object' } }, reasoningEffort: 'high' };
-    expect(snapshot(id, opus, { config }).resolvedThinking).toEqual({});
+    // Fable 5 always thinks and still accepts a forced tool, unlike Claude 5.5 and later.
+    const fableId = 'us.anthropic.claude-fable-5';
+    const fable = applyThinkingProfile('bedrock', fableId, legacy);
+    expect(snapshot(fableId, fable, { config }).resolvedThinking).toEqual({});
     const sonnet = applyThinkingProfile('bedrock', 'eu.anthropic.claude-sonnet-5', legacy);
     expect(snapshot('eu.anthropic.claude-sonnet-5', sonnet, { config }).resolvedThinking).toEqual({ thinking: { type: 'disabled' } });
-    expect(() => snapshot(id, opus, { config: { ...config, thinking: { effort: 'low' } } })).toThrow(/forced structured output/);
+    expect(() => snapshot(fableId, fable, { config: { ...config, thinking: { effort: 'low' } } })).toThrow(/forced structured output/);
   });
   test('a model without effort levels ignores the reasoningEffort hint', () => {
     const haiku = applyThinkingProfile('anthropic', 'claude-haiku-4-5', { mode: 'none' });

@@ -41,7 +41,8 @@ const EDIT_REQUESTED_EVENT = 'reactor.AiModelEditRequested';
 const EDIT_FORM = 'reactor.AiModelEdit@1.0.0';
 const CREATE_FORM = 'reactor.AiModelCreate@1.0.0';
 
-const withoutEmpty = (value: any): any =>
+/** Exported for tests. */
+export const withoutEmpty = (value: any): any =>
   Object.fromEntries(Object.entries(value || {}).filter(([key, entry]) => key !== '__typename' && entry !== null));
 
 const AiModelsToolbar = (props: AiModelsToolbarProps) => {
