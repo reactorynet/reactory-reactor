@@ -123,7 +123,11 @@ describe('AI provider access', () => {
       service.context = context;
       service.sessionLog = jest.fn();
       service.providerService = await providerServiceFor(context);
-      service.context = { ...context, getService: () => service.providerService };
+      // Only the service the code should ask for, so that asking for another one fails.
+      service.context = {
+        ...context,
+        getService: (id: string) => (id === 'reactor.ReactorProviderService@1.0.0' ? service.providerService : undefined),
+      };
       for (const name of ['openaiService', 'ollamaService', 'googleAIService', 'anthropicService', 'bedrockService']) service[name] = ai;
       return { service, ai };
     };
