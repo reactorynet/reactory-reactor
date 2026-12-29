@@ -27,6 +27,12 @@ name: ProcessAITicket
 # companion pin in the express-server repository that MUST land in the same release
 # window - the runner matches the id verbatim and does not resolve "latest".
 #
+# 1.4.10 is the coordinated bump for results that were cut at 8 KB. A script that ends
+# with process.exit must write its result with fs.writeSync(1, ...): process.stdout is
+# asynchronous for a pipe on macOS, and process.exit drops what has not been written
+# yet. A longer review reached the next step as broken JSON. Nothing the steps decide
+# has changed. The same four places move together.
+#
 # This body ALSO carries the reviewer-schema fix for
 # REACTORY-302016408/20261116/2437438300 (a verdict written with decision /
 # blocking_issues / non_blocking_issues / required_actions_next_cycle is now read,
@@ -48,7 +54,7 @@ name: ProcessAITicket
 # reasons and raise NO task; pushBranch/createPullRequest refuse to re-publish
 # behind a terminal pull request; and one approval gate per run is claimed in run
 # state so a re-entry cannot mint a second task.
-version: 1.4.9
+version: 1.4.10
 description: Autonomous AI engineering run for a SINGLE support ticket. Loads the ticket,
   moves it to in_progress, prepares an isolated git worktree on a ticket-keyed
   branch, has the nominated AI engineer agent perform the work, captures a
@@ -1160,7 +1166,7 @@ steps:
                   if (derivedFromBase === false) {
                     warnings.push('the reused worktree at ' + worktreePath + ' is NOT descended from ' + baseRef + '; its commits will be diffed against a base that does not contain them');
                   }
-                  process.stdout.write(JSON.stringify(Object.assign({}, base, {
+                  require('fs').writeSync(1, JSON.stringify(Object.assign({}, base, {
                     branch: existing || branch,
                     expectedBranch: branch,
                     worktreePath: worktreePath,
@@ -1510,7 +1516,7 @@ steps:
 
                 const now = new Date().toISOString();
                 const out = (payload) => {
-                  process.stdout.write(JSON.stringify(payload));
+                  require('fs').writeSync(1, JSON.stringify(payload));
                   process.exit(0);
                 };
 
@@ -2261,7 +2267,7 @@ steps:
                 const keyOf = (entry) => String(entry.consumer) + '::' + String(entry.path);
 
                 if (!repo || !fs.existsSync(repo)) {
-                  process.stdout.write(JSON.stringify({ ok: true, mode: MODE, submodules: [], skipped: true, warnings: ['repository path could not be resolved; submodule guard skipped'] }));
+                  require('fs').writeSync(1, JSON.stringify({ ok: true, mode: MODE, submodules: [], skipped: true, warnings: ['repository path could not be resolved; submodule guard skipped'] }));
                   process.exit(0);
                 }
 
@@ -2313,7 +2319,7 @@ steps:
                   if (collected.entries.length === 0) {
                     collected.warnings.push('no submodules in the worktree repo and none of the ' + collected.consumersScanned + ' consumer working cop(ies) scanned mounts it; nothing to protect');
                   }
-                  process.stdout.write(JSON.stringify({
+                  require('fs').writeSync(1, JSON.stringify({
                     ok: baselineReady,
                     mode: MODE,
                     repo: repo,
@@ -2462,7 +2468,7 @@ steps:
                 const heldLocks = (baseline && Array.isArray(baseline.locks)) ? baseline.locks : [];
                 heldLocks.forEach((file) => { if (releaseLock(file)) locksReleased.push(file); });
 
-                process.stdout.write(JSON.stringify({
+                require('fs').writeSync(1, JSON.stringify({
                   ok: mutated.length === 0 && violations.length === 0 && !!baseline,
                   mode: MODE,
                   repo: repo,
@@ -2936,7 +2942,7 @@ steps:
                 };
                 const emit = (payload) => {
                   write(payload);
-                  process.stdout.write(JSON.stringify(stamp(payload)));
+                  require('fs').writeSync(1, JSON.stringify(stamp(payload)));
                   process.exit(0);
                 };
 
@@ -2968,7 +2974,7 @@ steps:
                 };
 
                 if (!wt) {
-                  process.stdout.write(JSON.stringify({ recovered: false, state: 'blocked', commits: 0, error: 'no worktree was resolved' }));
+                  require('fs').writeSync(1, JSON.stringify({ recovered: false, state: 'blocked', commits: 0, error: 'no worktree was resolved' }));
                   process.exit(0);
                 }
 
@@ -3459,7 +3465,7 @@ steps:
                     warnings: warnings,
                   };
                   writeStatus(out);
-                  process.stdout.write(JSON.stringify(out));
+                  require('fs').writeSync(1, JSON.stringify(out));
                   process.exit(0);
                 }
 
@@ -3537,7 +3543,7 @@ steps:
                   runEvidence: evidence,
                 });
 
-                process.stdout.write(JSON.stringify(out));
+                require('fs').writeSync(1, JSON.stringify(out));
                 process.exit(0);
             env:
               WT: ${steps.readWorktreePath.outputs.stdout}
@@ -3727,7 +3733,7 @@ steps:
 
                       if (!branch) {
                         state.warnings.push('no branch name was resolved, so the pre-publication check was skipped');
-                        process.stdout.write(JSON.stringify(state));
+                        require('fs').writeSync(1, JSON.stringify(state));
                         process.exit(0);
                       }
 
@@ -3875,7 +3881,7 @@ steps:
                     - &livePrStateScript |
                                             const { execSync } = require('child_process');
                                             const TOK = '$' + '{';
-                                            const done = (o) => { process.stdout.write(JSON.stringify(o)); process.exit(0); };
+                                            const done = (o) => { require('fs').writeSync(1, JSON.stringify(o)); process.exit(0); };
                                             // A template the engine could not resolve is NOT a value. Every input is
                                             // read through this so an unrun step's output can never look like data.
                                             const clean = (value) => {
@@ -4600,7 +4606,7 @@ steps:
                             const report = (payload) => {
                               payload.accepted = payload.accepted === true;
                               payload.recordedAt = new Date().toISOString();
-                              process.stdout.write(JSON.stringify(payload));
+                              require('fs').writeSync(1, JSON.stringify(payload));
                               process.exit(0);
                             };
                             const reject = (reason, extra) => report(Object.assign({ accepted: false, reason: reason }, extra || {}));
@@ -5127,7 +5133,7 @@ steps:
                                 ticketReference: TICKET_REFERENCE,
                               }, extra || {});
                               try { fs.writeFileSync(normalisedPath, JSON.stringify(payload), 'utf8'); } catch (e) { /* best effort */ }
-                              process.stdout.write(JSON.stringify(payload));
+                              require('fs').writeSync(1, JSON.stringify(payload));
                               process.exit(0);
                             };
 
@@ -5415,7 +5421,7 @@ steps:
 
                             try { fs.writeFileSync(normalisedPath, JSON.stringify(payload), 'utf8'); } catch (e) { /* best effort */ }
 
-                            process.stdout.write(JSON.stringify(payload));
+                            require('fs').writeSync(1, JSON.stringify(payload));
                             process.exit(0);
                         env:
                           WT: ${steps.readWorktreePath.outputs.stdout}
@@ -6195,7 +6201,7 @@ steps:
                                 process.stdout.write('review_unavailable');
                                 process.exit(0);
                               }
-                              process.stdout.write(stampedVerdict.verdict);
+                              require('fs').writeSync(1, stampedVerdict.verdict);
                               process.exit(0);
                             }
 
@@ -8082,7 +8088,7 @@ steps:
                             };
 
                             if (!workspace) {
-                              process.stdout.write(JSON.stringify({ ok: true, removed: [], warnings: ['workspace not resolved; diff guard skipped'] }));
+                              require('fs').writeSync(1, JSON.stringify({ ok: true, removed: [], warnings: ['workspace not resolved; diff guard skipped'] }));
                               process.exit(0);
                             }
 
@@ -8119,7 +8125,7 @@ steps:
                               removed.push(file);
                             });
 
-                            process.stdout.write(JSON.stringify({
+                            require('fs').writeSync(1, JSON.stringify({
                               ok: removed.length === 0,
                               removed: removed,
                               warnings: removed.length
@@ -8303,7 +8309,7 @@ steps:
                               process.exit(1);
                             }
                             if (!dirty.trim() && !internal) {
-                              process.stdout.write(JSON.stringify({ committed: false, reason: 'worktree clean' }));
+                              require('fs').writeSync(1, JSON.stringify({ committed: false, reason: 'worktree clean' }));
                               process.exit(0);
                             }
 
@@ -8975,7 +8981,7 @@ steps:
                             const wt = String(process.env.WT || '').trim();
                             const branch = String(process.env.BRANCH || '').trim();
                             const run = (cmd) => execSync(cmd, { cwd: wt, stdio: 'pipe' }).toString();
-                            const done = (o) => { process.stdout.write(JSON.stringify(o)); process.exit(0); };
+                            const done = (o) => { require('fs').writeSync(1, JSON.stringify(o)); process.exit(0); };
 
                             if (!branch) done({ ok: false, error: 'no branch resolved for the worktree' });
 
@@ -9092,7 +9098,7 @@ steps:
                             const ticketId = String(process.env.TICKET_ID || '').trim();
                             const run = (cmd) => execSync(cmd, { cwd: wt, stdio: 'pipe' }).toString();
                             const tryRun = (cmd) => { try { return run(cmd).trim(); } catch (e) { return ''; } };
-                            const done = (o) => { process.stdout.write(JSON.stringify(o)); process.exit(0); };
+                            const done = (o) => { require('fs').writeSync(1, JSON.stringify(o)); process.exit(0); };
 
                             // REACTORY-302016408/20261108/378847235. The pull request state is read
                             // LIVE, before anything is written to origin, and resolved in the SAME
@@ -9946,7 +9952,7 @@ steps:
                             // renderFailures names the fields that genuinely rendered to nothing.
                             renderFailures.forEach((field) => warnings.push('report field "' + field + '" could not be rendered; a visible marker was written instead'));
 
-                            body = body.replace(/\s+$/, '') + '\n\n---\nGenerated by core.ProcessAITicket@1.4.9\n';
+                            body = body.replace(/\s+$/, '') + '\n\n---\nGenerated by core.ProcessAITicket@1.4.10\n';
 
                             // A publication on non-blocking-only findings must SAY so: a human
                             // reading this pull request must not mistake it for an approval.
@@ -10443,7 +10449,7 @@ steps:
                                         const done = (payload) => {
                                           write('post-publish-observation.json', payload);
                                           write('post-publish-' + cycle + '.json', payload);
-                                          process.stdout.write(JSON.stringify(payload));
+                                          require('fs').writeSync(1, JSON.stringify(payload));
                                           process.exit(0);
                                         };
                                         const run = (cmd) => execSync(cmd, { cwd: wt, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
@@ -11767,7 +11773,7 @@ steps:
                                                         capturedAt: new Date().toISOString(),
                                                       };
                                                       writeNormalised(payload);
-                                                      process.stdout.write(JSON.stringify(payload));
+                                                      require('fs').writeSync(1, JSON.stringify(payload));
                                                       process.exit(0);
                                                     }
 
@@ -11799,7 +11805,7 @@ steps:
                                                     if (!review || typeof review !== 'object') {
                                                       const payload = { state: 'invalid', reason: 'the quality agent produced no parseable post-publication review (post-publish-review.json)', requiredChanges: [], dismissals: [], resolvedFindingIds: [], invalidDismissals: [], cycle: cycle, reviewSha256: reviewDigest || null };
                                                       writeNormalised(payload);
-                                                      process.stdout.write(JSON.stringify(payload));
+                                                      require('fs').writeSync(1, JSON.stringify(payload));
                                                       process.exit(0);
                                                     }
 
@@ -12131,7 +12137,7 @@ steps:
                                                         closedThreads: 0, closedThreadReasons: [], reRequestedReviews: 0, staleReviews: 0,
                                                       };
                                                       process.stderr.write('POST-PUBLICATION WRITES SKIPPED: ' + skipped.reason + '\n');
-                                                      process.stdout.write(JSON.stringify(skipped));
+                                                      require('fs').writeSync(1, JSON.stringify(skipped));
                                                       process.exit(0);
                                                     }
 
@@ -12653,7 +12659,7 @@ steps:
                                                                             const repairBase = String(process.env.REPAIR_BASE || '').trim();
                                                                             const run = (cmd) => execSync(cmd, { cwd: wt, stdio: 'pipe' }).toString();
                                                                             const tryRun = (cmd) => { try { return run(cmd); } catch (e) { return ''; } };
-                                                                            const done = (o) => { process.stdout.write(JSON.stringify(o)); process.exit(0); };
+                                                                            const done = (o) => { require('fs').writeSync(1, JSON.stringify(o)); process.exit(0); };
                                                                             if (!branch) done({ ok: false, error: 'no branch resolved for the worktree' });
 
                                                                             // Two DIFFERENT rules, previously conflated:
@@ -13848,7 +13854,7 @@ steps:
                                                                   if (state === 'unavailable') {
                                                                     // An unread pull request is a PIPELINE fault, never a
                                                                     // success and never an agent's fault. Say exactly that.
-                                                                    process.stdout.write('the pull request could not be observed, so its mergeability is UNKNOWN and this run cannot claim success' + (reason ? ': ' + reason : ''));
+                                                                    require('fs').writeSync(1, 'the pull request could not be observed, so its mergeability is UNKNOWN and this run cannot claim success' + (reason ? ': ' + reason : ''));
                                                                     process.exit(0);
                                                                   }
                                                                   // B9: observation.reason is the RAW pre-judgement reason, recorded before the
@@ -13869,7 +13875,7 @@ steps:
                                                                     // one authoritative statement of what is blocking. The raw observation reason
                                                                     // is pre-judgement and would name findings the reviewer has since dismissed.
                                                                     const verdictReason = String(verdictRecord.reason || '').trim();
-                                                                    process.stdout.write(verdictReason || 'nothing agent-actionable remains; the only remaining blocker is an awaited human action');
+                                                                    require('fs').writeSync(1, verdictReason || 'nothing agent-actionable remains; the only remaining blocker is an awaited human action');
                                                                     process.exit(0);
                                                                   }
                                                                   // verdict 'outstanding', or no trustworthy record: the raw observation reason

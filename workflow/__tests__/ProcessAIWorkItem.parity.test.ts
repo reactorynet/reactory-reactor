@@ -1,5 +1,5 @@
 /**
- * Parity: reactor.ProcessAIWorkItem@1.0.0 runs core.ProcessAITicket@1.4.9's own
+ * Parity: reactor.ProcessAIWorkItem@1.0.0 runs core.ProcessAITicket@1.4.10's own
  * engineering code. See ProcessAIWorkItem.contract_plan.md (P1–P5).
  *
  * The child was extracted so the integrity-critical machinery - review provenance,
@@ -94,7 +94,7 @@ const CONFIG_REWRITES: Record<string, string> = {
 /** Map the child's text back onto the parent's, one rename at a time. */
 const toParent = (text: string): string =>
   text
-    .split('reactor.ProcessAIWorkItem@1.0.0').join('core.ProcessAITicket@1.4.9')
+    .split('reactor.ProcessAIWorkItem@1.0.0').join('core.ProcessAITicket@1.4.10')
     .split('reactor.ProcessAIWorkItem').join('core.ProcessAITicket')
     .split('variables.workItemRef').join('steps.loadTicket.result.reference')
     .split('variables.workItemId').join('steps.loadTicket.result.id')
@@ -118,7 +118,7 @@ const ownConfig = (step: IStep): Record<string, any> => {
   return { name: step.name, dependsOn: step.dependsOn, continueOnError: step.continueOnError, config };
 };
 
-describe('ProcessAIWorkItem parity with core.ProcessAITicket@1.4.9', () => {
+describe('ProcessAIWorkItem parity with core.ProcessAITicket@1.4.10', () => {
   it('P1 removes and adds exactly the tracker plumbing', () => {
     expect(ids(parent).filter((id) => !child.has(id)).sort()).toEqual([...REMOVED].sort());
     expect(ids(child).filter((id) => !parent.has(id)).sort()).toEqual([...ADDED].sort());
