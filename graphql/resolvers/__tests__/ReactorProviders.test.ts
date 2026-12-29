@@ -82,6 +82,24 @@ describe('ReactorProvidersResolver CRUD & Admin Queries/Mutations', () => {
       expect(result.paging.total).toBe(1);
     });
 
+    it('filters by the type a provider is served as, so that older types are found', async () => {
+      const stored = [
+        ...sampleProviders,
+        { id: 'my-gateway', providerType: 'custom' },
+        { id: 'azure-openai', providerType: 'azure-openai' },
+        { id: 'google', providerType: 'custom' },
+        { id: 'claude-gateway', providerType: 'anthropic' },
+      ];
+      mockProviderService.getProviders.mockResolvedValue(stored);
+      const found = async (providerType: string) =>
+        (await resolver.ReactorAiProvidersAdmin({}, { filter: { providerType } }, mockContext)).providers.map((p: any) => p.id);
+      expect(await found('openai')).toEqual(['openai', 'my-gateway', 'azure-openai']);
+      expect(await found('google')).toEqual(['google']);
+      expect(await found('anthropic')).toEqual(['claude-gateway']);
+      // The stored type still works for a caller that knows it.
+      expect(await found('custom')).toEqual(['my-gateway', 'google']);
+    });
+
     it('filters providers by searchString', async () => {
       const result = await resolver.ReactorAiProvidersAdmin(
         {},
@@ -236,6 +254,15 @@ describe('ReactorProvidersResolver CRUD & Admin Queries/Mutations', () => {
       clientId: 'example-client-id',
       scopes: ['openid', 'email', 'offline_access', 'gateway'],
     };
+
+    it('lists the environment variable names for administrators only', () => {
+      const provider: any = { id: 'openai', credentialEnvVars: { apiKey: 'OPENAI_API_KEY' } };
+      const read = (...roles: string[]) =>
+        resolver.ReactorProviderConfigCredentialEnvVars(provider, {}, { user: { _id: 'u' }, hasRole: (role: string) => roles.includes(role) } as any);
+      expect(read('USER', 'DEVELOPER')).toEqual([]);
+      expect(read('ADMIN')).toEqual([{ field: 'apiKey', envVar: 'OPENAI_API_KEY' }]);
+      expect(read('SUPERADMIN')).toEqual([{ field: 'apiKey', envVar: 'OPENAI_API_KEY' }]);
+    });
 
     it('defaults authMethod to API_KEY', () => {
       expect(resolver.ReactorProviderConfigAuthMethod({})).toBe('API_KEY');

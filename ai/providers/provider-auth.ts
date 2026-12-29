@@ -240,6 +240,62 @@ export function resolveProviderAuthSettings(
   return result;
 }
 
+/**
+ * Who may keep their own API key for a provider on their account. Without it a user
+ * uses the app-wide key or the server's environment variables, which an administrator
+ * sets. Declared on the reactor module so applications may expose it.
+ */
+export const AI_ALLOW_PROVIDER_USER_KEY_ROLE = "AI_ALLOW_PROVIDER_USER_KEY";
+
+/** Names an environment variable: letters, digits and underscores, not starting with a digit. */
+const ENV_VAR_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+/** Names a credential field, e.g. apiKey or deploymentName. */
+const CREDENTIAL_FIELD_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+
+/**
+ * Validates the credential to environment variable mapping of a provider and returns
+ * it as stored: `{ apiKey: "OPENAI_API_KEY" }`. Accepts that object or the GraphQL
+ * list `[{ field, envVar }]`. Blank rows are dropped. Throws an admin-readable Error.
+ * Only names are stored; the values stay in the server's environment.
+ */
+export function normalizeCredentialEnvVars(value: unknown): Record<string, string> {
+  if (value === undefined || value === null) return {};
+  const entries: Array<[unknown, unknown]> = Array.isArray(value)
+    ? value.map((row: any) => [row?.field, row?.envVar])
+    : typeof value === "object"
+      ? Object.entries(value as Record<string, unknown>)
+      : [];
+  if (!Array.isArray(value) && typeof value !== "object") {
+    throw new Error("Environment variables must be a list of credential fields and variable names.");
+  }
+  const result: Record<string, string> = {};
+  for (const [rawField, rawEnvVar] of entries) {
+    const field = typeof rawField === "string" ? rawField.trim() : "";
+    const envVar = typeof rawEnvVar === "string" ? rawEnvVar.trim() : "";
+    if (!field && !envVar) continue;
+    if (!CREDENTIAL_FIELD_NAME_PATTERN.test(field)) {
+      throw new Error(`'${field.slice(0, 64)}' is not a credential field name. Use e.g. apiKey, endpoint or deploymentName.`);
+    }
+    if (!ENV_VAR_NAME_PATTERN.test(envVar)) {
+      throw new Error(
+        `The environment variable for ${field} must be a variable name such as OPENAI_API_KEY, not a value.`
+      );
+    }
+    if (result[field] !== undefined) {
+      throw new Error(`${field} is mapped to more than one environment variable.`);
+    }
+    result[field] = envVar;
+  }
+  return result;
+}
+
+/** The stored mapping as the GraphQL list `[{ field, envVar }]`. */
+export function credentialEnvVarList(value: Record<string, string> | null | undefined): Array<{ field: string; envVar: string }> {
+  return Object.entries(value || {})
+    .filter(([field, envVar]) => typeof field === "string" && typeof envVar === "string")
+    .map(([field, envVar]) => ({ field, envVar }));
+}
+
 interface CredentialFieldMeta {
   label: string;
   secret?: boolean;

@@ -3,7 +3,9 @@ import { IReactorProviderService, IAIPersonaProviderService } from "@reactory/se
 import ApiError, { InsufficientPermissions } from "@reactory/server-core/exceptions";
 import { hasAnyContextRole, requireSignedIn } from "@reactory/server-modules/reactory-reactor/services/reactor/access";
 import { hasAdministrativeRole } from "@reactory/server-modules/reactory-reactor/services/reactor/identity";
+import { servedProviderType } from "@reactory/server-modules/reactory-reactor/ai/providers/provider-types";
 import {
+  credentialEnvVarList,
   deriveCredentialFields,
   normalizeAuthMethod,
   type ProviderAuthMethod,
@@ -89,6 +91,20 @@ class ReactorProvidersResolver {
     return deriveCredentialFields(provider ?? {});
   }
 
+  /**
+   * Which environment variable holds each credential. Names, not values, but they still
+   * say where the server keeps its keys, so only ADMIN users see them.
+   */
+  @property("ReactorProviderConfig", "credentialEnvVars")
+  ReactorProviderConfigCredentialEnvVars(
+    provider: ProviderAuthFieldsSource,
+    _args: unknown,
+    context: Reactory.Server.IReactoryContext
+  ): Array<{ field: string; envVar: string }> {
+    if (!hasAnyContextRole(context, PROVIDER_ADMIN_ROLES)) return [];
+    return credentialEnvVarList(provider?.credentialEnvVars);
+  }
+
   @query("ReactorProviders")
   async ReactorProviders(_: any, args: any, context: Reactory.Server.IReactoryContext) {
     const providerService = context.getService<IReactorProviderService>("reactor.ReactorProviderService@1.0.0");
@@ -139,7 +155,7 @@ class ReactorProvidersResolver {
         providers = providers.filter((p: any) => p.isEnabled !== !isEnabled);
       }
       if (providerType) {
-        providers = providers.filter((p: any) => p.providerType === providerType || p.id === providerType);
+        providers = providers.filter((p: any) => p.providerType === providerType || p.id === providerType || servedProviderType(p) === providerType);
       }
       if (searchString) {
         const lower = searchString.toLowerCase();

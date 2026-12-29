@@ -30,8 +30,21 @@
 # that accepts prompt_cache_key, and off for an endpoint that refuses the fields. On Ollama, ttl
 # sets how long the model stays loaded. REACTOR_PROMPT_CACHING=off turns caching off for the whole server.
 #
-# providerType (optional): integration type, stored on the DB entity when seeded
-# (defaults to the lowercased id).
+# providerType: the integration type, stored on the DB entity when seeded
+# (defaults to the lowercased id, so always set it explicitly). It must be one of
+# the types ReactorConversationService.executeProviderChat can serve:
+#
+#   openai     OpenAIService. Also every OpenAI-compatible API: copilot, azure-openai,
+#              llamacpp, gateways. OpenAIService picks their endpoint and key by id.
+#   xai        OpenAIService, with the xAI endpoint and key
+#   anthropic  AnthropicService (routed by type, whatever the id)
+#   bedrock    AWSBedrockService (routed by type, whatever the id)
+#   google     GoogleAIService
+#   ollama     OllamaAIService
+#
+# Only anthropic and bedrock are routed by type. google, ollama and xai are still
+# routed by provider id, so keep their id equal to the type.
+# The editor offers the same list: forms/aiProviders/edit/schema.ts (PROVIDER_TYPES).
 #
 # A provider id with no dedicated branch in OpenAIService (e.g. an OpenAI-compatible
 # gateway) is served as a generic OpenAI-compatible provider: its base URL is the
@@ -57,6 +70,7 @@
 providers:
   - id: openai
     name: OpenAI
+    providerType: openai
     endpointUrl: "${OPENAI_API_URL:-https://api.openai.com/v1}"
     apiVersion: v1
     defaultModel: gpt-4o
@@ -300,6 +314,7 @@ providers:
 
   - id: xai
     name: xAI
+    providerType: xai
     endpointUrl: "${XAI_API_BASE_URL:-https://api.x.ai/v1}"
     apiVersion: v1
     defaultModel: grok-4.5
@@ -578,6 +593,7 @@ providers:
 
   - id: google
     name: Google Gemini
+    providerType: google
     endpointUrl: "${GOOGLE_AI_API_URL:-https://generativelanguage.googleapis.com}"
     # API version forwarded to the @google/genai client by
     # GoogleAIService.initializeClient(). It is read from the provider REGISTRY at
@@ -915,6 +931,8 @@ providers:
 
   - id: copilot
     name: GitHub Copilot
+    # OpenAI-compatible; OpenAIService sets the Copilot endpoint and GITHUB_TOKEN by id.
+    providerType: openai
     endpointUrl: "${GITHUB_COPILOT_API_URL:-https://models.inference.ai.azure.com}"
     apiVersion: v1
     defaultModel: gpt-4o
@@ -989,6 +1007,8 @@ providers:
 
   - id: azure-openai
     name: Azure OpenAI
+    # OpenAI-compatible; OpenAIService sets the Azure endpoint and api-version by id.
+    providerType: openai
     endpointUrl: "${AZURE_OPENAI_ENDPOINT:-}"
     apiVersion: "${AZURE_OPENAI_API_VERSION:-2024-02-15-preview}"
     defaultModel: gpt-5.4
@@ -1105,6 +1125,7 @@ providers:
 
   - id: anthropic
     name: Anthropic
+    providerType: anthropic
     endpointUrl: "${ANTHROPIC_API_BASE_URL:-https://api.anthropic.com}"
     apiVersion: v1
     defaultModel: claude-opus-4-8
@@ -1443,6 +1464,9 @@ providers:
 
   - id: cohere
     name: Cohere
+    # No Cohere service: OpenAIService serves it as a generic OpenAI-compatible
+    # provider, at endpointUrl.
+    providerType: openai
     endpointUrl: "${COHERE_API_URL:-https://api.cohere.ai}"
     apiVersion: v1
     defaultModel: command-a
@@ -1531,6 +1555,7 @@ providers:
 
   - id: ollama
     name: Ollama
+    providerType: ollama
     endpointUrl: "${OLLAMA_API_BASE_URL:-http://localhost:11434}"
     apiVersion: v1
     defaultModel: qwen3.6

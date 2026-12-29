@@ -40,6 +40,34 @@ class ReactorProviderAuthResolver {
     return providerService.getUserProviderAuth();
   }
 
+  @query("ReactorCanStoreUserProviderKey")
+  async ReactorCanStoreUserProviderKey(_: unknown, _args: unknown, context: Reactory.Server.IReactoryContext) {
+    if (!context.user) return false;
+    return providerServiceOf(context).canStoreUserProviderKey();
+  }
+
+  /** ADMIN only; the service refuses anyone else. */
+  @query("ReactorAppProviderAuth")
+  async ReactorAppProviderAuth(
+    _: unknown,
+    args: { providerId: string },
+    context: Reactory.Server.IReactoryContext
+  ) {
+    requireUser(context);
+    return providerServiceOf(context).getAppProviderAuth(args.providerId);
+  }
+
+  /** ADMIN only; the service refuses anyone else. */
+  @mutation("ReactorRemoveAppProviderAuth")
+  async ReactorRemoveAppProviderAuth(
+    _: unknown,
+    args: { providerId: string },
+    context: Reactory.Server.IReactoryContext
+  ) {
+    requireUser(context);
+    return providerServiceOf(context).removeAppProviderAuth(args.providerId);
+  }
+
   @mutation("ReactorSaveProviderAuth")
   async ReactorSaveProviderAuth(
     _: any,

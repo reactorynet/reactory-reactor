@@ -30,6 +30,7 @@ interface DetailPanelDependencies {
   AiProviderOverview: any;
   AiProviderModelsPanel: any;
   AiProviderStatusPanel: any;
+  ProviderConfigDialog: any;
 }
 
 /** Remembers the selected tab per provider for the session so a grid refresh
@@ -40,21 +41,35 @@ const AiProviderDetailPanel = (props: AiProviderDetailPanelProps) => {
   const { reactory, provider: initialProvider, rowData, useCase = 'grid' } = props;
   const providerSeed = initialProvider || rowData;
 
-  const { React, Material, AiProviderOverview, AiProviderModelsPanel, AiProviderStatusPanel } =
+  const { React, Material, AiProviderOverview, AiProviderModelsPanel, AiProviderStatusPanel, ProviderConfigDialog } =
     reactory.getComponents<DetailPanelDependencies>([
       'react.React',
       'material-ui.Material',
       'reactor.AiProviderOverview',
       'reactor.AiProviderModelsPanel',
       'reactor.AiProviderStatusPanel',
+      // From the client (components/index.tsx); also used by the chat.
+      'reactor.ProviderConfigDialog',
     ]);
 
   const [provider, setProvider] = React.useState<any>(providerSeed);
   const [refreshToken, setRefreshToken] = React.useState<number>(0);
 
+  // Follow the row's content, not just its id. When the grid re-fetches after a
+  // save it passes a new row for the same provider; keying on the id alone kept
+  // the panel - and the editor opened from it - on the values from before the
+  // edit. Keyed on content, not reference, so a re-render that hands over an
+  // equal copy of the old row cannot undo the saved values merged in below.
+  const seedKey = React.useMemo(() => {
+    try {
+      return JSON.stringify(providerSeed ?? null);
+    } catch {
+      return `${providerSeed?.id ?? ''}`;
+    }
+  }, [providerSeed]);
   React.useEffect(() => {
     setProvider(providerSeed);
-  }, [providerSeed?.id]);
+  }, [seedKey]);
 
   React.useEffect(() => {
     const handleProviderChanged = (event: any) => {
@@ -94,6 +109,40 @@ const AiProviderDetailPanel = (props: AiProviderDetailPanelProps) => {
   };
 
   const [toggling, setToggling] = React.useState<boolean>(false);
+
+  // App-wide key (partner.auth_config), for API-key providers. The dialog never sees a
+  // stored secret: only the names of stored secrets and a masked hint.
+  const isApiKeyProvider = (provider.authMethod ?? 'API_KEY') === 'API_KEY';
+  const [appKeyOpen, setAppKeyOpen] = React.useState<boolean>(false);
+  const [appAuth, setAppAuth] = React.useState<any>(undefined);
+
+  const loadAppAuth = React.useCallback(async () => {
+    if (!workflow?.getAppAuth || !isApiKeyProvider) return;
+    setAppAuth(await workflow.getAppAuth({ providerId: provider.id }));
+  }, [provider.id, isApiKeyProvider]);
+
+  React.useEffect(() => {
+    void loadAppAuth();
+  }, [loadAppAuth, refreshToken]);
+
+  const handleOpenAppKey = () => {
+    setAppKeyOpen(true);
+    void loadAppAuth();
+  };
+
+  const handleSaveAppKey = async (providerId: string, credentials: Record<string, string>) => {
+    await workflow.saveAppAuth({ providerId, credentials });
+    await loadAppAuth();
+  };
+
+  const handleRemoveAppKey = async (providerId: string) => {
+    // eslint-disable-next-line no-alert
+    if (!window.confirm(`Remove the app key for "${provider.name || provider.id}"? Users without a key of their own then use the server's environment variables, if any.`)) {
+      return;
+    }
+    await workflow.removeAppAuth({ providerId });
+    await loadAppAuth();
+  };
 
   const handleToggleEnabled = async () => {
     if (!workflow?.setEnabled) return;
@@ -171,6 +220,20 @@ const AiProviderDetailPanel = (props: AiProviderDetailPanelProps) => {
           <Button size="small" startIcon={<Icon>network_check</Icon>} onClick={handleTest}>
             Test
           </Button>
+          {isApiKeyProvider && ProviderConfigDialog && workflow?.saveAppAuth && (
+            <Button
+              size="small"
+              startIcon={<Icon>{appAuth?.configured ? 'key' : 'key_off'}</Icon>}
+              onClick={handleOpenAppKey}
+              title={
+                appAuth?.configured
+                  ? `App key set${appAuth?.maskedKeyHint ? ` (${appAuth.maskedKeyHint})` : ''}`
+                  : 'No app key: users need their own key or the server environment'
+              }
+            >
+              {appAuth?.configured ? 'App key' : 'Set app key'}
+            </Button>
+          )}
           <Button
             size="small"
             startIcon={<Icon>{isEnabled ? 'block' : 'check_circle'}</Icon>}
@@ -224,6 +287,29 @@ const AiProviderDetailPanel = (props: AiProviderDetailPanelProps) => {
         )}
       </Box>
       <Divider />
+      {ProviderConfigDialog && (
+        <ProviderConfigDialog
+          open={appKeyOpen}
+          mode="app"
+          provider={provider}
+          authStatus={appAuth ?? undefined}
+          onClose={() => setAppKeyOpen(false)}
+          onSaveApp={handleSaveAppKey}
+          onRemoveApp={handleRemoveAppKey}
+          onTest={
+            workflow?.testConnection
+              ? async (providerId: string, testModelId?: string) =>
+                  (await workflow.testConnection({ provider: { ...provider, id: providerId }, testModelId })) ?? {
+                    success: false,
+                    latencyMs: 0,
+                    message: 'Test failed',
+                  }
+              : undefined
+          }
+          Material={Material}
+          reactory={reactory}
+        />
+      )}
     </Box>
   );
 };

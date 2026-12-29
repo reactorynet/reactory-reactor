@@ -1,3 +1,4 @@
+import { PROVIDER_TYPES } from './edit/schema';
 const schema: Reactory.Forms.IJsonSchema = {
   type: 'object',
   title: 'AI Providers Management',
@@ -23,7 +24,7 @@ const schema: Reactory.Forms.IJsonSchema = {
           providerType: {
             type: 'string',
             title: 'Type',
-            enum: ['openai', 'anthropic', 'google', 'azure-openai', 'ollama', 'bedrock', 'cohere', 'deepseek', 'custom'],
+            enum: PROVIDER_TYPES,
           },
           endpointUrl: {
             type: 'string',

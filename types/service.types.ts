@@ -1855,6 +1855,15 @@ export interface IReactorProviderService extends Reactory.Service.IReactoryServi
    */
   getUserProviderAuth(): Promise<ReactorProviderAuthStatus[]>;
 
+  /** Whether the current user may keep their own key (the AI_ALLOW_PROVIDER_USER_KEY role). */
+  canStoreUserProviderKey(): boolean;
+
+  /** The app-wide credential status of a provider: no secret values. ADMIN only. */
+  getAppProviderAuth(providerId: string): Promise<ReactorProviderAuthStatus>;
+
+  /** Removes the app-wide credentials of a provider. ADMIN only. */
+  removeAppProviderAuth(providerId: string): Promise<boolean>;
+
   /**
    * Saves provider authentication credentials for the current user.
    * Encrypts sensitive values via encryptCredentials before persisting to
