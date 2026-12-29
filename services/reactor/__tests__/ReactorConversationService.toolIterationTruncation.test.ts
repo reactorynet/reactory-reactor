@@ -148,6 +148,11 @@ describe("ReactorConversationService - tool iteration truncation propagation", (
     jest.spyOn(ReactorConversationModel, "findById").mockReturnValue(
       chain(conversation) as any,
     );
+    // The durable turn lock, and the conversation's language, which is awaited without exec().
+    jest.spyOn(ReactorConversationModel, "updateOne").mockReturnValue({
+      matchedCount: 1,
+      exec: async (): Promise<any> => ({ matchedCount: 1 }),
+    } as any);
     jest.spyOn(ReactorConversationModel, "findByIdAndUpdate").mockReturnValue({
       exec: async () => conversation,
     } as any);
@@ -184,6 +189,7 @@ describe("ReactorConversationService - tool iteration truncation propagation", (
             }),
           };
         }
+        if (id === "reactor.ReactorProviderService@1.0.0") return service.providerService;
         // Everything else (usage telemetry, analytics) is absent.
         return null;
       }),
@@ -220,6 +226,8 @@ describe("ReactorConversationService - tool iteration truncation propagation", (
 
     service.providerService = {
       assertModelAccess: jest.fn(async () => undefined),
+      getThinkingProvider: jest.fn(async () => ({ id: "anthropic", models: [{ id: "claude-sonnet-4-5-20250929" }] })),
+      resolveServiceType: jest.fn(async () => "anthropic"),
       getAdapter: jest.fn(async () => ({
         // Mirrors the real Anthropic adapter: a flat ReactorChatMessage is
         // passed through untouched, which is how the flags survive to callers.
@@ -428,6 +436,11 @@ describe("ReactorConversationService - tool iteration truncation propagation", (
 
       // The control case: the guard must not suppress a legitimate batch.
       expect(service.executeMacro).toHaveBeenCalledTimes(1);
+      // The message store reads each reply's language from its stored response, so the reply to
+      // the tool results needs it as much as the first one.
+      const replies = historyPushes.filter((item: any) => item.role === "assistant");
+      expect(replies.map((item: any) => item.content)).toEqual(["reading", "all done"]);
+      expect(replies.map((item: any) => item.response.responseLanguage)).toEqual(["en", "en"]);
       expect(result.toolIterationLimitReached).toBeUndefined();
       expect(pauseMessages()).toHaveLength(0);
     });

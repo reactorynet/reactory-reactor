@@ -123,6 +123,7 @@ describe('AI provider access', () => {
       service.context = context;
       service.sessionLog = jest.fn();
       service.providerService = await providerServiceFor(context);
+      service.context = { ...context, getService: () => service.providerService };
       for (const name of ['openaiService', 'ollamaService', 'googleAIService', 'anthropicService', 'bedrockService']) service[name] = ai;
       return { service, ai };
     };

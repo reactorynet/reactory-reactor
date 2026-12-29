@@ -35,11 +35,17 @@ describe('language pipeline integration wiring', () => {
     const send: any = chat.definitions.find((definition: any) => definition.name?.value === 'ReactorSendMessageInput');
     expect(send.fields.map((field: any) => field.name.value)).toEqual(expect.arrayContaining(['language', 'languagePreference']));
   });
-  it('stamps provider SSE completion frames and early-persisted Anthropic messages', () => {
+  it('stamps provider SSE completion frames, and the response stored with the turn', () => {
     for (const provider of ['OpenAIService', 'GoogleAIService', 'OllamaAIService', 'AnthropicService']) {
       expect(read(`services/reactor/providers/${provider}.ts`)).toContain('(completionEvent.data as any).responseLanguage = this.responseLanguageState?.responseLanguage');
     }
-    expect(read('services/reactor/providers/AnthropicService.ts')).toContain('response: { responseLanguage: this.responseLanguageState?.responseLanguage }');
+    // The providers return a turn and the conversation service saves it. The behaviour is tested
+    // in ReactorConversationService.toolIterationTruncation.test.ts.
+    const source = read('services/reactor/ReactorConversationService.ts');
+    const save = source.slice(source.indexOf('private async processAIResponse'));
+    const stamp = save.indexOf('response.responseLanguage = responseLanguage');
+    expect(stamp).toBeGreaterThan(-1);
+    expect(stamp).toBeLessThan(save.indexOf('$push: { history: assistantHistoryItem }'));
   });
   it('uses response language for speech and exposes historical language from stored provider responses', () => {
     expect(read('graphql/resolvers/ReactorChat.ts')).toContain('language: chatResponse?.responseLanguage || args.input.language');

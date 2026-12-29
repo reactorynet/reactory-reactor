@@ -6624,6 +6624,8 @@ export default class ReactorConversationService
     // One turn at a time per conversation. See `acquireConversationTurn` for why the `processing`
     // flag on the document is not sufficient and cannot be made to be.
     const lockId = args?.chatSessionId;
+    // Before the lock, which would refuse a malformed id with an error of its own.
+    if (lockId) this.validateChatSessionId(lockId, "sendMessage");
     if (lockId && (args.resumeThinking || args.continueAfterTools || args.role === 'tool') && !args.expectedThinkingTurnId) {
       const origin = await ReactorConversationModel.findOne(thinkingExecutionScope(this.context, lockId), { activeThinking: 1 }).lean().exec();
       if (!origin?.activeThinking?.turnId) throw new Error('Continuation has no originating snapshot; start a new turn');
@@ -8624,10 +8626,14 @@ export default class ReactorConversationService
           ...tc,
           status: tc.status || 'pending',
         }));
+        // The message store reads the language of a turn back from the stored response. A reply
+        // to tool results in the AUTO loop does not carry it, so it is added here.
+        const responseLanguage = response?.responseLanguage || conversation.responseLanguageState?.responseLanguage;
+        if (response && responseLanguage) response.responseLanguage = responseLanguage;
         // Per-item so the mirror can receive the same object as the fallback.
         const assistantHistoryItem = {
           id: new ObjectId(),
-          responseLanguage: response?.responseLanguage || conversation.responseLanguageState?.responseLanguage,
+          responseLanguage,
           response, // add the original response for debugging
           role: responseMessage?.role,
           content: responseMessage?.content,

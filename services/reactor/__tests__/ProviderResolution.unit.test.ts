@@ -198,6 +198,14 @@ describe("ReactorConversationService - provider resolution", () => {
     });
 
     beforeEach(() => {
+      // The turn's thinking settings are resolved before the provider is called; not under test here.
+      service.context = { ...mockContext, getService: jest.fn(() => ({
+        ...service.providerService,
+        getThinkingProvider: async (id: string) => ({
+          id, models: ["claude-haiku-5-5", "allowed-model", "gpt-oss-120b"].map((model) => ({ id: model })),
+        }),
+        resolveServiceType: async (id: string) => id,
+      })) };
       service.anthropicService = fakeService("anthropic");
       service.openaiService = fakeService("openai");
       service.googleAIService = fakeService("google");

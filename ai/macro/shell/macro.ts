@@ -76,12 +76,14 @@ const getShellCommandText = async (templateId: string, command: string, state: C
     .join('\n')}`;
 
   const templateFromFile = (): string => {
-    if (!fs.existsSync(path.join(process.env.APP_DATA_ROOT, 'templates/shell'))) {
-      fs.mkdirSync(path.join(process.env.APP_DATA_ROOT, 'templates/shell'), { recursive: true });
-      fs.writeFileSync(path.join(process.env.APP_DATA_ROOT, DEFAULT_SHELL_TEMPLATE, 'default.sh.ejs'), '');
+    const templateFolder = path.join(process.env.APP_DATA_ROOT, 'templates/shell');
+    if (!fs.existsSync(templateFolder)) {
+      // First use on this installation: leave the default there as a starting point to edit.
+      fs.mkdirSync(templateFolder, { recursive: true });
+      fs.writeFileSync(path.join(templateFolder, 'default.sh.ejs'), DEFAULT_SHELL_TEMPLATE);
       return DEFAULT_SHELL_TEMPLATE;
     }
-    const templatePath = path.join(process.env.APP_DATA_ROOT, 'templates/shell', `${templateId}.sh.ejs`);
+    const templatePath = path.join(templateFolder, `${templateId}.sh.ejs`);
     if (!fs.existsSync(templatePath)) {
       return DEFAULT_SHELL_TEMPLATE;
     }
