@@ -19,8 +19,9 @@ describe('AI_ALLOW_PROVIDER_USER_KEY role', () => {
     expect(catalogue.roles).toContain(AI_ALLOW_PROVIDER_USER_KEY_ROLE);
   });
 
-  it('is exposed by the Reactor app', () => {
-    const file = path.resolve(__dirname, '../../../../data/clientConfigs/reactor/authentication/roles.yaml');
+  // The Reactor app's configuration is a repository of its own, which not every checkout has.
+  const file = path.resolve(__dirname, '../../../../data/clientConfigs/reactor/authentication/roles.yaml');
+  (fs.existsSync(file) ? it : it.skip)('is exposed by the Reactor app', () => {
     const roles = yaml.load(fs.readFileSync(file, 'utf8')) as string[];
     expect(roles).toContain(AI_ALLOW_PROVIDER_USER_KEY_ROLE);
   });

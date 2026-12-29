@@ -170,8 +170,9 @@ providers:
         supportedTools: [function-calling]
 ```
 
-Users can instead save their own key (and optionally an endpoint) for the
-provider in the app. On every start, any provider or model (matched on provider
+An administrator can instead set a key (and optionally an endpoint) for everyone in
+the app, and a user with `AI_ALLOW_PROVIDER_USER_KEY` one of their own; see
+[Where an API key comes from](#where-an-api-key-comes-from). On every start, any provider or model (matched on provider
 `id` + model `id`) that is in the YAML but not in PostgreSQL is inserted; rows that
 already exist are never changed, so admin edits survive a restart. To push YAML
 changes onto existing rows, use **Sync YAML** (`ReactorSyncAiProvidersFromYaml`
@@ -259,7 +260,7 @@ GraphQL `ReactorProviderConfig.authMethod`):
 
 | Method | Who supplies credentials | Configure dialog |
 |--------|--------------------------|------------------|
-| `API_KEY` (default) | a user (My account), a chat (This chat only) or an admin (Everyone in this app), else env vars | `credentialFields` |
+| `API_KEY` (default) | an admin (Everyone in this app), a user with `AI_ALLOW_PROVIDER_USER_KEY` (My account), or a chat (This chat only), else env vars | `credentialFields` |
 | `OAUTH_DEVICE` | each user signs in with the OAuth 2.0 Device Authorization Grant (RFC 8628) | Sign in / Sign out |
 | `NONE` | nobody (e.g. a local model server) | a note only |
 
@@ -267,6 +268,29 @@ Stored credentials and sign-ins are encrypted with AES-256-GCM using a key
 derived from the `REACTORY_CREDENTIAL_KEY` environment variable. Set it on every
 server (e.g. `openssl rand -hex 32`) and keep it stable: without it nothing can
 be saved, and changing it makes the stored credentials unreadable.
+
+#### Where an API key comes from
+
+The first of these that has a key is used:
+
+| Order | Key | Set by | Where |
+|-------|-----|--------|-------|
+| 1 | This chat only | any user | the chat's provider dialog; kept in the browser |
+| 2 | The user's own | a user with the `AI_ALLOW_PROVIDER_USER_KEY` role | the chat's provider dialog, "My account" |
+| 3 | Everyone in this app | `ADMIN` | AI Providers screen, "Set app key", or the chat's dialog |
+| 4 | The persona's | the persona's author | the persona's `config` |
+| 5 | The server's environment | the server's operator | the variable named by `credentialEnvVars` |
+
+- **`AI_ALLOW_PROVIDER_USER_KEY` is needed to store or change a key of one's own**, by
+  administrators too. An application has to list the role in its `roles.yaml` before it can be
+  given to users. A key stored before the role was needed, or before it was taken away, is still
+  used, and its owner can remove it.
+- **The app-wide key is stored on the application only.** It is no longer copied to the
+  administrator's own account, where the copy would have kept being used after the app key changed.
+- **The environment variable mapping is edited on the provider** (Access tab). It holds names, not
+  values, and only `ADMIN` can read or change it. The server sends the value of a mapped variable
+  to the provider's endpoint, so give `ADMIN` only to people who may use the server's keys.
+- Nobody can read a stored key back. The screens show which fields are stored and a masked hint.
 
 **`credentialFields`** (API_KEY only) are derived from the provider's
 `credentialRequirements`, then any further `credentialEnvVars` keys. Known keys

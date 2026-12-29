@@ -2,6 +2,7 @@ import AiProviderWorkflow, {
   AI_PROVIDER_CHANGED_EVENT,
   buildCredentialEnvVarsInput,
   buildRateLimitsInput,
+  withEditableType,
 } from '../aiProviders/widgets/reactor.AiProviderWorkflow';
 import AiProviderEditForm from '../aiProviders/edit';
 
@@ -115,6 +116,39 @@ describe('AI provider editor: environment variables', () => {
     expect(buildCredentialEnvVarsInput([{ field: 'apiKey', envVar: 'K', __typename: 'T' }, {}])).toEqual([
       { field: 'apiKey', envVar: 'K' },
     ]);
+  });
+});
+
+describe('withEditableType', () => {
+  const types: string[] = (AiProviderEditForm.schema as any).properties.providerType.enum;
+
+  it.each([
+    ['custom', 'my-gateway', 'openai'],
+    ['azure-openai', 'azure-openai', 'openai'],
+    ['cohere', 'cohere', 'openai'],
+    [undefined, 'my-gateway', 'openai'],
+    // Still served by the service of its id.
+    ['custom', 'ollama', 'ollama'],
+    ['custom', 'Google', 'google'],
+  ])('shows the stored type %s of %s as %s', (providerType, id, expected) => {
+    expect(withEditableType({ id, providerType, name: 'n' })).toEqual({ id, providerType: expected, name: 'n' });
+  });
+
+  it('leaves every type the editor offers alone', () => {
+    for (const providerType of types) {
+      const provider = { id: 'p1', providerType };
+      expect(withEditableType(provider)).toBe(provider);
+    }
+    // And offers no other one, which would block saving.
+    expect(types).toContain(withEditableType({ id: 'p1', providerType: 'custom' }).providerType);
+  });
+
+  it('is applied when the editor is opened', () => {
+    const reactory = makeReactory();
+    AiProviderWorkflow({ reactory }).editProvider({ provider: { id: 'gw', providerType: 'custom' } });
+    expect(reactory.emit).toHaveBeenCalledWith(expect.any(String), {
+      mode: 'edit', provider: { id: 'gw', providerType: 'openai' },
+    });
   });
 });
 

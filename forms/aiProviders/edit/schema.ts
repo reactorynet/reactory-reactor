@@ -282,5 +282,4 @@ export const AiProviderEditSchema = buildSchema(true);
 /** Create schema - provider id is required and editable. */
 export const AiProviderCreateSchema = buildSchema(false);
 
-
 export default AiProviderEditSchema;

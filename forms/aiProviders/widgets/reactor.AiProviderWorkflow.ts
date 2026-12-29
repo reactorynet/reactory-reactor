@@ -98,6 +98,21 @@ export const buildCredentialEnvVarsInput = (rows: any): Array<{ field: string; e
     .filter((row) => row.field !== '' || row.envVar !== '');
 };
 
+/** The types the editor offers; PROVIDER_TYPES in ../edit/schema.ts, which this file cannot import. */
+const EDITABLE_PROVIDER_TYPES = ['openai', 'xai', 'anthropic', 'google', 'bedrock', 'ollama'];
+
+/**
+ * The provider as the editor should show it. A provider saved before the list of types was cut
+ * down can have one the editor no longer offers (`custom` was the default, and `azure-openai` was
+ * on the list), and the form then refuses every save. Those are served by the service of their id,
+ * or else by the OpenAI-compatible one, so that is the type shown. Nothing changes until it is saved.
+ */
+export const withEditableType = (provider: any): any => {
+  if (!provider || EDITABLE_PROVIDER_TYPES.includes(provider.providerType)) return provider;
+  const id = `${provider.id ?? ''}`.toLowerCase();
+  return { ...provider, providerType: EDITABLE_PROVIDER_TYPES.includes(id) ? id : 'openai' };
+};
+
 /** Resolves the editor form FQN for the given mode. */
 export const aiProviderEditorFormFor = (mode: 'create' | 'edit'): string =>
   mode === 'edit' ? AI_PROVIDER_EDIT_FORM : AI_PROVIDER_CREATE_FORM;
@@ -539,7 +554,7 @@ const AiProviderWorkflow = (props: IAiProviderWorkflowProps): IAiProviderWorkflo
   return {
     notifyProviderChange: emitProviderChange,
     addNew: () => requestEdit({ mode: 'create' }),
-    editProvider: (args) => requestEdit({ mode: 'edit', provider: args?.provider || args?.rowData }),
+    editProvider: (args) => requestEdit({ mode: 'edit', provider: withEditableType(args?.provider || args?.rowData) }),
     saveProvider,
     setEnabled,
     delete: removeProviders,
