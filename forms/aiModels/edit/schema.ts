@@ -138,7 +138,7 @@ const buildSchema = (isEdit: boolean): Reactory.Schema.AnySchema => ({
     thinking: {
       type: 'object',
       title: 'Thinking capabilities and defaults',
-      description: 'Configure only values verified for this provider/model endpoint. Leaving support unset means unknown. Defaults are independent of the allowed range.',
+      description: 'Configure only values verified for this provider/model endpoint. Known Claude and Gemini models are filled in already. To turn the controls off for one, set support to No: clearing the fields brings the known values back. Defaults are independent of the allowed range.',
       properties: {
         supported: { type: 'boolean', title: 'Thinking supported', description: 'Leave unset if endpoint support has not been verified.' },
         canDisable: { type: 'boolean', title: 'Can disable thinking' },

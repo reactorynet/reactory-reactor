@@ -76,6 +76,33 @@ const MODEL_FIELDS = `
   }
 `;
 
+/** Fields that only mean something for one kind of effort control. */
+const THINKING_FIELDS_BY_CONTROL: Record<string, string[]> = {
+  levels: ['levels', 'effort'],
+  budget: ['budgetMin', 'budgetMax', 'budgetStep', 'supportsAutoBudget', 'defaultBudget'],
+};
+
+/**
+ * Drops empty fields, and the fields of a control that is no longer selected. The form hides
+ * those but keeps their values, and the server refuses them ("effort fields require levels
+ * control"), so changing a model's control could not be saved. Nothing left clears the setting.
+ */
+const pickThinkingInput = (thinking: any): any => {
+  const input: any = {};
+  Object.entries(thinking).forEach(([key, value]) => {
+    if (value === undefined || value === null || value === '') return;
+    if (Array.isArray(value) && value.length === 0) return;
+    const owner = Object.keys(THINKING_FIELDS_BY_CONTROL).find((name) => THINKING_FIELDS_BY_CONTROL[name].includes(key));
+    if (owner && thinking.control && thinking.control !== owner) return;
+    input[key] = value;
+  });
+  return Object.keys(input).length > 0 ? input : null;
+};
+
+/** The server's own words when it refused the change; undefined for a transport failure. */
+const serverMessage = (error: any): string | undefined =>
+  error?.graphQLErrors?.[0]?.message || error?.networkError?.result?.errors?.[0]?.message;
+
 const AiModelWorkflow = (props: IAiModelWorkflowProps): IAiModelWorkflowModule => {
   const { reactory } = props;
 
@@ -170,7 +197,7 @@ const AiModelWorkflow = (props: IAiModelWorkflowProps): IAiModelWorkflowModule =
         if (value === null) { input[key] = null; return; }
         // Apollo adds __typename to nested output objects; it is not an input field.
         const { __typename: _typename, ...configuration } = value;
-        input[key] = configuration;
+        input[key] = key === 'thinking' ? pickThinkingInput(configuration) : configuration;
         return;
       }
       if (value === undefined || value === null || value === '') return;
@@ -246,7 +273,8 @@ const AiModelWorkflow = (props: IAiModelWorkflowProps): IAiModelWorkflowModule =
       return null;
     } catch (error) {
       reactory.createNotification(
-        isEdit ? 'Error updating model' : 'Error creating model',
+        // Apollo rejects on a GraphQL error, so this is where a refused thinking setting lands.
+        serverMessage(error) || (isEdit ? 'Error updating model' : 'Error creating model'),
         { type: 'error' }
       );
       reactory.log('AiModelWorkflow: saveModel failed', { error }, 'error');

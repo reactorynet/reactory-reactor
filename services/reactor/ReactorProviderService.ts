@@ -1,5 +1,6 @@
 import { normalizePromptCaching } from './promptCache';
 import { validateThinkingSupport, validateThinkingAdapter } from './thinking';
+import { applyThinkingProfile } from '../../ai/providers/thinking-profiles';
 import Reactory from "@reactorynet/reactory-core";
 import { service } from "@reactory/server-core/application/decorators/service";
 import { IReactorProviderService, ReactorProviderAuthStatus, IModelContextLengthResolution, type ApiKeyProvider } from "../../types/service.types";
@@ -302,7 +303,7 @@ class ReactorProviderService implements IReactorProviderService {
     try {
       const providerConfigs = loadProviders();
       for (const config of providerConfigs) {
-        this.providers.set(config.id, config);
+        this.providers.set(config.id, this.withThinkingProfiles(config));
       }
     } catch (err) {
       console.error('[ReactorProviderService] Failed to load providers.yaml:', (err as Error)?.message || err);
@@ -350,7 +351,7 @@ class ReactorProviderService implements IReactorProviderService {
             if (entities.length === 0) this.context?.warn?.('[ReactorProviderService] PostgreSQL provider registry is empty. Verify startup seeding completed or run the authorized provider sync; reads do not seed.');
             const newMap = new Map<string, ProviderConfig>();
             for (const entity of entities) {
-              newMap.set(entity.id, entityToProviderConfig(entity));
+              newMap.set(entity.id, this.withThinkingProfiles(entityToProviderConfig(entity)));
             }
             this.providers = newMap;
             this.dbLoaded = true;
@@ -372,7 +373,7 @@ class ReactorProviderService implements IReactorProviderService {
         try {
           const yamlConfigs = loadProviders();
           for (const config of yamlConfigs) {
-            this.providers.set(config.id, config);
+            this.providers.set(config.id, this.withThinkingProfiles(config));
           }
         } catch (yamlErr) {
           console.error('[ReactorProviderService] Failed to load providers.yaml:', yamlErr);
@@ -1407,7 +1408,7 @@ class ReactorProviderService implements IReactorProviderService {
     const yamlProviders = loadProviders();
     this.providers.clear();
     for (const p of yamlProviders) {
-      this.providers.set(p.id, p);
+      this.providers.set(p.id, this.withThinkingProfiles(p));
     }
     return {
       providersCount: yamlProviders.length,
@@ -1443,8 +1444,27 @@ class ReactorProviderService implements IReactorProviderService {
         }
       }
     }
-    const type = `${provider?.providerType ?? ""}`.toLowerCase();
-    return ReactorProviderService.TYPE_ROUTED_SERVICES.has(type) ? type : id;
+    return this.routingKey(id, provider?.providerType);
+  }
+
+  private routingKey(providerId: string, providerType?: string): string {
+    const type = `${providerType ?? ""}`.toLowerCase();
+    return ReactorProviderService.TYPE_ROUTED_SERVICES.has(type) ? type : `${providerId}`.toLowerCase();
+  }
+
+  /**
+   * Fills in the thinking capabilities of known models that their entries leave out, so the
+   * chat can offer a control for them. In memory only; see ai/providers/thinking-profiles.yaml.
+   */
+  private withThinkingProfiles(provider: ProviderConfig): ProviderConfig {
+    const type = this.routingKey(provider.id, provider.providerType);
+    return {
+      ...provider,
+      models: (provider.models ?? []).map((model) => ({
+        ...model,
+        thinking: applyThinkingProfile(type, model.id, model.thinking, model.maxOutputTokens),
+      })),
+    };
   }
 
   /**

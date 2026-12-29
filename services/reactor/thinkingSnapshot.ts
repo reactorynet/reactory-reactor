@@ -30,8 +30,11 @@ function buildThinkingSnapshotInternal(args: {
   if (explicit.budgetTokens !== undefined) thinkingPayload(type, modelId, metadata, { budgetTokens: explicit.budgetTokens }, config?.maxTokens ?? args.persona?.maxTokens ?? args.modelMaxTokens);
   if (explicit.automatic) thinkingPayload(type, modelId, metadata, { automatic: true });
   if (explicit.effort !== undefined) thinkingPayload(type, modelId, metadata, { effort: explicit.effort });
-  if (config?.reasoningEffort !== undefined && metadata?.supported !== undefined) thinkingPayload(type, modelId, metadata, { effort: config.reasoningEffort });
-  const effective = resolveEffectiveThinking(explicit, config?.reasoningEffort, args.preference, metadata, args.persona);
+  // `reasoningEffort` is a provider-agnostic hint that workflows set without knowing the model. One
+  // with no effort levels (a token budget, an on/off switch) ignores it, as it did before it had metadata.
+  const effortHint = metadata?.supported === true && metadata.control !== 'levels' ? undefined : config?.reasoningEffort;
+  if (effortHint !== undefined && metadata?.supported != null) thinkingPayload(type, modelId, metadata, { effort: effortHint });
+  const effective = resolveEffectiveThinking(explicit, effortHint, args.preference, metadata, args.persona);
   const { source, sources, explanation, ...selection } = effective;
   const hasControls = metadata?.supported === true || Object.keys(explicit).length > 0 || Object.keys(args.preference ?? {}).length > 0;
   const maxTokens = config?.maxTokens ?? args.persona?.maxTokens ?? (hasControls ? args.modelMaxTokens : undefined) ?? (type === 'anthropic' || type === 'bedrock' ? 16000 : undefined);
@@ -41,11 +44,17 @@ function buildThinkingSnapshotInternal(args: {
   if (usesNewControls && (Object.keys(selection).length || Object.keys(explicit).length)) {
     assertNoThinkingRawConflict(config?.raw);
     if (forced && ['anthropic', 'bedrock'].includes(type) && selection.enabled !== false) {
-      if (Object.keys(explicit).length || config?.reasoningEffort !== undefined) throw new Error('Explicit thinking conflicts with forced structured output');
-      resolvedThinking = { thinking: { type: 'disabled' } };
-      effective.enabled = false;
+      // The hint gives way, as inherited settings do: `structuredOutput` with `reasoningEffort` is a
+      // documented AgentConversation step configuration.
+      if (Object.keys(explicit).length) throw new Error('Explicit thinking conflicts with forced structured output');
+      const alwaysThinks = metadata?.canDisable === false;
+      // A model that always thinks refuses `disabled`, so it gets no thinking field at all.
+      resolvedThinking = alwaysThinks ? {} : { thinking: { type: 'disabled' } };
+      if (alwaysThinks) delete effective.enabled; else effective.enabled = false;
       delete effective.effort; delete effective.budgetTokens; delete effective.automatic;
-      effective.explanation = 'Inherited thinking is disabled for this forced structured-output request.';
+      effective.explanation = alwaysThinks
+        ? 'Thinking settings are not sent with this forced structured-output request.'
+        : 'Inherited thinking is disabled for this forced structured-output request.';
     } else resolvedThinking = thinkingPayload(type, modelId, metadata, selection, maxTokens);
   }
   // Freeze historical fallback as concrete wire fields, not a later adapter lookup.
