@@ -1294,8 +1294,8 @@ describe('core.ProcessAITicket signed-commit contracts (PROCESS-001)', () => {
     const offenders: string[] = [];
     lines.forEach((line, i) => {
       // On one line, as in `const done = (o) => { process.stdout.write(...); process.exit(0); }`.
-      if (/process\.stdout\.write\((?!'[^']*'\)).*process\.exit\(0\)/.test(line)) offenders.push(`${i + 1}: ${line.trim()}`);
-      if (line.trim() !== 'process.exit(0);') return;
+      if (/process\.stdout\.write\((?!'[^']*'\)).*process\.exit\(/.test(line)) offenders.push(`${i + 1}: ${line.trim()}`);
+      if (!/^process\.exit\(\d*\);$/.test(line.trim())) return;
       // The statement before it: up to the previous line that is no deeper than the exit.
       let start = i - 1;
       while (start > 0 && (!lines[start].trim() || indent(lines[start]) > indent(line) || /^[)}\]]/.test(lines[start].trim()))) start--;

@@ -8438,7 +8438,7 @@ steps:
                               } catch (e) {
                                 const detail = describe(e);
                                 process.stderr.write('unverifiable-commit repair failed: ' + detail + '\n');
-                                process.stdout.write(JSON.stringify({
+                                require('fs').writeSync(1, JSON.stringify({
                                   committed: false,
                                   reason: 'git commit failed',
                                   error: 'the unverifiable-commit repair could not soft-reset to ' + repairBase + ': ' + detail,
@@ -8630,7 +8630,7 @@ steps:
                                   'then retry. This step refuses to invent a commit identity.',
                                 ].join(' ');
                                 process.stderr.write(identityError + '\n');
-                                process.stdout.write(JSON.stringify({
+                                require('fs').writeSync(1, JSON.stringify({
                                   committed: false,
                                   reason: 'git commit failed',
                                   error: identityError,
@@ -8690,7 +8690,7 @@ steps:
                             } catch (e) {
                               const detail = describe(e);
                               console.error('git add failed: ' + detail);
-                              process.stdout.write(JSON.stringify({ committed: false, reason: 'git add failed', error: detail.slice(0, 1500) }));
+                              require('fs').writeSync(1, JSON.stringify({ committed: false, reason: 'git add failed', error: detail.slice(0, 1500) }));
                               process.exit(1);
                             }
                             // ── Keep .ai-agent out of the published tree (PROCESS-003) ───────────
@@ -8715,7 +8715,7 @@ steps:
                             } catch (e) {
                               const detail = describe(e);
                               console.error('git commit failed: ' + detail);
-                              process.stdout.write(JSON.stringify({ committed: false, reason: 'git commit failed', error: detail.slice(0, 1500) }));
+                              require('fs').writeSync(1, JSON.stringify({ committed: false, reason: 'git commit failed', error: detail.slice(0, 1500) }));
                               process.exit(1);
                             }
 

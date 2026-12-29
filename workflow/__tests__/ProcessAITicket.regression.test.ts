@@ -14,7 +14,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { readRegistry, WORKFLOW_DIR } from './support/workflowYaml';
 
-const FROZEN_SHA256 = 'b972d4b9f3186a245704e73dd310b91502b2fcde00613ce0931b408bcbce6216';
+const FROZEN_SHA256 = '7b13550e713a51626e0cc37d6981caa728741a0ed5df6ba9fdbb371516fdfebb';
 
 describe('core.ProcessAITicket@1.4.10 is unchanged by the ProcessAIWorkItem extraction', () => {
   it('keeps ProcessAITicket.yaml byte for byte', () => {

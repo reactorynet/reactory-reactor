@@ -312,8 +312,9 @@ pipe is written asynchronously, and `process.exit` drops what has not been writt
 was cut at 8,192 bytes. A reviewer's longer `review.json` reached the next step as broken JSON. Linux
 writes a pipe synchronously and was not affected.
 
-- Every result written just before `process.exit(0)` now goes through `fs.writeSync(1, ...)`, in this
-  body and, identically, in `ProcessAIWorkItem.yaml`. Fixed one-word answers are left as they were.
+- Every result written just before `process.exit(...)`, on success and on failure, now goes through
+  `fs.writeSync(1, ...)`, in this body and, identically, in `ProcessAIWorkItem.yaml`. Fixed one-word
+  answers are left as they were.
 - Nothing the steps decide has changed.
 - `ProcessAITicket.contract.test.ts` checks the scripts, so the pattern cannot return unnoticed on
   Linux.
