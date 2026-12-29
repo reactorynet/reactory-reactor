@@ -169,7 +169,7 @@ describe('ProcessAITicket dispatch', () => {
     expect(tick.dispatched).toBe(1);
 
     const [workflowId, execution] = workflowService.startWorkflow.mock.calls[0] as any[];
-    expect(workflowId).toBe('core.ProcessAITicket@1.4.9');
+    expect(workflowId).toBe('core.ProcessAITicket@1.4.10');
 
     const stored = store.snapshot(PROGRAMME_ID)!.packages[0];
     expect(execution.input).toEqual({

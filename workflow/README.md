@@ -305,6 +305,24 @@ of truth — no catalog edit is needed). Merge order: this repository first, the
 `PROCESS_AI_TICKET_WORKFLOW_ID` pin in `reactory-core`, and only then restart — restarting while
 the pin still says 1.4.8 would dispatch every ticket to a version that no longer resolves.
 
+### Results longer than 8 KB — 1.4.10, a coordinated bump
+
+Steps pass their result on through stdout, and many scripts end with `process.exit(0)`. On macOS a
+pipe is written asynchronously, and `process.exit` drops what has not been written yet, so a result
+was cut at 8,192 bytes. A reviewer's longer `review.json` reached the next step as broken JSON. Linux
+writes a pipe synchronously and was not affected.
+
+- Every result written just before `process.exit(...)`, on success and on failure, now goes through
+  `fs.writeSync(1, ...)`, in this body and, identically, in `ProcessAIWorkItem.yaml`. Fixed one-word
+  answers are left as they were.
+- Nothing the steps decide has changed.
+- `ProcessAITicket.contract.test.ts` checks the scripts, so the pattern cannot return unnoticed on
+  Linux.
+
+The delivery note for 1.4.9 applies here with the numbers moved up by one: merge this repository,
+then the companion `PROCESS_AI_TICKET_WORKFLOW_ID` pin, and only then restart. `ProcessAIWorkItem`
+stays at 1.0.0, as it did for 1.4.9, so let its running instances finish first.
+
 ### Coordinated version-bump procedure (do this instead of editing `version:` alone)
 
 1. Edit `workflow/ProcessAITicket.yaml` (`nameSpace: core`, `name: ProcessAITicket`).
