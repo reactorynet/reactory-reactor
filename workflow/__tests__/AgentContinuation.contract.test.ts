@@ -214,7 +214,8 @@ describe('registration gates', () => {
   it('registers the service and exports the model', () => {
     const services = fs.readFileSync(path.join(MODULE_ROOT, 'services', 'index.ts'), 'utf8');
     expect(services).toContain("from \"./reactor/AgentContinuationService\"");
-    expect(services).toMatch(/AgentContinuationService\s*\n\];/);
+    // In the exported list, wherever it stands in it.
+    expect(services.slice(services.lastIndexOf('['))).toMatch(/^\s*AgentContinuationService,$/m);
 
     const models = fs.readFileSync(path.join(MODULE_ROOT, 'models', 'index.ts'), 'utf8');
     expect(models).toContain("from './AgentContinuation'");

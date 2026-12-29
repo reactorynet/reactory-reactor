@@ -113,11 +113,19 @@ describe('service construction', () => {
   });
 
   it('asks the real context factory when an email is supplied', async () => {
-    const instance = new WorkflowProgrammeService({} as any, service.context as any);
-    // The factory needs a bootstrapped server; either outcome proves the branch
-    // executes (the value is irrelevant, the import is not).
-    await instance.ownerContextBuilder({ userEmail: 'nobody@example.com' }).catch(() => undefined);
-    expect(true).toBe(true);
+    // Loading the workflow runtime takes longer than a test may run, and it needs a server.
+    const runtime = '@reactory/server-modules/reactory-core/workflow/YamlFlow/execution/YamlFlowRuntime';
+    const rebuilt = { user: { email: 'owner@example.com' } };
+    const createWorkflowContext = jest.fn(async () => rebuilt);
+    jest.doMock(runtime, () => ({ __esModule: true, createWorkflowContext }));
+    try {
+      const instance = new WorkflowProgrammeService({} as any, service.context as any);
+      const identity = { userEmail: 'owner@example.com', partnerKey: 'reactory' };
+      await expect(instance.ownerContextBuilder(identity)).resolves.toBe(rebuilt);
+      expect(createWorkflowContext).toHaveBeenCalledWith(identity);
+    } finally {
+      jest.dontMock(runtime);
+    }
   });
 });
 

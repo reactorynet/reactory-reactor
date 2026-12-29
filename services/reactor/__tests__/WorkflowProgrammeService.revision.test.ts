@@ -487,9 +487,14 @@ describe('Q8 — startup verifies the schedule is installed', () => {
   });
 
   it('reports it as installed when the runtime copy is present', async () => {
-    process.env.APP_DATA_ROOT = '/Users/wernerw/Projects/reactory/reactory-data';
+    const filename = 'reactor.workflowprogrammereconciler-1.0.0-schedule.yaml';
+    const root = fs.mkdtempSync(path.join(require('os').tmpdir(), 'programme-schedule-'));
+    const schedules = path.join(root, 'workflows', 'schedules');
+    fs.mkdirSync(schedules, { recursive: true });
+    fs.copyFileSync(path.resolve(__dirname, '../../../workflow/schedules', filename), path.join(schedules, filename));
+    process.env.APP_DATA_ROOT = root;
     const result: any = await service.onStartup();
     expect(result.scheduleInstalled).toBe(true);
-    expect(String(result.file)).toContain('reactor.workflowprogrammereconciler-1.0.0-schedule.yaml');
+    expect(String(result.file)).toBe(path.join(schedules, filename));
   });
 });

@@ -116,6 +116,31 @@ describe('ShellCommand macro', () => {
       expect(result.data?.command).toBe('echo "Hello, World!"');
     });
 
+    it('runs the first command of a new installation, and leaves the default template to edit', async () => {
+      const fs = require('fs');
+      const path = require('path');
+      const previous = process.env.APP_DATA_ROOT;
+      const root = fs.mkdtempSync(path.join(require('os').tmpdir(), 'shell-templates-'));
+      process.env.APP_DATA_ROOT = root;
+      try {
+        const templateService = stubTemplateService(chatState);
+        // The first call finds no template folder, the second reads the file the first one left.
+        for (const command of ['echo first', 'echo second']) {
+          const result = await ShellCommand({ command }, chatState);
+          expect(result.error).toBeUndefined();
+          expect(result.data?.exitCode).toBe(0);
+        }
+        const [first, second] = templateService.renderTemplate.mock.calls.map(([template]) => template);
+        expect(first).toContain('<%- command%>');
+        expect(second).toBe(first);
+        expect(fs.readdirSync(path.join(root, 'templates/shell'))).toEqual(['default.sh.ejs']);
+      } finally {
+        if (previous === undefined) delete process.env.APP_DATA_ROOT;
+        else process.env.APP_DATA_ROOT = previous;
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+
     it('reports a non-zero exit code without failing the macro call', async () => {
       stubTemplateService(chatState);
       // The macro succeeded in *running* the command; the command itself failed.

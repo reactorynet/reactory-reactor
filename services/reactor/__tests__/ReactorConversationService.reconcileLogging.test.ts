@@ -49,7 +49,7 @@ describe("ReactorConversationService - reconcile logging", () => {
     // used to call the reconciler.
     await service.reconcileAbandonedClientToolsBeforeDispatch(conversation, "conv1", undefined);
 
-    expect(withinSpy).toHaveBeenCalledWith(conversation, "conv1", PERSONA);
+    expect(withinSpy).toHaveBeenCalledWith(conversation, "conv1", PERSONA, { fence: undefined });
   });
 
   it("prefers an explicitly supplied persona over the conversation's", async () => {
@@ -60,7 +60,7 @@ describe("ReactorConversationService - reconcile logging", () => {
 
     await service.reconcileAbandonedClientToolsBeforeDispatch(conversation, "conv2", PERSONA);
 
-    expect(withinSpy).toHaveBeenCalledWith(conversation, "conv2", PERSONA);
+    expect(withinSpy).toHaveBeenCalledWith(conversation, "conv2", PERSONA, { fence: undefined });
   });
 
   it("names the persona on the abandoned-call WARN so the session logger resolves", async () => {

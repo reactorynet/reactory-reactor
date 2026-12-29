@@ -1,27 +1,28 @@
-const sentCommands: any[] = [];
-const credentialsMock = jest.fn();
-const sendMock = jest.fn();
-const clientConfigs: any[] = [];
+// The names start with "mock" so that Jest allows them in the hoisted module factories below.
+const mockSentCommands: any[] = [];
+const mockCredentials = jest.fn();
+const mockSend = jest.fn();
+const mockClientConfigs: any[] = [];
 
 jest.mock("@aws-sdk/client-bedrock-runtime", () => ({
   BedrockRuntimeClient: jest.fn().mockImplementation((config: any) => {
-    clientConfigs.push(config);
+    mockClientConfigs.push(config);
     return {
-      config: { credentials: credentialsMock },
+      config: { credentials: mockCredentials },
       send: (command: any) => {
-        sentCommands.push(command);
-        return sendMock(command);
+        mockSentCommands.push(command);
+        return mockSend(command);
       },
     };
   }),
   ConverseCommand: jest.fn().mockImplementation((input: any) => ({ input })),
 }));
 
-const fromNodeProviderChain = jest.fn((init: any) => ({ kind: "chain", init }));
-const fromTemporaryCredentials = jest.fn((options: any) => ({ kind: "assumed", options }));
+const mockFromNodeProviderChain = jest.fn((init: any) => ({ kind: "chain", init }));
+const mockFromTemporaryCredentials = jest.fn((options: any) => ({ kind: "assumed", options }));
 jest.mock("@aws-sdk/credential-providers", () => ({
-  fromNodeProviderChain: (init: any) => fromNodeProviderChain(init),
-  fromTemporaryCredentials: (options: any) => fromTemporaryCredentials(options),
+  fromNodeProviderChain: (init: any) => mockFromNodeProviderChain(init),
+  fromTemporaryCredentials: (options: any) => mockFromTemporaryCredentials(options),
 }));
 
 import {
@@ -41,12 +42,12 @@ import {
 describe("bedrockClient", () => {
   beforeEach(() => {
     clearBedrockClientCache();
-    sentCommands.length = 0;
-    clientConfigs.length = 0;
-    credentialsMock.mockReset();
-    sendMock.mockReset();
-    fromNodeProviderChain.mockClear();
-    fromTemporaryCredentials.mockClear();
+    mockSentCommands.length = 0;
+    mockClientConfigs.length = 0;
+    mockCredentials.mockReset();
+    mockSend.mockReset();
+    mockFromNodeProviderChain.mockClear();
+    mockFromTemporaryCredentials.mockClear();
   });
 
   describe("resolveBedrockConnectionSettings", () => {
@@ -90,7 +91,7 @@ describe("bedrockClient", () => {
         kind: "chain",
         init: { profile: "bedrock" },
       });
-      expect(fromTemporaryCredentials).not.toHaveBeenCalled();
+      expect(mockFromTemporaryCredentials).not.toHaveBeenCalled();
     });
 
     it("assumes the role with the chain's credentials, in the provider's region", () => {
@@ -99,7 +100,7 @@ describe("bedrockClient", () => {
         profile: "base",
         roleArn: "arn:aws:iam::123456789012:role/bedrock",
       });
-      expect(fromTemporaryCredentials).toHaveBeenCalledWith({
+      expect(mockFromTemporaryCredentials).toHaveBeenCalledWith({
         masterCredentials: { kind: "chain", init: { profile: "base" } },
         params: { RoleArn: "arn:aws:iam::123456789012:role/bedrock", RoleSessionName: "reactory-bedrock" },
         clientConfig: { region: "eu-central-1" },
@@ -112,7 +113,7 @@ describe("bedrockClient", () => {
       const c = getBedrockRuntimeClient({ region: "eu-west-1", profile: "p" });
       expect(a).toBe(b);
       expect(c).not.toBe(a);
-      expect(clientConfigs.map((cfg) => cfg.region)).toEqual(["eu-central-1", "eu-west-1"]);
+      expect(mockClientConfigs.map((cfg) => cfg.region)).toEqual(["eu-central-1", "eu-west-1"]);
     });
   });
 
@@ -141,35 +142,35 @@ describe("bedrockClient", () => {
     const settings = { region: "eu-central-1" };
 
     it("fails with the credential error when credentials cannot be loaded", async () => {
-      credentialsMock.mockRejectedValue(Object.assign(new Error("SSO session expired"), { name: "CredentialsProviderError" }));
+      mockCredentials.mockRejectedValue(Object.assign(new Error("SSO session expired"), { name: "CredentialsProviderError" }));
       const result = await testBedrockConnection(settings, "m1");
       expect(result.success).toBe(false);
       expect(result.message).toMatch(/Could not load AWS credentials/);
-      expect(sentCommands).toHaveLength(0);
+      expect(mockSentCommands).toHaveLength(0);
     });
 
     it("succeeds on credentials alone when no model is given", async () => {
-      credentialsMock.mockResolvedValue({ accessKeyId: "AKIA", secretAccessKey: "s" });
+      mockCredentials.mockResolvedValue({ accessKeyId: "AKIA", secretAccessKey: "s" });
       const result = await testBedrockConnection(settings);
       expect(result.success).toBe(true);
       expect(result.message).toMatch(/AWS credentials loaded/);
-      expect(sentCommands).toHaveLength(0);
+      expect(mockSentCommands).toHaveLength(0);
     });
 
     it("sends the model a short prompt with a small token limit", async () => {
-      credentialsMock.mockResolvedValue({ accessKeyId: "AKIA", secretAccessKey: "s" });
-      sendMock.mockResolvedValue({ stopReason: "end_turn" });
+      mockCredentials.mockResolvedValue({ accessKeyId: "AKIA", secretAccessKey: "s" });
+      mockSend.mockResolvedValue({ stopReason: "end_turn" });
       const result = await testBedrockConnection(settings, "eu.amazon.nova-micro-v1:0");
       expect(result.success).toBe(true);
-      expect(sentCommands[0].input).toMatchObject({
+      expect(mockSentCommands[0].input).toMatchObject({
         modelId: "eu.amazon.nova-micro-v1:0",
         inferenceConfig: { maxTokens: 16 },
       });
     });
 
     it("reports a refused model call", async () => {
-      credentialsMock.mockResolvedValue({ accessKeyId: "AKIA", secretAccessKey: "s" });
-      sendMock.mockRejectedValue(Object.assign(new Error("not allowed"), { name: "AccessDeniedException" }));
+      mockCredentials.mockResolvedValue({ accessKeyId: "AKIA", secretAccessKey: "s" });
+      mockSend.mockRejectedValue(Object.assign(new Error("not allowed"), { name: "AccessDeniedException" }));
       const result = await testBedrockConnection(settings, "m1");
       expect(result.success).toBe(false);
       expect(result.message).toMatch(/refused the request for model m1/);

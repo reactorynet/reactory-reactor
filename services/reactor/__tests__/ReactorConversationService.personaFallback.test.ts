@@ -59,6 +59,10 @@ describe("ReactorConversationService - sendMessage persona fallback", () => {
     service.cancelGraphingSchedule = jest.fn();
     service.beginTurnInterruptEpoch = jest.fn(() => 0);
     service.sessionLog = jest.fn();
+    // The durable turn lock, taken and released around every turn.
+    jest.spyOn(ReactorConversationModel, "updateOne").mockReturnValue({
+      exec: async (): Promise<any> => ({ matchedCount: 1, modifiedCount: 1 }),
+    } as any);
   });
 
   afterEach(() => {
@@ -90,7 +94,8 @@ describe("ReactorConversationService - sendMessage persona fallback", () => {
    * `continueToolExecution` uses to read `processing`. No database is required.
    */
   const stubConversationLookup = (): void => {
-    const result: any = null;
+    // A resumed turn continues the thinking settings of the turn that was paused.
+    const result: any = { activeThinking: { turnId: "turn-1" } };
     jest.spyOn(ReactorConversationModel, "findOne").mockReturnValue({
       select: (): any => ({ lean: (): any => ({ exec: async (): Promise<any> => result }) }),
       lean: (): any => ({ exec: async (): Promise<any> => result }),

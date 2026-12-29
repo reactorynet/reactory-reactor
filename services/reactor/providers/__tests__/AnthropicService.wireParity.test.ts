@@ -416,7 +416,9 @@ describe("anthropic@1.8.0 wire contract", () => {
     // assertions below would pass even with `propagation: true` — which is exactly
     // what the reviewer pointed out. Registering a real one makes the header half
     // of this test able to fail, and the CONTROL case at the end proves it can.
-    const api: any = require("@opentelemetry/api");
+    // The copy the SDK loads. It can have its own, newer than the server's, and that one ignores
+    // a propagator registered through an older copy.
+    const api: any = require(require.resolve("@opentelemetry/api", { paths: [require.resolve("@anthropic-ai/sdk")] }));
     const TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736";
     const injectablePropagator = {
       inject: (_ctx: any, carrier: any) => {
