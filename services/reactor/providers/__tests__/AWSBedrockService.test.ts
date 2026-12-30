@@ -1033,3 +1033,61 @@ describe('AWSBedrockService: GPT thinking levels', () => {
     expect(completion.choices[0].message.thinking_blocks).toEqual(stored);
   });
 });
+
+describe("AWSBedrockService: structured output on Claude models that refuse a forced tool", () => {
+  const modelId = "us.anthropic.claude-opus-5-5";
+  const schema = { type: "object", properties: { answer: { type: "string" } }, required: ["answer"], additionalProperties: false };
+  const structuredOutput = { schema, name: "result" };
+  const textFormat = { type: "json_schema", structure: { jsonSchema: { schema: JSON.stringify(schema), name: "result" } } };
+  const question = [{ role: "user", content: [{ text: "q" }] }];
+  const resolvedThinking = { thinking: { type: "adaptive" }, output_config: { effort: "low" } };
+
+  it("sends outputConfig.textFormat and no tools, and turns earlier tool blocks into text", () => {
+    const input = createService(modelId).buildConverseInput([
+      ...question,
+      { role: "assistant", content: [{ toolUse: { toolUseId: "t1", name: "get_weather", input: {} } }] },
+      { role: "user", content: [{ toolResult: { toolUseId: "t1", content: [{ text: "3C" }] } }, { text: "summarise" }] },
+    ], persona, { structuredOutput });
+    expect(input.outputConfig).toEqual({ textFormat });
+    expect(input).not.toHaveProperty("toolConfig");
+    expect(JSON.stringify(input.messages)).not.toMatch(/toolUse|toolResult/);
+  });
+
+  it("keeps thinking, with its effort beside the schema", () => {
+    const input = createService(modelId).buildConverseInput(question, persona, { structuredOutput, resolvedThinking });
+    expect(input.outputConfig).toEqual({ textFormat, effort: "low" });
+    expect(input.additionalModelRequestFields).toEqual({ thinking: { type: "adaptive" } });
+  });
+
+  it("leaves effort where it was when there is no schema", () => {
+    const input = createService(modelId).buildConverseInput(question, persona, { resolvedThinking });
+    expect(input).not.toHaveProperty("outputConfig");
+    expect(input.additionalModelRequestFields).toEqual(resolvedThinking);
+  });
+
+  it("asks for a tool chosen by name instead of forcing it, with thinking on", () => {
+    const input = createService(modelId).buildConverseInput(question, persona, { toolChoice: { name: "get_weather" }, resolvedThinking });
+    expect(input.toolConfig.toolChoice).toEqual({ auto: {} });
+    expect(input.messages[0].content).toEqual([{ text: "q" }, { text: expect.stringContaining("`get_weather`") }]);
+  });
+
+  it("returns the text as the structured answer", async () => {
+    const svc = createService(modelId);
+    sendWith(svc, textResponse('{"answer":"42"}'));
+    const completion = await svc.getAIResponse("q", "user", undefined, { structuredOutput });
+    expect(JSON.parse(completion.choices[0].message.content)).toEqual({ answer: "42" });
+  });
+
+  it("streams the text as the structured answer", async () => {
+    const svc = createService(modelId);
+    svc.streamingMode = StreamingMode.SSE;
+    sendWith(svc, { stream: (async function* () {
+      yield { contentBlockDelta: { contentBlockIndex: 0, delta: { text: '{"answer"' } } };
+      yield { contentBlockDelta: { contentBlockIndex: 0, delta: { text: ':"42"}' } } };
+      yield { contentBlockStop: { contentBlockIndex: 0 } };
+      yield { messageStop: { stopReason: "end_turn" } };
+    })() });
+    const completion = await svc.getAIResponse("q", "user", undefined, { structuredOutput });
+    expect(JSON.parse(completion.choices[0].message.content)).toEqual({ answer: "42" });
+  });
+});

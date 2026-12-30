@@ -11,6 +11,7 @@ import {
   type ConverseStreamCommandInput,
   type InferenceConfiguration,
   type Message,
+  type OutputConfig,
   type Tool,
   type ToolChoice,
   type ToolUseBlock,
@@ -24,6 +25,7 @@ import {
 } from "../../../types/model.types";
 import { structuredOutputDisablesTools, toBedrockConverseParams } from "./providerConfigTranslators";
 import { isBedrockGptModel } from "./openaiEndpoints";
+import { addToLatestQuestion } from "./claudeStructuredOutput";
 import {
   loadProviders,
   findModelById,
@@ -673,8 +675,8 @@ class AWSBedrockService extends AIProviderBase {
 
   /**
    * Extended thinking, for Anthropic models whose registry entry enables it.
-   * Thinking is off for structured output and forced tool choices, which
-   * Claude does not combine with thinking.
+   * Thinking is off for forced tool choices, which Claude does not combine with
+   * thinking. Structured output is one, except on models that take the schema natively.
    */
   private resolveThinkingFields(
     persona: IAIPersona,
@@ -708,7 +710,7 @@ class AWSBedrockService extends AIProviderBase {
     persona: IAIPersona,
     providerConfig?: ReactorProviderConfig,
   ): ConverseCommandInput {
-    const augmented = toBedrockConverseParams(providerConfig);
+    const augmented = toBedrockConverseParams(providerConfig, this.modelId);
     const toolsList = (this.chatState?.tools ?? persona.tools) as MacroToolDefinition[] | undefined;
 
     let tools: Tool[] = [];
@@ -732,6 +734,9 @@ class AWSBedrockService extends AIProviderBase {
     const replayReasoning = !!thinkingFields && !isBedrockGptModel(this.modelId);
     let outbound = replayReasoning ? messages : this.stripReasoningBlocks(messages);
     if (tools.length === 0) outbound = this.flattenToolBlocks(outbound);
+    if (augmented.toolInstruction) {
+      outbound = addToLatestQuestion(outbound, { text: augmented.toolInstruction }, (block) => !!block?.toolResult);
+    }
 
     const inferenceConfig: InferenceConfiguration = {
       maxTokens,
@@ -742,7 +747,17 @@ class AWSBedrockService extends AIProviderBase {
     // Compaction summaries are `system` turns, which the history conversion drops because Converse
     // takes the system prompt as a request field. Without this the model never saw a summary.
     const systemText = withCompactionSummaries(this.createSystemPrompt(persona).content, this.chatState?.history);
-    const additional = { ...(thinkingFields || {}), ...(augmented.additionalModelRequestFields || {}), ...(providerConfig?.resolvedThinking || {}) };
+    const additional: Record<string, any> = { ...(thinkingFields || {}), ...(augmented.additionalModelRequestFields || {}), ...(providerConfig?.resolvedThinking || {}) };
+    let outputConfig: OutputConfig | undefined;
+    if (augmented.textFormat) {
+      outputConfig = { textFormat: augmented.textFormat };
+      // Converse builds Claude's `output_config` from this field, so effort goes here too rather
+      // than in a second `output_config` among the additional fields.
+      const { effort, ...rest } = additional.output_config ?? {};
+      if (effort) outputConfig.effort = effort;
+      if (Object.keys(rest).length) additional.output_config = rest;
+      else delete additional.output_config;
+    }
 
     const input: ConverseCommandInput = {
       modelId: this.modelId,
@@ -752,6 +767,7 @@ class AWSBedrockService extends AIProviderBase {
       ...(tools.length > 0
         ? { toolConfig: { tools, ...(augmented.toolChoice ? { toolChoice: augmented.toolChoice as ToolChoice } : {}) } }
         : {}),
+      ...(outputConfig ? { outputConfig } : {}),
       ...(Object.keys(additional).length > 0 ? { additionalModelRequestFields: additional } : {}),
     };
     this.markPromptCache(input, persona);
@@ -887,7 +903,7 @@ class AWSBedrockService extends AIProviderBase {
     // not a call in a final response that stopped for another reason.
     const allToolCalls: ToolCall[] = [];
     const allToolResults: any[] = [];
-    const structuredToolName = toBedrockConverseParams(providerConfig).structuredToolName;
+    const structuredToolName = toBedrockConverseParams(providerConfig, this.modelId).structuredToolName;
     const maxToolIterations = resolveMaxToolIterations(
       (this.chatState as any)?.maxToolIterations ?? (this.chatStateModel as any)?.maxToolIterations,
     );
@@ -1011,7 +1027,7 @@ class AWSBedrockService extends AIProviderBase {
     continuation?: boolean;
   }): Promise<{ content: string; finishReason: string; toolCalls: ToolCall[]; reasoning?: string; thinkingBlocks: any[]; usage: TurnUsage & { totalTokens: number } }> {
     const { sessionId, message, persona, history, messageId, providerConfig, continuation } = args;
-    const structuredToolName = toBedrockConverseParams(providerConfig).structuredToolName;
+    const structuredToolName = toBedrockConverseParams(providerConfig, this.modelId).structuredToolName;
 
     // getAIResponse already appended this turn to the history; add it only if
     // the converted history does not end with a user turn. A continuation ends
