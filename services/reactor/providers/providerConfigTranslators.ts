@@ -1,5 +1,6 @@
 import { assertNoThinkingRawConflict } from '../thinking';
 import { ReactorProviderConfig } from "../../../types/model.types";
+import { namedToolInstruction, refusesForcedToolChoice, toNativeOutputSchema } from "./claudeStructuredOutput";
 
 /**
  * Pure translation functions that convert the normalized {@link ReactorProviderConfig}
@@ -166,20 +167,24 @@ export function toGeminiConfig(
 }
 
 /**
- * Anthropic. The installed SDK (0.59.0) has no native `output_config.format`,
- * so structured output is implemented as a forced tool call: a synthetic tool
- * whose `input_schema` is the caller's schema, selected via `tool_choice`.
+ * Anthropic. Structured output is a forced tool call: a synthetic tool whose
+ * `input_schema` is the caller's schema, selected via `tool_choice`. Models that
+ * refuse a forced tool (see claudeStructuredOutput.ts) get the schema as
+ * `outputFormat` instead, for `output_config.format`, and answer in text.
  *
  * Returns the synthetic tool (if any), the `tool_choice`, and sampling params.
  * The service is responsible for (a) adding `tool` to the request `tools` array,
- * and (b) treating the resulting `tool_use` block as the structured result rather
- * than dispatching it to the macro executor.
+ * (b) treating the resulting `tool_use` block as the structured result rather
+ * than dispatching it to the macro executor, and (c) sending `outputFormat` and
+ * `toolInstruction`, which stands in for a tool choice by name on those models.
  */
-export function toAnthropicParams(config?: ReactorProviderConfig): {
+export function toAnthropicParams(config?: ReactorProviderConfig, modelId?: string): {
   tool?: { name: string; description: string; input_schema: any };
   tool_choice?: any;
   params: Record<string, any>;
   structuredToolName?: string;
+  outputFormat?: { type: "json_schema"; schema: Record<string, any> };
+  toolInstruction?: string;
 } {
   const params: Record<string, any> = {};
   if (!config) return { params };
@@ -191,6 +196,19 @@ export function toAnthropicParams(config?: ReactorProviderConfig): {
   if (typeof config.topP === "number") params.top_p = config.topP;
   if (typeof config.maxTokens === "number") params.max_tokens = config.maxTokens;
   if (config.stopSequences?.length) params.stop_sequences = config.stopSequences;
+
+  if (refusesForcedToolChoice(modelId)) {
+    const named = typeof config.toolChoice === "object" ? config.toolChoice?.name : undefined;
+    if (config.raw) Object.assign(params, config.raw);
+    return {
+      params,
+      ...(named ? { tool_choice: { type: "auto" }, toolInstruction: namedToolInstruction(named) } : {}),
+      ...(typeof config.toolChoice === "string" ? { tool_choice: { type: config.toolChoice } } : {}),
+      ...(config.structuredOutput
+        ? { outputFormat: { type: "json_schema" as const, schema: toNativeOutputSchema(config.structuredOutput.schema) } }
+        : {}),
+    };
+  }
 
   let tool;
   let tool_choice;
@@ -219,7 +237,8 @@ export function toAnthropicParams(config?: ReactorProviderConfig): {
 /**
  * Amazon Bedrock Converse API. Like Anthropic, structured output is a forced
  * tool call: a synthetic tool whose `inputSchema` is the caller's schema,
- * selected through `toolChoice`. Converse has no "none" tool choice, so
+ * selected through `toolChoice`. Claude models that refuse a forced tool get
+ * `textFormat` (for `outputConfig`) and `toolInstruction` instead. Converse has no "none" tool choice, so
  * `toolChoice: "none"` is reported as `disableTools` and the service sends no
  * tools for the turn.
  *
@@ -227,13 +246,15 @@ export function toAnthropicParams(config?: ReactorProviderConfig): {
  * `inferenceConfig` overrides, and `additionalModelRequestFields` (from `raw`,
  * which Converse passes through to the model unchanged).
  */
-export function toBedrockConverseParams(config?: ReactorProviderConfig): {
+export function toBedrockConverseParams(config?: ReactorProviderConfig, modelId?: string): {
   tool?: { toolSpec: { name: string; description: string; inputSchema: { json: any } } };
   toolChoice?: { auto: {} } | { any: {} } | { tool: { name: string } };
   disableTools: boolean;
   inferenceConfig: { temperature?: number; topP?: number; maxTokens?: number; stopSequences?: string[] };
   additionalModelRequestFields?: Record<string, any>;
   structuredToolName?: string;
+  textFormat?: { type: "json_schema"; structure: { jsonSchema: { schema: string; name: string } } };
+  toolInstruction?: string;
 } {
   const inferenceConfig: { temperature?: number; topP?: number; maxTokens?: number; stopSequences?: string[] } = {};
   if (!config) return { inferenceConfig, disableTools: false };
@@ -249,8 +270,23 @@ export function toBedrockConverseParams(config?: ReactorProviderConfig): {
   let tool;
   let toolChoice;
   let structuredToolName;
+  let textFormat;
+  let toolInstruction;
   let disableTools = false;
-  if (config.structuredOutput) {
+  const refusesForced = refusesForcedToolChoice(modelId);
+  if (config.structuredOutput && refusesForced) {
+    textFormat = {
+      type: "json_schema" as const,
+      structure: {
+        // Converse takes the schema as a JSON string.
+        jsonSchema: {
+          schema: JSON.stringify(toNativeOutputSchema(config.structuredOutput.schema)),
+          name: config.structuredOutput.name || DEFAULT_SCHEMA_NAME,
+        },
+      },
+    };
+  }
+  if (config.structuredOutput && !refusesForced) {
     structuredToolName = config.structuredOutput.name || DEFAULT_SCHEMA_NAME;
     tool = {
       toolSpec: {
@@ -265,9 +301,18 @@ export function toBedrockConverseParams(config?: ReactorProviderConfig): {
   } else if (config.toolChoice === "auto") {
     toolChoice = { auto: {} };
   } else if (config.toolChoice && typeof config.toolChoice === "object") {
-    toolChoice = { tool: { name: config.toolChoice.name } };
+    if (refusesForced) {
+      toolChoice = { auto: {} };
+      toolInstruction = namedToolInstruction(config.toolChoice.name);
+    } else {
+      toolChoice = { tool: { name: config.toolChoice.name } };
+    }
   }
 
   const additionalModelRequestFields = config.raw ? { ...config.raw } : undefined;
-  return { tool, toolChoice, disableTools, inferenceConfig, additionalModelRequestFields, structuredToolName };
+  return {
+    tool, toolChoice, disableTools, inferenceConfig, additionalModelRequestFields, structuredToolName,
+    ...(textFormat ? { textFormat } : {}),
+    ...(toolInstruction ? { toolInstruction } : {}),
+  };
 }

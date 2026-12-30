@@ -459,7 +459,8 @@ export interface AIImageGenerationParams {
  * - OpenAI:    `response_format: { type: 'json_schema', json_schema: {...} }`
  * - Gemini:    `generationConfig.responseMimeType` + `responseSchema`
  * - Ollama:    top-level `format` set to the schema object
- * - Anthropic: a forced `tool_choice` on a synthetic schema tool
+ * - Claude (Anthropic, Bedrock): a forced `tool_choice` on a synthetic schema tool; the
+ *   native output format on models that refuse one, where every object must list its properties
  */
 export interface ReactorStructuredOutput {
   /** JSON Schema. Object schemas should set additionalProperties:false. */

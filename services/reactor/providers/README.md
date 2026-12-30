@@ -22,6 +22,7 @@ This directory contains implementations of various AI provider services for the 
   - One request shape for every Bedrock model (`Converse` / `ConverseStream`)
   - Token, reasoning and tool-call streaming over SSE; server-side tool loop for non-streaming turns
   - Native tool use (`toolUse` / `toolResult`), structured output as a forced tool
+    (`outputConfig.textFormat` for Claude models that refuse one: Opus/Sonnet 5.5+, Fable/Mythos 5.1+)
   - Images and attached documents (PDF, CSV, Office, HTML, text) inline
   - AWS Signature V4 with the server's credentials: no keys stored (`authMethod: AWS_SIGV4`)
   - Extended thinking for Claude models whose registry entry enables it
@@ -32,6 +33,9 @@ This directory contains implementations of various AI provider services for the 
 - **Key Features**:
   - Full streaming support
   - Native tool/function calling
+  - Structured output as a forced schema tool, or `output_config.format` on models that refuse
+    `tool_choice` `any`/`tool` (Opus/Sonnet 5.5+, Fable/Mythos 5.1+). See `claudeStructuredOutput.ts`.
+    A `toolChoice` by name becomes `auto` plus an instruction there, so the call is not guaranteed
   - Direct Claude API integration
   - Message format conversion for Anthropic API
   - Comprehensive error handling

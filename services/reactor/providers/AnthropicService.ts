@@ -16,6 +16,7 @@ import {
   toAnthropicParams,
   structuredOutputDisablesTools,
 } from "./providerConfigTranslators";
+import { addToLatestQuestion } from "./claudeStructuredOutput";
 import {
   loadProviders,
   findModelById,
@@ -1064,7 +1065,7 @@ class AnthropicService extends AIProviderBase {
   ): Anthropic.Messages.MessageCreateParams {
     const providerConfig = options?.providerConfig;
     // Normalized augmented config → synthetic schema tool, tool_choice, sampling.
-    const augmented = toAnthropicParams(providerConfig);
+    const augmented = toAnthropicParams(providerConfig, this.modelId);
     
     const toolsList = (this.chatState?.tools !== undefined && this.chatState?.tools !== null)
       ? (this.chatState.tools as MacroToolDefinition[])
@@ -1086,7 +1087,8 @@ class AnthropicService extends AIProviderBase {
     // method.
 
     // How this model does thinking (adaptive / budget / none). Thinking is disabled
-    // for structured output only: a forced tool_choice conflicts with it.
+    // for structured output only, and only where that is a forced tool_choice, which
+    // conflicts with it. A native output format does not (see claudeStructuredOutput.ts).
     //
     // Sampling deliberately does NOT gate thinking. anthropic-version 2026-10-21
     // rejects temperature/top_p/top_k outright, so a caller's sampling value is
@@ -1141,9 +1143,12 @@ class AnthropicService extends AIProviderBase {
     // that a caller or a `raw` override merged in below.
 
     // Tools: structured output (without an explicit tool choice) replaces the
-    // persona tools with the single forced schema tool.
+    // persona tools with the single forced schema tool. With a native format there is
+    // no schema tool: the persona tools stay declared but switched off, because earlier
+    // tool calls and thinking blocks in the history depend on the tool list.
     if (structuredOutputDisablesTools(providerConfig)) {
-      params.tools = augmented.tool ? [augmented.tool as any] : undefined;
+      params.tools = augmented.tool ? [augmented.tool as any] : personaTools;
+      if (!augmented.tool && personaTools?.length) (params as any).tool_choice = { type: "none" };
     } else {
       const merged = [
         ...(personaTools || []),
@@ -1157,6 +1162,11 @@ class AnthropicService extends AIProviderBase {
     if (augmented.tool_choice) {
       (params as any).tool_choice = augmented.tool_choice;
     }
+    if (augmented.toolInstruction) {
+      params.messages = addToLatestQuestion(
+        params.messages, { type: "text", text: augmented.toolInstruction }, (block) => block?.type === "tool_result",
+      );
+    }
 
     // Caller sampling / max_tokens / stop_sequences override persona defaults.
     Object.assign(params, augmented.params);
@@ -1166,6 +1176,10 @@ class AnthropicService extends AIProviderBase {
         throw new Error('Thinking configuration conflicts with forced tool selection');
       }
       Object.assign(params, resolved);
+    }
+    if (augmented.outputFormat) {
+      // Effort shares this field, and a `raw` format still wins.
+      (params as any).output_config = { format: augmented.outputFormat, ...(params as any).output_config };
     }
 
     // The single drop point for sampling parameters. API version 2026-10-21
@@ -1273,7 +1287,7 @@ class AnthropicService extends AIProviderBase {
     replayState?: ProviderReplayState;
   }): Promise<{ content: string; finishReason: string; toolCalls: any[]; reasoning?: string; thinkingBlocks: any[]; usage?: AIChatCompletionUsage }> {
     const { sessionId, message, persona, history, messageId, providerConfig, continuation } = args;
-    const structuredToolName = toAnthropicParams(providerConfig).structuredToolName;
+    const structuredToolName = toAnthropicParams(providerConfig, this.modelId).structuredToolName;
 
     // getAIResponse appends the incoming user message to chatState.history before
     // calling us, so `history` already carries this turn — unconditionally pushing
@@ -1492,6 +1506,8 @@ class AnthropicService extends AIProviderBase {
       }
     }
 
+    this.assertSchemaEnforced(finishReason);
+
     // Even an empty completed stream emits a completion event below. Fence
     // before that event, including an ambiguous transport acknowledgement.
     markProviderResponseStarted(args.replayState);
@@ -1616,7 +1632,7 @@ class AnthropicService extends AIProviderBase {
     const allToolResults: any[] = [];
     // When structured output is requested we force a synthetic schema tool. Its
     // tool_use is the structured result — never an executable macro.
-    const structuredToolName = toAnthropicParams(providerConfig).structuredToolName;
+    const structuredToolName = toAnthropicParams(providerConfig, this.modelId).structuredToolName;
 
     // The budget comes from the conversation the provider loaded — the only
     // source there is. `chatState` is the snapshot `AIProviderBase.loadChatState`
@@ -1658,6 +1674,7 @@ class AnthropicService extends AIProviderBase {
         lastRequestTokens = nonCachedInput + cacheRead + cacheCreation + (rawUsage.output_tokens || 0);
       }
 
+      this.assertSchemaEnforced(response.stop_reason);
       const responseText = this.extractResponseText(response);
       const toolUseBlocks = this.extractToolUseBlocks(response);
 
@@ -1958,6 +1975,19 @@ class AnthropicService extends AIProviderBase {
       completion.usage = usage;
     }
     return completion;
+  }
+
+  /**
+   * Claude 5.6 reports output that never matched the schema as a normal response. Its content can
+   * be empty or cut short, so it is an error here, as it already is (a 400) on Amazon Bedrock.
+   */
+  private assertSchemaEnforced(stopReason?: string | null): void {
+    if (stopReason !== "schema_enforcement_failed") return;
+    throw new AIProviderError(
+      `${this.modelId} could not complete a response that matches the requested schema. Sending the request again can succeed; `
+        + "if it does not, check that the prompt and the schema ask for the same values.",
+      { stopReason },
+    );
   }
 
   /**
