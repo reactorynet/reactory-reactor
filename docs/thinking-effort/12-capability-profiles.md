@@ -17,6 +17,12 @@ To set a model's default level, set `effort` (or `defaultBudget`). To hide the c
 
 Off is sent as effort `none`. GPT-5.4 is off by default, as at OpenAI. The others think at medium.
 
+## Gemini
+- **3.x:** effort levels. **2.5 Pro and Flash:** a token budget, or Automatic. Limits are those in Google Cloud's "Thinking" page.
+- Nothing is sent by default, so Gemini chooses the depth itself. Thinking switched on without a level or budget does the same.
+- Off exists only for 2.5 Flash: a zero budget, sent with `includeThoughts: false` because Gemini refuses the two together.
+
 ## Not covered
+- **Gemini 2.5 Flash-Lite:** reported to refuse `includeThoughts` unless thinking is switched on, and the service always sends it. **2.0 Flash and the image models:** no documented thinking settings we can send.
 - **Claude Sonnet 5.5 off:** needs `thinking: {type: "between_tools"}`, which no adapter sends.
 - **xAI, Ollama, gateway models that are not Claude:** levels not verified. Configure them in the editor.

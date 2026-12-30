@@ -1106,7 +1106,7 @@ class AnthropicService extends AIProviderBase {
       (providerConfig?.resolvedThinking
         ? !!providerConfig.resolvedThinking.thinking && providerConfig.resolvedThinking.thinking.type !== "disabled"
         : persona.modelConfig?.enableThinking !== false) &&
-      !providerConfig?.structuredOutput;
+      !augmented.structuredToolName;
 
     const params: Anthropic.Messages.MessageCreateParams & SamplingParams = {
       model: this.modelId,

@@ -192,3 +192,40 @@ describe('GPT', () => {
     expect(supported).toMatchObject({ 'second-openai': true, gateway: false, copilot: false, 'bedrock-eu': true });
   });
 });
+
+describe('Gemini', () => {
+  const profile = (id: string, maxOutputTokens?: number) => applyThinkingProfile('google', id, undefined, maxOutputTokens);
+  const run = (id: string, extra: any = {}) =>
+    buildThinkingSnapshot({ turnId: 't', providerId: 'google', modelId: id, type: 'google', metadata: profile(id), ...extra }).resolvedThinking;
+
+  test('2.5 gets the token budgets Google documents, and only Flash can be turned off', () => {
+    expect(profile('gemini-2.5-pro')).toEqual({ supported: true, canDisable: false, control: 'budget', budgetMin: 128, budgetMax: 32768, supportsAutoBudget: true });
+    expect(profile('gemini-2.5-flash')).toEqual({ supported: true, canDisable: true, control: 'budget', budgetMin: 1, budgetMax: 24576, supportsAutoBudget: true });
+    for (const id of ['gemini-2.5-flash-image', 'gemini-2.5-flash-lite', 'gemini-2.0-flash']) expect(profile(id)).toBeUndefined();
+  });
+  test.each(['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-3.8-flash'])('%s sends nothing until someone chooses', (id) => {
+    expect(run(id)).toBeUndefined();
+  });
+  test.each(['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-3.8-flash'])('%s turned on without a depth uses its own default', (id) => {
+    const own = { thinkingConfig: { includeThoughts: true } };
+    expect(run(id, { preference: { enabled: true } })).toEqual(own);
+    expect(run(id, { persona: { enableThinking: true } })).toEqual(own);
+  });
+  test('a budget and automatic reach the request; one outside the limits is refused', () => {
+    expect(run('gemini-2.5-pro', { preference: { budgetTokens: 128 } })).toEqual({ thinkingConfig: { thinkingBudget: 128, includeThoughts: true } });
+    expect(run('gemini-2.5-pro', { preference: { automatic: true } })).toEqual({ thinkingConfig: { thinkingBudget: -1, includeThoughts: true } });
+    expect(() => run('gemini-2.5-pro', { config: { thinking: { budgetTokens: 127 } } })).toThrow(/outside the configured range/);
+    expect(() => run('gemini-2.5-flash', { config: { thinking: { budgetTokens: 24577 } } })).toThrow(/outside the configured range/);
+  });
+  test('Off sends a zero budget without asking for thoughts, and Pro refuses it', () => {
+    expect(run('gemini-2.5-flash', { preference: { enabled: false } })).toEqual({ thinkingConfig: { thinkingBudget: 0, includeThoughts: false } });
+    expect(() => run('gemini-2.5-pro', { config: { thinking: { enabled: false } } })).toThrow(/cannot disable/);
+    // An agent's own "no thinking" is a default, so Pro ignores it instead of failing the turn.
+    expect(run('gemini-2.5-pro', { persona: { enableThinking: false } })).toBeUndefined();
+  });
+  test('structured output and a workflow effort hint still run', () => {
+    const config: any = { structuredOutput: { schema: { type: 'object' } }, reasoningEffort: 'high' };
+    expect(run('gemini-2.5-pro', { config })).toBeUndefined();
+    expect(run('gemini-2.5-pro', { config, preference: { budgetTokens: 2000 } })).toEqual({ thinkingConfig: { thinkingBudget: 2000, includeThoughts: true } });
+  });
+});

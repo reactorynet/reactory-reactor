@@ -110,10 +110,13 @@ export function thinkingPayload(
   if (type === 'google') {
     if (off) {
       if (t.control !== 'budget') fail('off is only verified for token-budget Gemini models');
-      return { thinkingConfig: { thinkingBudget: 0, includeThoughts: true } };
+      // Gemini refuses includeThoughts together with a zero budget.
+      return { thinkingConfig: { thinkingBudget: 0, includeThoughts: false } };
     }
     if (t.control === 'levels' && effort) return { thinkingConfig: { thinkingLevel: effort.toUpperCase(), includeThoughts: true } };
     if (t.control === 'budget' && (p.automatic || budget != null)) return { thinkingConfig: { thinkingBudget: p.automatic ? -1 : budget, includeThoughts: true } };
+    // On without a depth: Gemini uses its own default, as it does without any settings.
+    if (['levels', 'budget'].includes(t.control ?? '') && p.enabled === true) return { thinkingConfig: { includeThoughts: true } };
     return fail('choose a supported Gemini level or budget');
   }
   if (type === 'ollama') {
