@@ -113,6 +113,32 @@ profiles:
       control: levels
       levels: [minimal, low, medium, high]
 
+  # Gemini 2.5 takes a token budget, not a level. Limits from Google's "Thinking" page. No
+  # defaultBudget: without one Gemini chooses the budget itself, as it did before the profile.
+  # Flash-Lite is left out: reports say it does not think by default and then refuses the
+  # includeThoughts that GoogleAIService sends with every request.
+  - types: [google]
+    models:
+      - gemini-2.5-pro
+    thinking:
+      supported: true
+      canDisable: false
+      control: budget
+      budgetMin: 128
+      budgetMax: 32768
+      supportsAutoBudget: true
+
+  - types: [google]
+    models:
+      - gemini-2.5-flash
+    thinking:
+      supported: true
+      canDisable: true
+      control: budget
+      budgetMin: 1
+      budgetMax: 24576
+      supportsAutoBudget: true
+
   # GPT. `none` is not listed as a level: it is what Off sends (canDisable).
   # GPT-5.4 does not think unless asked to. The others think at medium.
   - types: [openai-responses, bedrock]

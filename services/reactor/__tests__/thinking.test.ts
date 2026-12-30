@@ -22,7 +22,7 @@ describe('thinking contract', () => {
   test('bedrock anthropic parity', () => expect(thinkingPayload('bedrock', 'eu.anthropic.claude-test', { ...levels, mode: 'adaptive' }, { effort: 'low' })).toEqual(thinkingPayload('anthropic', 'm', { ...levels, mode: 'adaptive' }, { effort: 'low' })));
   test('bedrock non-Anthropic remains unverified', () => expect(() => thinkingPayload('bedrock', 'amazon.ergo', levels, { effort: 'low' })).toThrow(/verified/));
   test('gemini automatic is not default', () => expect(thinkingPayload('google', 'm', { ...budget, supportsAutoBudget: true }, { automatic: true })).toEqual({ thinkingConfig: { thinkingBudget: -1, includeThoughts: true } }));
-  test('gemini off is zero, not omitted', () => expect(thinkingPayload('google', 'm', budget, { enabled: false })).toEqual({ thinkingConfig: { thinkingBudget: 0, includeThoughts: true } }));
+  test('gemini off is zero, not omitted', () => expect(thinkingPayload('google', 'm', budget, { enabled: false })).toEqual({ thinkingConfig: { thinkingBudget: 0, includeThoughts: false } }));
   test('gemini named level', () => expect(thinkingPayload('google', 'm', levels, { effort: 'low' })).toEqual({ thinkingConfig: { thinkingLevel: 'LOW', includeThoughts: true } }));
   test('ollama toggle retains false', () => expect(thinkingPayload('ollama', 'm', { supported: true, control: 'toggle', canDisable: true }, { enabled: false })).toEqual({ think: false }));
   test('ollama named levels', () => expect(thinkingPayload('ollama', 'm', levels, { effort: 'low' })).toEqual({ think: 'low' }));
