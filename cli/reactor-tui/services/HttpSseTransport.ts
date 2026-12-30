@@ -292,10 +292,18 @@ export class HttpSseTransport extends EventEmitter implements ChatTransport {
   ): Promise<void> {
     const mutation = `
       mutation ReactorSetModelProvider($sessionId: String!, $modelId: String, $providerId: String) {
-        ReactorSetChatModelProvider(sessionId: $sessionId, modelId: $modelId, providerId: $providerId)
+        ReactorSetChatModelProvider(chatSessionId: $sessionId, modelId: $modelId, providerId: $providerId) {
+          __typename
+          ... on ReactorChatState { id modelId providerId }
+          ... on ReactorErrorResponse { code message }
+        }
       }
     `;
-    await this.graphql(mutation, { sessionId, modelId, providerId });
+    const response = await this.graphql(mutation, { sessionId, modelId, providerId });
+    const result = response?.data?.ReactorSetChatModelProvider;
+    if (result?.__typename !== "ReactorChatState") {
+      throw new Error(result?.message || response?.errors?.[0]?.message || "Model selection was not saved.");
+    }
   }
 
   async uploadFile(filePath: string, sessionId: string): Promise<any> {

@@ -41,6 +41,10 @@ const EDIT_REQUESTED_EVENT = 'reactor.AiModelEditRequested';
 const EDIT_FORM = 'reactor.AiModelEdit@1.0.0';
 const CREATE_FORM = 'reactor.AiModelCreate@1.0.0';
 
+/** Exported for tests. */
+export const withoutEmpty = (value: any): any =>
+  Object.fromEntries(Object.entries(value || {}).filter(([key, entry]) => key !== '__typename' && entry !== null));
+
 const AiModelsToolbar = (props: AiModelsToolbarProps) => {
   const { reactory, data, queryVariables, searchText = '', onSearchChange, onQueryChange, loading } = props;
 
@@ -156,7 +160,12 @@ const AiModelsToolbar = (props: AiModelsToolbarProps) => {
     // while the editor names the field `modelKey` - map it so the read-only
     // "Model Key" field is populated in edit mode.
     const initialData = isEdit
-      ? { ...modal.model, modelKey: modal.model?.modelKey || modal.model?.id }
+      ? {
+          ...modal.model,
+          modelKey: modal.model?.modelKey || modal.model?.id,
+          // GraphQL returns null for every unset field; the form's fields are typed, so null is invalid.
+          thinking: withoutEmpty(modal.model?.thinking),
+        }
       : { providerId: modal.providerId || '', supportsStreaming: true, isEnabled: true, sortOrder: 0 };
     return <ReactoryForm formDef={editorForm} formData={initialData} onSubmit={handleSubmit} />;
   };

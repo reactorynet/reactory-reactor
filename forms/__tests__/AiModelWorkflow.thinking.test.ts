@@ -113,4 +113,16 @@ describe('AI model workflow thinking GraphQL round trip', () => {
     expect(reactory.emit).not.toHaveBeenCalled();
     expect(reactory.createNotification).toHaveBeenLastCalledWith('Error creating model', { type: 'error' });
   });
+  test('changing the control drops the fields the form now hides', async () => {
+    const { api, records } = fixture();
+    const created = await api.saveModel({ mode: 'create', values: { providerId: 'p', modelKey: 'm', name: 'A', thinking: level } });
+    await api.saveModel({ mode: 'edit', model: created, values: { ...created, thinking: { ...created.thinking, ...budget } } });
+    expect({ ...records.get('p/m').thinking }).toEqual({ ...budget, canDisable: false, defaultEnabled: true });
+  });
+  test('shows why the server refused the change when Apollo rejects', async () => {
+    const { api, reactory } = fixture();
+    reactory.graphqlMutation.mockRejectedValue(Object.assign(new Error('x'), { graphQLErrors: [{ message: 'Thinking configuration: default effort is not an allowed level' }] }));
+    expect(await api.saveModel({ mode: 'edit', model: { id: 'm', providerId: 'p' }, values: { name: 'A', thinking: level } })).toBeNull();
+    expect(reactory.createNotification).toHaveBeenLastCalledWith(expect.stringMatching(/not an allowed level/), { type: 'error' });
+  });
 });

@@ -459,9 +459,22 @@ class ReactorChatResolver {
         args.providerId
       );
 
+      // Build the payload explicitly, as ReactorUpdateChatData does. The service returns a
+      // Mongoose document, and spreading one copies only its internals: every field came back
+      // empty and the client reported "The server did not confirm the model selection".
+      const source: any =
+        chatState && typeof chatState.toObject === 'function'
+          ? chatState.toObject()
+          : chatState || {};
+
       return {
         __typename: "ReactorChatState",
-        ...chatState,
+        id: source._id?.toString?.() ?? source.id ?? args.chatSessionId,
+        personaId: source.personaId,
+        modelId: source.modelId,
+        providerId: source.providerId,
+        maxTokens: source.maxTokens,
+        tokenCount: source.tokenCount,
       };
 
     } catch (error) {

@@ -165,10 +165,15 @@ export function resolveEffectiveThinking(
       ...(t.defaultBudget != null && t.control === 'budget' ? { budgetTokens: t.defaultBudget } : {}),
     }, 'model');
     // An off default may still hold dormant depth defaults for a higher layer enabling thinking.
+    // A persona's settings are defaults written without this model in mind. One the model cannot
+    // honour is skipped: passing it on would fail every turn, with nothing the user could change.
+    const personaBudgetFits = persona.thinkingBudget != null && t.control === 'budget'
+      && persona.thinkingBudget >= t.budgetMin! && persona.thinkingBudget <= t.budgetMax!
+      && (persona.thinkingBudget - t.budgetMin!) % (t.budgetStep ?? 1) === 0;
     layer({
-      ...(persona.enableThinking !== undefined ? { enabled: persona.enableThinking } : {}),
-      ...(persona.reasoningEffort && t.control === 'levels' ? { effort: persona.reasoningEffort } : {}),
-      ...(persona.thinkingBudget != null && t.control === 'budget' ? { budgetTokens: persona.thinkingBudget } : {}),
+      ...(persona.enableThinking === true || (persona.enableThinking === false && t.canDisable === true) ? { enabled: persona.enableThinking } : {}),
+      ...(persona.reasoningEffort && t.control === 'levels' && t.levels?.includes(persona.reasoningEffort) ? { effort: persona.reasoningEffort } : {}),
+      ...(personaBudgetFits ? { budgetTokens: persona.thinkingBudget } : {}),
     }, 'persona');
   }
   cleanThinkingPreference(conversation ?? {});
