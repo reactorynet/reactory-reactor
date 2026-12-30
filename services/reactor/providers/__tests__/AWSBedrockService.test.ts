@@ -1010,4 +1010,26 @@ describe('AWSBedrockService: GPT thinking levels', () => {
     const claude = createService('eu.anthropic.claude-test').buildConverseInput(messages, persona, { resolvedThinking: { thinking: { type: 'adaptive' } } });
     expect(JSON.stringify(claude.messages)).toContain('reasoningContent');
   });
+
+  // GPT-6 Luna returns summary text and an encrypted block (seen live).
+  it.each([
+    ['global.openai.gpt-6-luna', undefined],
+    ['eu.anthropic.claude-test', [{ type: 'redacted_thinking', data: Buffer.from('opaque').toString('base64') }]],
+  ])('%s: streams the reasoning, and stores the encrypted block only if it can be replayed', async (modelId, stored) => {
+    const svc = createService(modelId);
+    svc.streamingMode = StreamingMode.SSE;
+    async function* events() {
+      yield { contentBlockDelta: { contentBlockIndex: 0, delta: { reasoningContent: { text: 'Halve ten.' } } } };
+      yield { contentBlockDelta: { contentBlockIndex: 0, delta: { reasoningContent: { redactedContent: Buffer.from('opaque') } } } };
+      yield { contentBlockStop: { contentBlockIndex: 0 } };
+      yield { contentBlockDelta: { contentBlockIndex: 1, delta: { text: '5' } } };
+      yield { contentBlockStop: { contentBlockIndex: 1 } };
+      yield { messageStop: { stopReason: 'end_turn' } };
+    }
+    sendWith(svc, { stream: events() });
+    const completion = await svc.getAIResponse('q', 'user');
+    expect(completion.reasoning).toBe('Halve ten.');
+    expect(completion.choices[0].message.content).toBe('5');
+    expect(completion.choices[0].message.thinking_blocks).toEqual(stored);
+  });
 });

@@ -1106,8 +1106,11 @@ class AWSBedrockService extends AIProviderBase {
         const index = event.contentBlockStop.contentBlockIndex ?? 0;
         const block = blocks.get(index);
         if (block?.kind === "reasoning") {
-          if (block.signature) thinkingBlocks.push({ type: "thinking", thinking: block.reasoning, signature: block.signature });
-          else if (block.redacted) thinkingBlocks.push({ type: "redacted_thinking", data: block.redacted });
+          // GPT's encrypted reasoning is not kept: it is never sent back (see buildConverseInput),
+          // and after a switch to Claude it would be replayed to a model that cannot read it.
+          const replayable = !isBedrockGptModel(this.modelId);
+          if (replayable && block.signature) thinkingBlocks.push({ type: "thinking", thinking: block.reasoning, signature: block.signature });
+          else if (replayable && block.redacted) thinkingBlocks.push({ type: "redacted_thinking", data: block.redacted });
         } else if (block?.kind === "tool" && block.id && block.name) {
           const argsJson = block.json.trim() ? block.json : "{}";
           if (structuredToolName && block.name === structuredToolName) {
