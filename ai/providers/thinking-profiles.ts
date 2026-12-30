@@ -3,6 +3,7 @@ import * as path from 'path';
 import * as yaml from 'js-yaml';
 import type { ModelThinkingSupport } from './provider-loader';
 import { validateThinkingAdapter } from '../../services/reactor/thinking';
+import { isBedrockGptModel } from '../../services/reactor/providers/openaiEndpoints';
 
 /** Verified thinking capabilities shared by every provider that serves the same model. */
 export interface ThinkingProfile {
@@ -29,15 +30,16 @@ export function loadThinkingProfiles(): ThinkingProfile[] {
 
 /**
  * A model id without the parts that vary by host: Bedrock's region and vendor prefix and the
- * snapshot or version suffix. `eu.anthropic.claude-opus-5-5-v1:0` becomes `claude-opus-5-5`.
+ * snapshot or version suffix. `eu.anthropic.claude-opus-5-5-v1:0` becomes `claude-opus-5-5`, and
+ * `gpt-5.4-2026-03-05` becomes `gpt-5.4`.
  */
 export function canonicalModelId(modelId: string): string {
   return `${modelId ?? ''}`
     .trim()
     .toLowerCase()
-    .replace(/^(?:[a-z]+(?:-[a-z]+)*\.)?anthropic\./, '')
+    .replace(/^(?:[a-z]+(?:-[a-z]+)*\.)?(?:anthropic|openai)\./, '')
     .replace(/-v\d+(?::\d+)?$/, '')
-    .replace(/[-@]\d{8}$/, '');
+    .replace(/[-@](?:\d{8}|\d{4}-\d{2}-\d{2})$/, '');
 }
 
 /**
@@ -45,7 +47,7 @@ export function canonicalModelId(modelId: string): string {
  * administrator configured the capabilities, when no profile matches, or when the result would
  * not be valid for the model.
  *
- * @param type - The service that serves the provider (`resolveServiceType`), not its id.
+ * @param type - The thinking protocol (`thinkingTypeFor`), not the provider's id.
  */
 export function applyThinkingProfile(
   type: string,
@@ -64,8 +66,9 @@ export function applyThinkingProfile(
   if (own?.display) merged.display = own.display;
   if (own?.effort && merged.levels?.includes(own.effort)) merged.effort = own.effort;
 
-  // Bedrock sends no thinking fields for a model whose entry says nothing about thinking.
-  const offByDefault = own?.mode === 'none' || (own?.mode == null && type === 'bedrock');
+  // Bedrock sends no thinking fields for a model whose entry says nothing about thinking. Claude
+  // then does not think, so it stays off by default. GPT does, at its own default level.
+  const offByDefault = own?.mode === 'none' || (own?.mode == null && type === 'bedrock' && !isBedrockGptModel(modelId));
   if (own?.defaultEnabled != null) merged.defaultEnabled = own.defaultEnabled;
   else if (offByDefault && merged.canDisable) merged.defaultEnabled = false;
 

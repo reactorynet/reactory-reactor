@@ -1,4 +1,5 @@
 import type { ModelThinkingSupport } from '../../ai/providers/provider-loader';
+import { isBedrockGptModel } from './providers/openaiEndpoints';
 
 /** User choices only; never persist raw provider configuration. */
 export interface ThinkingPreference {
@@ -82,6 +83,16 @@ export function thinkingPayload(
     }
     if (!effort) fail('choose an effort level or configure a default');
     return { reasoning_effort: effort };
+  }
+  // GPT over the Responses API, and over Converse, which passes the same field to the model.
+  if (type === 'openai-responses' || (type === 'bedrock' && isBedrockGptModel(modelId))) {
+    if (t.control !== 'levels') fail('this endpoint requires named effort levels');
+    if (off) {
+      if (!t.canDisable) fail('this model cannot disable thinking');
+      return { reasoning: { effort: 'none' } };
+    }
+    if (!effort) fail('choose an effort level or configure a default');
+    return { reasoning: effort === 'none' ? { effort } : { effort, summary: 'auto' } };
   }
   if (type === 'anthropic' || (type === 'bedrock' && /(^|\.)anthropic\./.test(modelId))) {
     if (off) return { thinking: { type: 'disabled' } };

@@ -16,11 +16,13 @@
 #   * Nothing is written to the database. Saving a model in the editor stores the values.
 #
 # Rules for adding an entry: exact model ids only, and only values the provider
-# documents. Leave a model out if the adapter cannot send them. OpenAI models are
-# out for that reason: from GPT-5.4, /v1/chat/completions (OpenAIService) refuses
-# reasoning_effort together with function tools, which almost every turn has.
+# documents. Leave a model out if the adapter cannot send them. GPT models have no
+# entry for `openai` for that reason: from GPT-5.4, /v1/chat/completions refuses
+# reasoning_effort together with function tools, which almost every turn has. They get
+# a control only where /v1/responses is used (openai-responses) and on Bedrock.
 #
-#   types   services that serve the model: anthropic | bedrock | google | ollama | openai
+#   types   protocols that serve the model (thinkingTypeFor in openaiEndpoints.ts):
+#           anthropic | bedrock | google | ollama | openai | openai-responses
 #   models  ids without Bedrock's region and vendor prefix or a version suffix:
 #           `claude-opus-5-5` also covers `eu.anthropic.claude-opus-5-5-v1:0`
 
@@ -110,3 +112,55 @@ profiles:
       canDisable: false
       control: levels
       levels: [minimal, low, medium, high]
+
+  # GPT. `none` is not listed as a level: it is what Off sends (canDisable).
+  # GPT-5.4 does not think unless asked to. The others think at medium.
+  - types: [openai-responses, bedrock]
+    models:
+      - gpt-5.4
+      - gpt-5.4-mini
+      - gpt-5.4-nano
+    thinking:
+      supported: true
+      canDisable: true
+      defaultEnabled: false
+      control: levels
+      levels: [low, medium, high, xhigh]
+      effort: medium
+
+  - types: [openai-responses, bedrock]
+    models:
+      - gpt-5.5
+    thinking:
+      supported: true
+      canDisable: true
+      control: levels
+      levels: [low, medium, high, xhigh]
+      effort: medium
+
+  - types: [openai-responses, bedrock]
+    models:
+      - gpt-5.6-sol
+      - gpt-5.6-terra
+      - gpt-5.6-luna
+      - gpt-6-sol
+      - gpt-6-luna
+      - gpt-6.1-terra
+    thinking:
+      supported: true
+      canDisable: true
+      control: levels
+      levels: [low, medium, high, xhigh, max]
+      effort: medium
+
+  # Always think. OpenAI's default for GPT-6 Astra is not confirmed, so medium is sent.
+  - types: [openai-responses, bedrock]
+    models:
+      - gpt-6-astra
+      - gpt-6.1-sol
+    thinking:
+      supported: true
+      canDisable: false
+      control: levels
+      levels: [low, medium, high, xhigh, max]
+      effort: medium

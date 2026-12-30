@@ -52,6 +52,16 @@ import { StreamingEventFactory, StreamingEventIds } from "../streaming/Streaming
 import { TokenPacer } from "../streaming/TokenPacer";
 import { IReactorProviderService } from "../../../types/service.types";
 import { resolveRegistryEndpointUrl } from "./registryEndpoint";
+import { isAzureV1BaseURL, usesResponsesApi } from "./openaiEndpoints";
+import {
+  isReasoningReplayRefusal,
+  isSummaryRefusal,
+  requestedEffort,
+  responseItemsOf,
+  toChatCompletion,
+  toChatStream,
+  toResponsesRequest,
+} from "./openaiResponses";
 import { ChatSessionResourceManager } from "../ChatSessionResourceManager";
 
 /**
@@ -112,6 +122,11 @@ class OpenAIService extends AIProviderBase {
 
   /** Cached model config from the provider registry */
   private _resolvedModelConfig: { supportedTools?: string[]; capabilities?: string[] } | null = null;
+
+  /** The provider and base URL the client was built for. */
+  private endpoint: { providerId?: string; baseURL?: string | null } = {};
+  /** The organization may not read reasoning summaries, so they are no longer asked for. */
+  private summariesRefused = false;
 
   constructor(props: IOpenAIServiceProps, context: Reactory.Server.IReactoryContext) {
     super(props, context);
@@ -197,7 +212,9 @@ class OpenAIService extends AIProviderBase {
       case "azure-openai": {
         const endpoint = apiBaseURL || process.env.AZURE_OPENAI_ENDPOINT || "";
         const apiVersion = process.env.AZURE_OPENAI_API_VERSION || "2024-02-15-preview";
-        openAIArgs.baseURL = endpoint ? `${endpoint.replace(/\/$/, '')}/openai` : undefined;
+        // An endpoint saved as `.../openai/v1` is complete.
+        if (isAzureV1BaseURL(endpoint)) openAIArgs.baseURL = endpoint;
+        else openAIArgs.baseURL = endpoint ? `${endpoint.replace(/\/$/, '')}/openai` : undefined;
         openAIArgs.apiKey = apiKey || process.env.AZURE_OPENAI_API_KEY;
         openAIArgs.defaultQuery = { 'api-version': apiVersion };
         delete openAIArgs.organization;
@@ -245,6 +262,8 @@ class OpenAIService extends AIProviderBase {
       if (persona.config.apiOrg) openAIArgs.organization = persona.config.apiOrg;
       if (persona.config.apiBaseURL) openAIArgs.baseURL = persona.config.apiBaseURL;
     }
+    // Azure's version 1 API has no `api-version`. Checked here because credentials can name it too.
+    if (isAzureV1BaseURL(openAIArgs.baseURL)) delete openAIArgs.defaultQuery;
 
     // A credential source that issues short-lived keys supplies an async key
     // provider. The SDK calls it before every request (including retries late in
@@ -337,7 +356,13 @@ class OpenAIService extends AIProviderBase {
     openAIArgs.timeout = this.providerTimeoutMs();
     openAIArgs.maxRetries = 0;
 
+    this.endpoint = { providerId, baseURL: openAIArgs.baseURL };
     this.ai = new OpenAI(openAIArgs);
+  }
+
+  /** True when requests go to `/responses` instead of `/chat/completions`. */
+  private get usesResponses(): boolean {
+    return usesResponsesApi(this.endpoint?.providerId, this.endpoint?.baseURL, this.chatState?.modelId);
   }
 
   /**
@@ -399,6 +424,7 @@ class OpenAIService extends AIProviderBase {
     const { chatState } = this;
     const { modelId } = chatState;
     const history = completeToolIds(chatState.history);
+    const usesResponses = this.usesResponses;
 
     const systemMessages: ChatCompletionMessageParam[] = [];
     const conversationMessages: ChatCompletionMessageParam[] = [];
@@ -415,6 +441,9 @@ class OpenAIService extends AIProviderBase {
         conversationMessages.push({ role: "user", content: msg.content as any });
       } else if (msg.role === "assistant") {
         const toolCalls = (msg as any).tool_calls;
+        // Not a chat completions field: `toResponsesRequest` uses it to send the reasoning back.
+        const items = usesResponses ? responseItemsOf((msg as any).thinking_blocks) : undefined;
+        const replay: Record<string, unknown> = items ? { response_items: items } : {};
         if (toolCalls && Array.isArray(toolCalls) && toolCalls.length > 0) {
           conversationMessages.push({
             role: "assistant",
@@ -429,9 +458,10 @@ class OpenAIService extends AIProviderBase {
                   : JSON.stringify(tc.function?.arguments ?? tc.args ?? {}),
               },
             })),
+            ...replay,
           });
         } else if (msg.content) {
-          conversationMessages.push({ role: "assistant", content: msg.content as string });
+          conversationMessages.push({ role: "assistant", content: msg.content as string, ...replay });
         }
       } else if (msg.role === "tool") {
         const toolCallId = (msg as any).tool_call_id;
@@ -470,6 +500,15 @@ class OpenAIService extends AIProviderBase {
 
     // Augmented per-request config (structured output, sampling, reasoning, tool_choice).
     const augmented = toOpenAIParams(providerConfig);
+    if (!usesResponses && providerConfig?.resolvedThinking?.reasoning) {
+      // The level was chosen for the registry's endpoint, but the credentials point to one that
+      // would refuse it.
+      delete augmented.reasoning;
+      this.warnToSessionLog(
+        "OpenAIService: the thinking level was not sent, because this endpoint has no Responses API. The model uses its own default.",
+        { provider: this.endpoint?.providerId, model: modelId, sessionId: chatState.id },
+      );
+    }
 
     const tools = await this.getToolsDefinitions();
     const supportsFunctionCalling = await this.modelSupportsFunctionCalling();
@@ -532,10 +571,12 @@ class OpenAIService extends AIProviderBase {
     // Tool calls and ids are not content, but a cached prefix includes them.
     const firstTurn = messages.findIndex((message) => message.role !== "system");
     const head = firstTurn < 0 ? messages : messages.slice(0, firstTurn);
+    // The Responses API takes no breakpoint on assistant text, so that type is not cacheable below.
+    const textType = (role: string) => (role === "assistant" && this.usesResponses ? "output_text" : "text");
     const wire = messages.slice(head.length).map(({ role, content, ...rest }) => ({
       role,
       content: [
-        ...(typeof content === "string" ? [{ type: "text", text: content }] : Array.isArray(content) ? content : []),
+        ...(typeof content === "string" ? [{ type: textType(role), text: content }] : Array.isArray(content) ? content : []),
         ...(Object.keys(rest).length > 0 ? [{ type: "fields", ...rest }] : []),
       ],
     }));
@@ -557,11 +598,42 @@ class OpenAIService extends AIProviderBase {
     return this.sendWithMarkerFallback(async () => {
       // Only after a refusal. With caching off, a cache field in the request is the caller's own.
       const request = marked && !this.marksPromptCache ? withoutCacheFields(prompt) : prompt;
+      if (this.usesResponses) return this.createResponse(request);
       const conversation = this.promptCaching?.dialect === "xai" ? this.conversationKey : undefined;
       return conversation
         ? this.ai.chat.completions.create(request, { headers: { "x-grok-conv-id": conversation } })
         : this.ai.chat.completions.create(request);
     });
+  }
+
+  /**
+   * Sends a chat payload to the Responses API and returns the chat completion, or its stream.
+   * Sends it again without the reasoning of earlier turns, or without asking for a summary, when
+   * that is what the API refused. Both refusals come before any output.
+   */
+  private async createResponse(chat: any): Promise<any> {
+    const sessionId = this.chatState?.id;
+    let replayReasoning = true;
+    for (;;) {
+      const { request, dropped } = toResponsesRequest(chat, { replayReasoning, summary: !this.summariesRefused });
+      if (dropped.length > 0) {
+        this.warnToSessionLog("OpenAIService: left out settings this model does not take", { model: chat.model, dropped, sessionId });
+      }
+      try {
+        const response = await this.ai.responses.create(request as any, { timeout: this.providerTimeoutMs(chat) });
+        return chat.stream ? toChatStream(response, chat.model) : toChatCompletion(response, chat.model);
+      } catch (error: any) {
+        if (request.reasoning?.summary && isSummaryRefusal(error)) {
+          this.summariesRefused = true;
+          this.warnToSessionLog("OpenAIService: reasoning summaries were refused; continuing without them", { error: error?.message, sessionId });
+        } else if (replayReasoning && request.input.some((item: any) => item.type === "reasoning") && isReasoningReplayRefusal(error)) {
+          replayReasoning = false;
+          this.warnToSessionLog("OpenAIService: earlier reasoning was refused; sending the request without it", { error: error?.message, sessionId });
+        } else {
+          throw error;
+        }
+      }
+    }
   }
 
   /** Notes where the request's markers are, with the usage the provider reported. */
@@ -644,9 +716,11 @@ class OpenAIService extends AIProviderBase {
    * observation that opened REACTORY-302016408/20261104/523706518 — 4 min 17 s of
    * total silence with no log line either way.
    */
-  private providerTimeoutMs(): number {
+  private providerTimeoutMs(prompt?: any): number {
     const configured = Number(process.env.REACTOR_PROVIDER_TIMEOUT_MS);
     if (Number.isFinite(configured) && configured > 0) return configured;
+    // At these levels a model can think for minutes without sending anything.
+    if (this.usesResponses && ["high", "xhigh", "max"].includes(requestedEffort(prompt) ?? "")) return 600_000;
     return 180_000;
   }
 
@@ -897,7 +971,7 @@ class OpenAIService extends AIProviderBase {
     // three lines are the measurement that splits that question in half.
     const requestStartedAt = Date.now();
     const requestId = new ObjectId().toString().slice(-8);
-    const timeoutMs = this.providerTimeoutMs();
+    const timeoutMs = this.providerTimeoutMs(prompt);
     const providerId = this.chatState?.persona?.providerId ?? null;
     const requestMessages = (prompt as any)?.messages;
     const requestModel = (prompt as any)?.model ?? this.chatState?.modelId ?? null;
@@ -974,6 +1048,7 @@ class OpenAIService extends AIProviderBase {
     let currentToolCall: { id?: string; name?: string; arguments?: string } | null = null;
     let finishReason: string | null = null;
     let completionId: string | null = null;
+    let thinkingBlocks: any[] | undefined;
     let model = "";
     let streamUsage: { prompt_tokens: number; completion_tokens: number; total_tokens: number } | null = null;
 
@@ -1048,6 +1123,8 @@ class OpenAIService extends AIProviderBase {
           streamUsage = (chunk as any).usage;
           this.recordCompletionUsage(streamUsage);
         }
+
+        if ((chunk as any).thinking_blocks) thinkingBlocks = (chunk as any).thinking_blocks;
 
         const choice = chunk.choices[0];
         if (!choice) continue;
@@ -1218,6 +1295,7 @@ class OpenAIService extends AIProviderBase {
                 function: { name: tc.name, arguments: tc.arguments },
               }))
             : undefined,
+          ...(thinkingBlocks ? { thinking_blocks: thinkingBlocks } : {}),
         },
         finish_reason: finishReason || "stop",
       }],
@@ -1337,7 +1415,7 @@ class OpenAIService extends AIProviderBase {
       messageCount: Array.isArray(requestMessages) ? requestMessages.length : null,
       payloadBytes,
       estimatedPromptTokens: payloadBytes === null ? null : Math.ceil(payloadBytes / 4),
-      timeoutMs: this.providerTimeoutMs(),
+      timeoutMs: this.providerTimeoutMs(prompt),
       sessionId: this.chatState.id ?? "",
     });
 
@@ -1385,10 +1463,15 @@ class OpenAIService extends AIProviderBase {
                     : { name: tc.function.name, arguments: tc.function.arguments },
               }))
             : [],
+          // Saved with the turn, so that the next request can send its reasoning back.
+          ...((choice.message as any).thinking_blocks ? { thinking_blocks: (choice.message as any).thinking_blocks } : {}),
         },
         finish_reason: choice.finish_reason || "stop",
       })),
     };
+    if (this.usesResponses && (response as any).reasoning) {
+      (completion as any).reasoning = (response as any).reasoning;
+    }
     if (response.usage) {
       completion.usage = {
         promptTokens: response.usage.prompt_tokens,

@@ -1,5 +1,6 @@
 import { buildThinkingSnapshot, SavedThinkingPreferenceError } from './thinkingSnapshot';
 import { thinkingOwnerScope } from './thinkingAccess';
+import { thinkingTypeFor } from './providers/openaiEndpoints';
 import { healOrphanedThinkingTurn, logLockEvent } from './thinkingTurnLock';
 import type { EffectiveThinking } from './thinking';
 import ReactorConversationModel from '../../models/ReactorChatState';
@@ -12,8 +13,7 @@ export async function thinkingModel(context: any, providerId: string, modelId: s
   await service.assertModelAccess(providerId, modelId);
   const model = provider?.models.find(m => m.id === modelId);
   if (!provider || !model) throw new Error('Thinking configuration: provider/model unavailable');
-  const routed = await service.resolveServiceType(providerId);
-  const type = ['anthropic', 'bedrock', 'google', 'ollama'].includes(routed) ? routed : 'openai';
+  const type = thinkingTypeFor(await service.resolveServiceType(providerId), provider, modelId);
   return { provider, model, type };
 }
 

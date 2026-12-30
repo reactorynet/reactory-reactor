@@ -1,6 +1,7 @@
 import { legacyThinkingSupport } from './legacyThinking';
 import type { ModelThinkingSupport } from '../../ai/providers/provider-loader';
 import type { ReactorProviderConfig } from '../../types/model.types';
+import { isBedrockGptModel } from './providers/openaiEndpoints';
 import { refusesForcedToolChoice } from './providers/claudeStructuredOutput';
 import { assertNoThinkingRawConflict, cleanThinkingPreference, resolveEffectiveThinking, thinkingPayload, type ThinkingPreference, type EffectiveThinking } from './thinking';
 
@@ -25,7 +26,7 @@ function buildThinkingSnapshotInternal(args: {
   preference?: ThinkingPreference; config?: ReactorProviderConfig;
 }): ThinkingSnapshot {
   const { config, metadata, type, modelId } = args;
-  const explicit = cleanThinkingPreference(config?.thinking ?? {});
+  let explicit = cleanThinkingPreference(config?.thinking ?? {});
   // Validate both explicit surfaces independently, even if one wins precedence.
   if (Object.keys(explicit).length && metadata?.supported !== true) throw new Error('Thinking controls are not configured for this model');
   if (explicit.budgetTokens !== undefined) thinkingPayload(type, modelId, metadata, { budgetTokens: explicit.budgetTokens }, config?.maxTokens ?? args.persona?.maxTokens ?? args.modelMaxTokens);
@@ -33,7 +34,13 @@ function buildThinkingSnapshotInternal(args: {
   if (explicit.effort !== undefined) thinkingPayload(type, modelId, metadata, { effort: explicit.effort });
   // `reasoningEffort` is a provider-agnostic hint that workflows set without knowing the model. One
   // with no effort levels (a token budget, an on/off switch) ignores it, as it did before it had metadata.
-  const effortHint = metadata?.supported === true && metadata.control !== 'levels' ? undefined : config?.reasoningEffort;
+  let effortHint = metadata?.supported === true && metadata.control !== 'levels' ? undefined : config?.reasoningEffort;
+  // OpenAI spells Off as effort `none`. GPT profiles offer Off instead of listing it as a level.
+  const gpt = type === 'openai-responses' || (type === 'bedrock' && isBedrockGptModel(modelId));
+  if (gpt && effortHint === 'none' && metadata?.canDisable && !metadata.levels?.includes('none')) {
+    effortHint = undefined;
+    if (!Object.keys(explicit).length) explicit = { enabled: false };
+  }
   if (effortHint !== undefined && metadata?.supported != null) thinkingPayload(type, modelId, metadata, { effort: effortHint });
   const effective = resolveEffectiveThinking(explicit, effortHint, args.preference, metadata, args.persona);
   const { source, sources, explanation, ...selection } = effective;
@@ -50,12 +57,13 @@ function buildThinkingSnapshotInternal(args: {
       // The hint gives way, as inherited settings do: `structuredOutput` with `reasoningEffort` is a
       // documented AgentConversation step configuration.
       if (Object.keys(explicit).length) throw new Error('Explicit thinking conflicts with forced structured output');
-      const alwaysThinks = metadata?.canDisable === false;
-      // A model that always thinks refuses `disabled`, so it gets no thinking field at all.
-      resolvedThinking = alwaysThinks ? {} : { thinking: { type: 'disabled' } };
-      if (alwaysThinks) delete effective.enabled; else effective.enabled = false;
+      // A model that always thinks refuses `disabled`, and GPT does not know the field, so they get
+      // no thinking field at all.
+      const sendNothing = metadata?.canDisable === false || gpt;
+      resolvedThinking = sendNothing ? {} : { thinking: { type: 'disabled' } };
+      if (sendNothing) delete effective.enabled; else effective.enabled = false;
       delete effective.effort; delete effective.budgetTokens; delete effective.automatic;
-      effective.explanation = alwaysThinks
+      effective.explanation = sendNothing
         ? 'Thinking settings are not sent with this forced structured-output request.'
         : 'Inherited thinking is disabled for this forced structured-output request.';
     } else resolvedThinking = thinkingPayload(type, modelId, metadata, selection, maxTokens);

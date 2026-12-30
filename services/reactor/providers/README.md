@@ -128,6 +128,20 @@ Each provider supports persona-specific configuration:
 - Model configuration (temperature, maxTokens, etc.)
 - Custom endpoint URLs
 
+#### Responses API (GPT-5.4 and later)
+
+`OpenAIService` sends GPT-5.4 and later to `/responses` on `api.openai.com` and on Azure's version 1
+API (an endpoint that ends in `/openai/v1`). Every other model and endpoint uses
+`/chat/completions`. The rule is `usesResponsesApi` in `openaiEndpoints.ts`; `openaiResponses.ts`
+converts the chat completions payload and the answer, so everything else in the service is shared.
+
+- Nothing is stored at OpenAI (`store: false`). The encrypted reasoning and the order of the output
+  are saved in the message's `thinking_blocks`, and sent back while the same model continues.
+- `stop` has no equivalent, and `temperature` and `top_p` are only taken with thinking off. They are
+  left out with a warning in the session log.
+- The silence limit is 10 minutes instead of 3 from effort `high`. `REACTOR_PROVIDER_TIMEOUT_MS`
+  still overrides both.
+
 #### OpenAI-compatible gateways (custom base URL)
 
 `executeProviderChat` routes every provider id except `ollama`, `google` and

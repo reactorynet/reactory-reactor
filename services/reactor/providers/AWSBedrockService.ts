@@ -24,6 +24,7 @@ import {
   ReactorProviderConfig,
 } from "../../../types/model.types";
 import { structuredOutputDisablesTools, toBedrockConverseParams } from "./providerConfigTranslators";
+import { isBedrockGptModel } from "./openaiEndpoints";
 import { addToLatestQuestion } from "./claudeStructuredOutput";
 import {
   loadProviders,
@@ -729,7 +730,9 @@ class AWSBedrockService extends AIProviderBase {
     const forcedTool = !!augmented.toolChoice && !("auto" in (augmented.toolChoice as any));
     const thinkingFields = this.resolveThinkingFields(persona, maxTokens, forcedTool, providerConfig);
 
-    let outbound = thinkingFields ? messages : this.stripReasoningBlocks(messages);
+    // GPT gets no reasoning back: the stored blocks can be Claude's, from before a model switch.
+    const replayReasoning = !!thinkingFields && !isBedrockGptModel(this.modelId);
+    let outbound = replayReasoning ? messages : this.stripReasoningBlocks(messages);
     if (tools.length === 0) outbound = this.flattenToolBlocks(outbound);
     if (augmented.toolInstruction) {
       outbound = addToLatestQuestion(outbound, { text: augmented.toolInstruction }, (block) => !!block?.toolResult);
@@ -1119,8 +1122,11 @@ class AWSBedrockService extends AIProviderBase {
         const index = event.contentBlockStop.contentBlockIndex ?? 0;
         const block = blocks.get(index);
         if (block?.kind === "reasoning") {
-          if (block.signature) thinkingBlocks.push({ type: "thinking", thinking: block.reasoning, signature: block.signature });
-          else if (block.redacted) thinkingBlocks.push({ type: "redacted_thinking", data: block.redacted });
+          // GPT's encrypted reasoning is not kept: it is never sent back (see buildConverseInput),
+          // and after a switch to Claude it would be replayed to a model that cannot read it.
+          const replayable = !isBedrockGptModel(this.modelId);
+          if (replayable && block.signature) thinkingBlocks.push({ type: "thinking", thinking: block.reasoning, signature: block.signature });
+          else if (replayable && block.redacted) thinkingBlocks.push({ type: "redacted_thinking", data: block.redacted });
         } else if (block?.kind === "tool" && block.id && block.name) {
           const argsJson = block.json.trim() ? block.json : "{}";
           if (structuredToolName && block.name === structuredToolName) {
