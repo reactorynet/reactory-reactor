@@ -30,6 +30,22 @@
 # that accepts prompt_cache_key, and off for an endpoint that refuses the fields. On Ollama, ttl
 # sets how long the model stays loaded. REACTOR_PROMPT_CACHING=off turns caching off for the whole server.
 #
+# thinking (optional, on a model): what a turn does by default, and what users may choose.
+#   thinking:
+#     mode: adaptive        # adaptive | budget (Claude's request shape) | none
+#     effort: high          # default level; users can change it per conversation
+#     display: summarized
+#     supported: true       # these four switch on the chat's thinking control
+#     control: levels       # levels | budget | toggle | none
+#     levels: [low, medium, high, xhigh, max]
+#     canDisable: false     # true lets a user turn thinking off
+#     defaultEnabled: true
+# With `control: budget` use budgetMin, budgetMax, budgetStep, defaultBudget and
+# supportsAutoBudget instead of levels and effort. Known Claude and Gemini models get the
+# capabilities from thinking-profiles.yaml, so their entries only need the defaults. Set
+# `supported: false` to hide the control. The AI Models editor changes the same settings
+# in the database.
+#
 # providerType: the integration type, stored on the DB entity when seeded
 # (defaults to the lowercased id, so always set it explicitly). It must be one of
 # the types ReactorConversationService.executeProviderChat can serve:
@@ -1314,8 +1330,8 @@ providers:
           temperature: true
           topP: true
           topK: true
-        # Fast tier — thinking off by default. Haiku 4.5 supports budget-mode
-        # thinking (no effort/adaptive); switch mode to `budget` to enable it.
+        # Fast tier — thinking off by default; a user can turn it on per conversation.
+        # Haiku 4.5 takes a token budget, not effort. For on by default: `mode: budget`.
         thinking:
           mode: none
         capabilities:
@@ -1376,7 +1392,8 @@ providers:
           topP: false
           topK: false
         thinking:
-          mode: none
+          mode: adaptive
+          display: summarized
         supportsStreaming: true
         supportedTools:
           - function-calling
@@ -1399,7 +1416,8 @@ providers:
           topP: false
           topK: false
         thinking:
-          mode: none
+          mode: adaptive
+          display: summarized
         supportsStreaming: true
         supportedTools:
           - function-calling

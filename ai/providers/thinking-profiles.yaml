@@ -1,0 +1,112 @@
+# Thinking capabilities of known models.
+#
+# A model's `thinking` block has two halves:
+#   defaults      mode, effort, display, defaultEnabled, defaultBudget
+#   capabilities  supported, canDisable, control, levels, budget*
+# The chat's thinking control and the per-session setting need the capabilities.
+# This file supplies them for models whose own entry (providers.yaml,
+# ~/.reactor/providers.yaml or the database) does not, so they need not be repeated
+# for every provider, region and gateway that serves the same model.
+#
+# How it is applied (thinking-profiles.ts), each time the registry loads:
+#   * Only to a model whose entry sets neither `supported` nor `control`. Whatever an
+#     administrator configured wins outright; `supported: false` turns the controls off.
+#   * `effort` and `display` of the entry are kept as the model's defaults.
+#   * An entry with `mode: none` stays off by default where the model can be turned off.
+#   * Nothing is written to the database. Saving a model in the editor stores the values.
+#
+# Rules for adding an entry: exact model ids only, and only values the provider
+# documents. Leave a model out if the adapter cannot send them. OpenAI models are
+# out for that reason: from GPT-5.4, /v1/chat/completions (OpenAIService) refuses
+# reasoning_effort together with function tools, which almost every turn has.
+#
+#   types   services that serve the model: anthropic | bedrock | google | ollama | openai
+#   models  ids without Bedrock's region and vendor prefix or a version suffix:
+#           `claude-opus-5-5` also covers `eu.anthropic.claude-opus-5-5-v1:0`
+
+profiles:
+  # Always thinks: `disabled` is refused, effort is the only control.
+  # Claude Sonnet 5.5 can be stopped only with `between_tools`, which no adapter sends.
+  - types: [anthropic, bedrock]
+    models:
+      - claude-fable-5
+      - claude-fable-5-1
+      - claude-fable-5-2
+      - claude-opus-5-5
+      - claude-opus-5-6
+      - claude-sonnet-5-5
+      - claude-sonnet-5-6
+    thinking:
+      supported: true
+      canDisable: false
+      control: levels
+      levels: [low, medium, high, xhigh, max]
+      mode: adaptive
+      display: summarized
+
+  - types: [anthropic, bedrock]
+    models:
+      - claude-opus-5
+      - claude-opus-4-8
+      - claude-opus-4-7
+      - claude-sonnet-5
+      - claude-haiku-5-5
+    thinking:
+      supported: true
+      canDisable: true
+      control: levels
+      levels: [low, medium, high, xhigh, max]
+      mode: adaptive
+      display: summarized
+
+  # xhigh arrived with Opus 4.7.
+  - types: [anthropic, bedrock]
+    models:
+      - claude-opus-4-6
+      - claude-sonnet-4-6
+    thinking:
+      supported: true
+      canDisable: true
+      control: levels
+      levels: [low, medium, high, max]
+      mode: adaptive
+      display: summarized
+
+  # Token budget instead of effort. The maximum stays under the 16,000 output tokens
+  # a turn gets by default, because a budget must be below the output limit.
+  - types: [anthropic, bedrock]
+    models:
+      - claude-haiku-4-5
+    thinking:
+      supported: true
+      canDisable: true
+      control: budget
+      budgetMin: 1024
+      budgetMax: 15000
+      defaultBudget: 10000
+      mode: budget
+
+  # Gemini 3.x thinks by level and cannot be turned off. The 2.5 models use token
+  # budgets but are deprecated and now answered by 3.x models, so they are left out.
+  - types: [google]
+    models:
+      - gemini-3.8-flash
+      - gemini-3.7-flash
+      - gemini-3.1-pro-preview
+    thinking:
+      supported: true
+      canDisable: false
+      control: levels
+      levels: [low, medium, high]
+
+  - types: [google]
+    models:
+      - gemini-3.6-flash
+      - gemini-3.5-flash
+      - gemini-3-flash-preview
+      - gemini-3.1-flash-lite
+    thinking:
+      supported: true
+      canDisable: false
+      control: levels
+      levels: [minimal, low, medium, high]

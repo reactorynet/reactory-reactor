@@ -1102,8 +1102,11 @@ class AnthropicService extends AIProviderBase {
     const thinkingSupport = providerConfig?.modelThinking ?? this.getThinkingSupport();
     const enableThinking =
       thinkingSupport.supported !== false && thinkingSupport.mode !== "none" &&
-      (providerConfig?.resolvedThinking ? providerConfig.resolvedThinking.thinking?.type !== "disabled" : persona.modelConfig?.enableThinking !== false) &&
-      !augmented.structuredToolName;
+      // An empty fragment means "send no thinking field", for a model that refuses `disabled`.
+      (providerConfig?.resolvedThinking
+        ? !!providerConfig.resolvedThinking.thinking && providerConfig.resolvedThinking.thinking.type !== "disabled"
+        : persona.modelConfig?.enableThinking !== false) &&
+      !providerConfig?.structuredOutput;
 
     const params: Anthropic.Messages.MessageCreateParams & SamplingParams = {
       model: this.modelId,
