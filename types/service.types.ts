@@ -1536,7 +1536,7 @@ export interface ReactorProjectService extends Reactory.Service.IReactoryService
   /**
    * Returns the status of an asynchronous catalog job.
    */
-  getCatalogJobStatus(jobId: string): Promise<ReactorCatalogJobStatus>;
+  getCatalogJobStatus(jobId: string): Promise<ReactorCatalogJobStatus | null>;
 
   /**
    * Links external dependency nodes to publisher project root nodes for matched package names.
@@ -1717,7 +1717,7 @@ export interface ISystemGraphManager extends Reactory.Service.IReactoryDefaultSe
   /**
    * Returns the status of an asynchronous catalog job.
    */
-  getCatalogJobStatus(jobId: string): Promise<ReactorCatalogJobStatus>;
+  getCatalogJobStatus(jobId: string): Promise<ReactorCatalogJobStatus | null>;
 
 }
 

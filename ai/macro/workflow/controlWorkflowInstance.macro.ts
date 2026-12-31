@@ -1,6 +1,7 @@
 import Reactory from "@reactorynet/reactory-core";
 import { ChatState, Macro, MacroComponentDefinition } from "@reactory/server-modules/reactory-reactor/ai/openai/types/chat";
 import { IReactoryWorkflowService } from "@reactory/server-modules/reactory-core/services/Workflow/types";
+import { WORKFLOW_CONTROL_ROLES } from "./workflowDoorRoles";
 
 export type WorkflowInstanceAction = 'pause' | 'resume' | 'cancel';
 
@@ -64,7 +65,8 @@ export const ControlWorkflowInstanceRegistry: MacroComponentDefinition<typeof co
   alias: 'controlWorkflowInstance',
   version: '1.0.0',
   component: controlWorkflowInstance,
-  roles: ['ADMIN', 'WORKFLOW_ADMIN', 'WORKFLOW_OPERATOR'],
+  // The roles of the GraphQL pause/resume/cancelWorkflowInstance fields.
+  roles: [...WORKFLOW_CONTROL_ROLES],
   description: `# controlWorkflowInstance
   Performs a control action (pause, resume, or cancel) on an active workflow instance.
   Requires the instance ID and the desired action.

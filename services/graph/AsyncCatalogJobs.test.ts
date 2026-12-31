@@ -51,10 +51,13 @@ describe("Session 09 — Async Catalog & Index Jobs", () => {
       }),
     };
 
+    // Jobs start and are read through the workflow service, as the caller; the
+    // runner is still on the service so a test fails if anything reaches it.
     mockWorkflowService = {
       workflowRunner: mockRunner,
       onStartup: jest.fn().mockResolvedValue(undefined),
-      getWorkflowInstance: jest.fn(),
+      startWorkflow: jest.fn().mockResolvedValue({ id: "exec-job-123" }),
+      getWorkflowInstance: jest.fn().mockRejectedValue(new Error("Workflow instance not found")),
     };
 
     ctx.setService("core.ReactoryWorkflowService@1.0.0", mockWorkflowService);
@@ -92,19 +95,20 @@ describe("Session 09 — Async Catalog & Index Jobs", () => {
         message: "Catalog job accepted",
       });
 
-      expect(mockRunner.startWorkflow).toHaveBeenCalledWith(
+      expect(mockWorkflowService.startWorkflow).toHaveBeenCalledWith(
         "reactor.CatalogProjectGraph@1.0.0",
-        "1.0.0",
-        expect.objectContaining({
-          projectId: "60c72b2f9b1d8b2bad000001",
-          name: "my-app",
-          nameSpace: "reactory",
-          version: "1.0.0",
-          repoPath: "/path/to/my-app",
-          forceFull: false,
-        }),
-        ctx
+        {
+          input: expect.objectContaining({
+            projectId: "60c72b2f9b1d8b2bad000001",
+            name: "my-app",
+            nameSpace: "reactory",
+            version: "1.0.0",
+            repoPath: "/path/to/my-app",
+            forceFull: false,
+          }),
+        }
       );
+      expect(mockRunner.startWorkflow).not.toHaveBeenCalled();
 
       expect(projectSvc.updateProject).toHaveBeenCalledWith(
         "60c72b2f9b1d8b2bad000001",
@@ -122,7 +126,7 @@ describe("Session 09 — Async Catalog & Index Jobs", () => {
       };
 
       jest.spyOn(projectSvc, "getProject").mockResolvedValue(mockProject as any);
-      mockRunner.getWorkflowInstance.mockReturnValue({
+      mockWorkflowService.getWorkflowInstance.mockResolvedValue({
         id: "active-job-456",
         status: 1, // RUNNABLE / RUNNING
       });
@@ -133,7 +137,7 @@ describe("Session 09 — Async Catalog & Index Jobs", () => {
         jobId: "active-job-456",
         message: "Catalog job already running for project",
       });
-      expect(mockRunner.startWorkflow).not.toHaveBeenCalled();
+      expect(mockWorkflowService.startWorkflow).not.toHaveBeenCalled();
     });
 
     it("re-enqueues if forceFull is true even if a job is in progress", async () => {
@@ -151,7 +155,7 @@ describe("Session 09 — Async Catalog & Index Jobs", () => {
       const result = await projectSvc.enqueueCatalog("60c72b2f9b1d8b2bad000001", { forceFull: true });
 
       expect(result.jobId).toBe("exec-job-123");
-      expect(mockRunner.startWorkflow).toHaveBeenCalled();
+      expect(mockWorkflowService.startWorkflow).toHaveBeenCalled();
     });
 
     it("throws when project is not found", async () => {
@@ -166,7 +170,7 @@ describe("Session 09 — Async Catalog & Index Jobs", () => {
   describe("getCatalogJobStatus", () => {
     it("returns RUNNING for status code 1", async () => {
       const startTime = new Date("2026-08-26T10:00:00Z");
-      mockRunner.getWorkflowInstance.mockReturnValue({
+      mockWorkflowService.getWorkflowInstance.mockResolvedValue({
         id: "job-1",
         status: 1,
         startedAt: startTime,
@@ -184,46 +188,47 @@ describe("Session 09 — Async Catalog & Index Jobs", () => {
     });
 
     it("returns PENDING for status code 0 or 4 (SUSPENDED)", async () => {
-      mockRunner.getWorkflowInstance.mockReturnValue({
+      mockWorkflowService.getWorkflowInstance.mockResolvedValue({
         id: "job-2",
         status: 0,
       });
 
       const status = await projectSvc.getCatalogJobStatus("job-2");
-      expect(status.status).toBe("PENDING");
+      expect(status?.status).toBe("PENDING");
     });
 
     it("returns COMPLETE for status code 2", async () => {
       const endTime = new Date("2026-08-26T10:05:00Z");
-      mockRunner.getWorkflowInstance.mockReturnValue({
+      mockWorkflowService.getWorkflowInstance.mockResolvedValue({
         id: "job-3",
         status: 2,
         completedAt: endTime,
       });
 
       const status = await projectSvc.getCatalogJobStatus("job-3");
-      expect(status.status).toBe("COMPLETE");
-      expect(status.completedAt).toEqual(endTime);
+      expect(status?.status).toBe("COMPLETE");
+      expect(status?.completedAt).toEqual(endTime);
     });
 
     it("returns FAILED with error message for status code 3", async () => {
-      mockRunner.getWorkflowInstance.mockReturnValue({
+      mockWorkflowService.getWorkflowInstance.mockResolvedValue({
         id: "job-4",
         status: 3,
         error: new Error("Analysis timeout"),
       });
 
       const status = await projectSvc.getCatalogJobStatus("job-4");
-      expect(status.status).toBe("FAILED");
-      expect(status.error).toBe("Analysis timeout");
+      expect(status?.status).toBe("FAILED");
+      expect(status?.error).toBe("Analysis timeout");
     });
 
-    it("returns completed fallback when instance is no longer in active memory", async () => {
-      mockRunner.getWorkflowInstance.mockReturnValue(null);
+    it("says not found (null) for an id the workflow service does not answer for", async () => {
+      // An unknown run and a run the caller may not read are answered alike.
+      mockWorkflowService.getWorkflowInstance.mockRejectedValue(new Error("Workflow instance job-x not found"));
+      mockRunner.getWorkflowInstance.mockReturnValue({ id: "job-x", status: 1 });
 
-      const status = await projectSvc.getCatalogJobStatus("job-expired");
-      expect(status.status).toBe("COMPLETE");
-      expect(status.message).toContain("not in active memory");
+      expect(await projectSvc.getCatalogJobStatus("job-x")).toBeNull();
+      expect(mockRunner.getWorkflowInstance).not.toHaveBeenCalled();
     });
   });
 

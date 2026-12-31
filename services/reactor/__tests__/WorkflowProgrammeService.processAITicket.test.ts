@@ -97,6 +97,7 @@ const seedProgramme = (overrides: Record<string, any> = {}) =>
     name: 'ProcessAITicket child',
     state: 'active',
     ownerUserId: String(ownerId),
+    partnerKey: 'tenant-a',
     ownerEmail: 'owner@example.com',
     // The default child — the one `childStatusLookup` says is intended.
     childWorkflowId: DEFAULT_CHILD_WORKFLOW_ID,
@@ -146,6 +147,8 @@ beforeEach(() => {
   store = new InMemoryProgrammeStore();
   communicator = { send: jest.fn(async () => ({ success: true })) };
   workflowService = {
+    getWorkflows: jest.fn(async (filter: any) => ({ workflows: [{ nameSpace: filter.nameSpace, name: filter.name, version: filter.version }] })),
+    getRegisteredWorkflowPermissions: jest.fn(async () => ['VIEW', 'EXECUTE']),
     startWorkflow: jest.fn(async () => ({ id: CHILD_INSTANCE_ID })),
     cancelWorkflowInstance: jest.fn(async () => ({ success: true })),
     getWorkflowHistory: jest.fn(async () => ({ instances: [] })),
@@ -155,7 +158,7 @@ beforeEach(() => {
   service = Object.create(WorkflowProgrammeService.prototype);
   service.context = buildContext({ _id: ownerId, email: 'owner@example.com', roles: ['USER'] }) as any;
   service.store = store;
-  service.ownerContextBuilder = jest.fn(async () => undefined) as any;
+  service.ownerContextBuilder = jest.fn(async ({ userId, partnerKey }: any) => ({ ...(service.context as any), partner: { key: partnerKey }, user: { _id: userId, email: 'owner@example.com', roles: ['USER'] } })) as any;
   service.ghVerifier = jest.fn(async () => ({ kind: 'skipped' })) as any;
 });
 
@@ -165,7 +168,7 @@ describe('ProcessAITicket dispatch', () => {
   it('starts the ProcessAITicket child with the reconciler fields threaded into its input', async () => {
     seedProgramme();
 
-    const tick: any = await service.reconcile({ programmeId: PROGRAMME_ID, now: T0 });
+    const tick: any = await (service.clock = () => (T0), service.reconcile({ programmeId: PROGRAMME_ID }));
     expect(tick.dispatched).toBe(1);
 
     const [workflowId, execution] = workflowService.startWorkflow.mock.calls[0] as any[];
@@ -195,7 +198,7 @@ describe('ProcessAITicket dispatch', () => {
 describe('ProcessAITicket completion — the branch that fires', () => {
   it('does NOT settle the package as succeeded when the child only sets its instance status', async () => {
     seedProgramme();
-    await service.reconcile({ programmeId: PROGRAMME_ID, now: T0 });
+    await (service.clock = () => (T0), service.reconcile({ programmeId: PROGRAMME_ID }));
     const dispatcher = store.snapshot(PROGRAMME_ID)!.packages[0];
     const dispatchId = dispatcher.dispatchId!;
 
@@ -206,17 +209,14 @@ describe('ProcessAITicket completion — the branch that fires', () => {
     // Five minutes later: the child is complete in the engine, but the package is
     // not overdue, so the tick has not looked at the child yet. This is the second
     // half of the answer — the programme does not "settle the moment it ends".
-    await service.reconcile({ programmeId: PROGRAMME_ID, now: new Date(T0.getTime() + minutes(5)) });
+    await (service.clock = () => (new Date(T0.getTime() + minutes(5))), service.reconcile({ programmeId: PROGRAMME_ID }));
     expect(store.snapshot(PROGRAMME_ID)!.packages[0].state).toBe('running');
     expect(service.childStatusLookup).toBeDefined();
     // The lookup is only paid for when a package looks overdue.
     expect(workflowService.getWorkflowHistoryById).not.toHaveBeenCalled();
 
     // Past the SLA (45 minutes of no progress) the tick consults the child.
-    const terminalTick: any = await service.reconcile({
-      programmeId: PROGRAMME_ID,
-      now: new Date(T0.getTime() + minutes(46)),
-    });
+    const terminalTick: any = await (service.clock = () => (new Date(T0.getTime() + minutes(46))), service.reconcile({ programmeId: PROGRAMME_ID }));
 
     const stored = store.snapshot(PROGRAMME_ID)!.packages[0];
     expect(stored.state).toBe('failed');
@@ -245,7 +245,7 @@ describe('ProcessAITicket completion — the branch that fires', () => {
     // a report with status=completed and no prUrl is the only way to reach the
     // "nothing to merge" branch.
     seedProgramme();
-    await service.reconcile({ programmeId: PROGRAMME_ID, now: T0 });
+    await (service.clock = () => (T0), service.reconcile({ programmeId: PROGRAMME_ID }));
     const dispatchId = store.snapshot(PROGRAMME_ID)!.packages[0].dispatchId!;
 
     const reported: any = await service.reportPackageOutcome({
@@ -264,7 +264,7 @@ describe('ProcessAITicket completion — the branch that fires', () => {
     // the PR, let the reconciler verify the merge. It is asserted here so the
     // recommendation in the completion report is grounded in the code that exists.
     seedProgramme();
-    await service.reconcile({ programmeId: PROGRAMME_ID, now: T0 });
+    await (service.clock = () => (T0), service.reconcile({ programmeId: PROGRAMME_ID }));
     const dispatchId = store.snapshot(PROGRAMME_ID)!.packages[0].dispatchId!;
 
     await service.reportPackageOutcome({
@@ -282,10 +282,7 @@ describe('ProcessAITicket completion — the branch that fires', () => {
       prUrl: 'https://github.com/reactorynet/reactory-reactor/pull/1',
     })) as any;
 
-    await service.reconcile({
-      programmeId: PROGRAMME_ID,
-      now: new Date(T0.getTime() + minutes(6)),
-    });
+    await (service.clock = () => (new Date(T0.getTime() + minutes(6))), service.reconcile({ programmeId: PROGRAMME_ID }));
 
     const stored = store.snapshot(PROGRAMME_ID)!.packages[0];
     expect(stored.state).toBe('succeeded');
@@ -472,7 +469,7 @@ const resolveFallthroughParams = (
 /** Dispatch one package and return the dispatch id the child would have received. */
 const dispatchPackage = async (): Promise<string> => {
   seedProgramme();
-  const tick: any = await service.reconcile({ programmeId: PROGRAMME_ID, now: T0 });
+  const tick: any = await (service.clock = () => (T0), service.reconcile({ programmeId: PROGRAMME_ID }));
   expect(tick.dispatched).toBe(1);
   return store.snapshot(PROGRAMME_ID)!.packages[0].dispatchId!;
 };
@@ -506,7 +503,7 @@ describe('ProcessAITicket reporting bridge (1.4.8)', () => {
     expect(pkg.prUrl).toBeUndefined();
 
     // The programme itself settles — the whole point of the ticket.
-    await service.reconcile({ programmeId: PROGRAMME_ID, now: new Date(T0.getTime() + minutes(1)) });
+    await (service.clock = () => (new Date(T0.getTime() + minutes(1))), service.reconcile({ programmeId: PROGRAMME_ID }));
     expect(store.snapshot(PROGRAMME_ID)!.state).toBe('completed');
   });
 
@@ -527,7 +524,7 @@ describe('ProcessAITicket reporting bridge (1.4.8)', () => {
     expect(packageNow().status).toBe('awaiting_merge');
 
     service.ghVerifier = jest.fn(async () => ({ kind: 'merged', mergedSha: 'cafebabe', prUrl })) as any;
-    await service.reconcile({ programmeId: PROGRAMME_ID, now: new Date(T0.getTime() + minutes(6)) });
+    await (service.clock = () => (new Date(T0.getTime() + minutes(6))), service.reconcile({ programmeId: PROGRAMME_ID }));
 
     expect(packageNow().state).toBe('succeeded');
     expect(packageNow().mergedSha).toBe('cafebabe');
@@ -661,7 +658,7 @@ describe('ProcessAITicket reporting bridge (1.4.8)', () => {
     // without reporting is still failed, not silently blessed.
     const dispatchId = await dispatchPackage();
     workflowService.getWorkflowHistoryById = jest.fn(async () => completedChildInstance(dispatchId));
-    await service.reconcile({ programmeId: PROGRAMME_ID, now: new Date(T0.getTime() + minutes(46)) });
+    await (service.clock = () => (new Date(T0.getTime() + minutes(46))), service.reconcile({ programmeId: PROGRAMME_ID }));
 
     expect(packageNow().state).toBe('failed');
     expect(packageNow().status).toBe('child_completed_unreported');
@@ -699,10 +696,7 @@ describe('ProcessAITicket reporting bridge (1.4.8)', () => {
     // survive it.
     const dispatchId = await dispatchPackage();
     workflowService.getWorkflowHistoryById = jest.fn(async () => completedChildInstance(dispatchId));
-    const tick: any = await service.reconcile({
-      programmeId: PROGRAMME_ID,
-      now: new Date(T0.getTime() + minutes(46)),
-    });
+    const tick: any = await (service.clock = () => (new Date(T0.getTime() + minutes(46))), service.reconcile({ programmeId: PROGRAMME_ID }));
 
     const pkg = packageNow();
     expect(pkg.state).toBe('failed');

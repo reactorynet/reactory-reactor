@@ -88,6 +88,7 @@ const baseRecord = (overrides: Record<string, any> = {}) => ({
   personaId: 'ReactorAIPersona',
   ownerUserId: ownerId,
   ownerEmail: 'owner@example.com',
+  partnerKey: 'reactory',
   trigger: { kind: 'at', at: new Date(Date.now() + 60_000) },
   reason: 'PR #482 merge',
   resumePrompt: 'Check whether PR #482 merged and report the result.',
@@ -223,7 +224,8 @@ beforeEach(() => {
   // identity never pays for a real context factory; the identity tests override it
   // with a spy that records what was asked for.
   service.conditionContextBuilder = jest.fn(async (identity: any) => ({
-    user: { _id: ownerId, email: identity?.userEmail },
+    user: { _id: identity?.userId ?? ownerId, email: 'owner@example.com' },
+    partner: { key: identity?.partnerKey },
     getService: (this.context as any)?.getService,
     log: jest.fn(),
   }));
@@ -241,7 +243,8 @@ beforeEach(() => {
   // suite that is not about identity never pays for a real context factory; the
   // identity tests override it with a spy that records what was asked for.
   service.conditionContextBuilder = jest.fn(async (identity: any) => ({
-    user: { _id: ownerId, email: identity?.userEmail },
+    user: { _id: identity?.userId ?? ownerId, email: 'owner@example.com' },
+    partner: { key: identity?.partnerKey },
     getService: service.context.getService,
     log: jest.fn(),
   }));
@@ -305,6 +308,17 @@ describe('deliver — attribution to the session owner', () => {
     expect(taskDocuments).toHaveLength(1);
     expect(String(taskDocuments[0].user)).toBe(ownerId.toString());
     expect(taskDocuments[0].category).toBe('agent-continuation');
+  });
+
+  it('orphans when the owner wakes in another client', async () => {
+    const store = installStore(baseRecord());
+    service.context = { ...(buildContext() as any), partner: { key: 'another-client' } };
+
+    const result = await service.deliver({ continuationId: 'cont-1', outcome: 'observed' });
+
+    expect(result.delivered).toBe(false);
+    expect(store.doc.state).toBe('orphaned');
+    expect(sendMessage).not.toHaveBeenCalled();
   });
 
   it('orphans when there is no identity at all (never sends as the system account)', async () => {
@@ -500,6 +514,14 @@ describe('register', () => {
     expect(startWorkflow).not.toHaveBeenCalled();
   });
 
+  it('refuses a caller who acts in no client', async () => {
+    service.context = { ...(buildContext() as any), partner: undefined };
+    const result = await service.register(input);
+    expect(result.registered).toBe(false);
+    expect(result.code).toBe('no_client');
+    expect(startWorkflow).not.toHaveBeenCalled();
+  });
+
   it('refuses a system caller', async () => {
     process.env.SYSTEM_USER_EMAIL = 'system@reactory.net';
     service.context = buildContext({ _id: new ObjectId(), email: 'system@reactory.net' });
@@ -603,6 +625,17 @@ describe('list() — the correlation key never leaks', () => {
     const serialised = JSON.stringify(listed);
     expect(serialised).not.toContain(record.correlationKey);
     expect(Object.keys(listed[0])).not.toContain('correlationKey');
+  });
+
+  it('lists only the caller\'s own continuations of the client they act in', async () => {
+    const find = jest.spyOn(AgentContinuationModel, 'find').mockReturnValue(queryFn(() => []) as any);
+
+    await service.list({});
+    expect((find.mock.calls[0] as any[])[0]).toMatchObject({ ownerUserId: ownerId, partnerKey: 'reactory' });
+
+    service.context = { ...buildContext(), partner: undefined } as any;
+    expect(await service.list({})).toEqual([]);
+    expect(find).toHaveBeenCalledTimes(1);
   });
 
   it('toPublicView drops the key even from a full document', () => {
@@ -1097,19 +1130,39 @@ describe('cancel', () => {
 
     const result = await service.cancel({ continuationId: 'cont-1' });
 
-    expect(result).toEqual({ cancelled: false, reason: 'not_owner' });
+    // Answered as a missing continuation.
+    expect(result).toEqual({ cancelled: false, reason: 'not_found' });
     expect(store.doc.state).toBe('armed');
     expect(cancelWorkflowInstance).not.toHaveBeenCalled();
   });
 
-  it('lets an internal (no-user) caller cancel', async () => {
+  it('refuses a caller with no user before any lookup', async () => {
     const store = installStore(baseRecord({ state: 'armed' }));
     service.context = buildContext(null as any);
 
     const result = await service.cancel({ continuationId: 'cont-1' });
 
-    expect(result.cancelled).toBe(true);
-    expect(store.doc.state).toBe('cancelled');
+    expect(result).toEqual({ cancelled: false, reason: 'no_identity' });
+    expect(store.doc.state).toBe('armed');
+  });
+
+  it('lets the configured system account cancel, and nobody else who is not the owner', async () => {
+    const previous = process.env.SYSTEM_USER_EMAIL;
+    process.env.SYSTEM_USER_EMAIL = 'system@example.test';
+    try {
+      const other = installStore(baseRecord({ state: 'armed' }));
+      service.context = buildContext({ _id: new ObjectId(), email: 'someone@example.test', roles: ['SYSTEM'] });
+      expect((await service.cancel({ continuationId: 'cont-1' })).cancelled).toBe(false);
+      expect(other.doc.state).toBe('armed');
+
+      const store = installStore(baseRecord({ state: 'armed' }));
+      service.context = buildContext({ _id: new ObjectId(), email: 'system@example.test' });
+      const result = await service.cancel({ continuationId: 'cont-1' });
+      expect(result.cancelled).toBe(true);
+      expect(store.doc.state).toBe('cancelled');
+    } finally {
+      if (previous === undefined) delete process.env.SYSTEM_USER_EMAIL; else process.env.SYSTEM_USER_EMAIL = previous;
+    }
   });
 
   it('refuses to cancel a terminal record', async () => {
@@ -1238,13 +1291,19 @@ describe('get', () => {
     expect(view).toBeNull();
   });
 
-  it('serves an internal caller with no user on its context', async () => {
-    installStore(baseRecord({ state: 'pending' }));
+  it('answers a caller with no user with null, and changes nothing', async () => {
+    const store = installStore(baseRecord({ state: 'pending' }));
     service.context = buildContext(null as any);
 
-    const view = await service.get({ continuationId: 'cont-1' });
+    expect(await service.get({ continuationId: 'cont-1' })).toBeNull();
+    expect(store.doc.state).toBe('pending');
+  });
 
-    expect(view?.correlationKey).toEqual(expect.any(String));
+  it('answers the owner acting in another client with null', async () => {
+    installStore(baseRecord({ state: 'pending' }));
+    service.context = { ...buildContext(), partner: { key: 'another-client' } } as any;
+
+    expect(await service.get({ continuationId: 'cont-1' })).toBeNull();
   });
 
   it('refuses a terminal record (there is no waiter left to wake)', async () => {
@@ -1664,7 +1723,7 @@ describe('visibility task — idempotency and last resort', () => {
 describe('getService / log — defensive paths', () => {
   it('returns null when the context has no getService', async () => {
     installStore(baseRecord());
-    service.context = { user: { _id: ownerId }, log: jest.fn() } as any;
+    service.context = { user: { _id: ownerId }, partner: { key: 'reactory' }, log: jest.fn() } as any;
 
     // No registry at all: the record is still readable (owner scope only).
     expect((await service.get({ continuationId: 'cont-1' }))?.state).toBe('armed');
@@ -2015,8 +2074,9 @@ describe('claimDue — a permitted condition is evaluated AS THE OWNER', () => {
    * An owner context whose identity is spelled out, so the test can prove WHICH
    * identity made the call rather than just that a call happened.
    */
-  const ownerContext = (email: string) => ({
-    user: { _id: ownerId, email },
+  const ownerContext = (email: string, id: any = ownerId) => ({
+    user: { _id: id, email },
+    partner: { key: 'reactory' },
     getService: jest.fn((id: string) => (id === 'reactor.X@1.0.0' ? predicateService : null)),
     log: jest.fn(),
   });
@@ -2031,9 +2091,9 @@ describe('claimDue — a permitted condition is evaluated AS THE OWNER', () => {
 
     const result = await service.claimDue({ now: new Date() });
 
-    // The evaluation asked for the RECORD OWNER's identity...
+    // The evaluation asked for the RECORD OWNER's identity, by user id and client key...
     expect(conditionContextBuilder).toHaveBeenCalledWith({
-      userEmail: OWNER_EMAIL,
+      userId: ownerId.toString(),
       partnerKey: 'reactory',
     });
     // ...resolved the target service from THAT context, and called it there.
@@ -2045,10 +2105,11 @@ describe('claimDue — a permitted condition is evaluated AS THE OWNER', () => {
     expect(result.plan[0].firedBy).toBe('condition');
   });
 
-  it('refuses when the rebuilt context is the SYSTEM fallback', async () => {
-    // `createWorkflowContext` fails open to state.systemContext on a rehydrate
-    // failure. That must never become a privileged invocation.
-    const systemContext = ownerContext('system@reactory.net');
+  it('refuses when the rebuilt context is not the owner (for example the system account)', async () => {
+    // Whatever the factory hands back, a context that is not the owner's must
+    // never become a privileged invocation.
+    const systemId = new ObjectId();
+    const systemContext = ownerContext('system@reactory.net', systemId);
     service.conditionContextBuilder = jest.fn(async () => systemContext as any);
     const updateOne = jest.spyOn(AgentContinuationModel, 'updateOne').mockReturnValue(queryFn(() => ({})) as any);
 
@@ -2057,7 +2118,7 @@ describe('claimDue — a permitted condition is evaluated AS THE OWNER', () => {
     expect(result.due).toBe(0);
     expect(predicateService.isMerged).not.toHaveBeenCalled();
     expect((updateOne.mock.calls[0] as any[])[1].$set.lastError).toMatch(
-      /refusing to evaluate as system@reactory\.net/,
+      new RegExp(`refusing to evaluate as ${systemId.toString()}`),
     );
   });
 
@@ -2070,11 +2131,11 @@ describe('claimDue — a permitted condition is evaluated AS THE OWNER', () => {
     expect(predicateService.isMerged).not.toHaveBeenCalled();
   });
 
-  it('refuses when the record has no owner email to rebuild from', async () => {
+  it('refuses when the record has no owner to rebuild from', async () => {
     registerConditionPredicate({ serviceId: 'reactor.X@1.0.0', method: 'isMerged' });
     jest
       .spyOn(AgentContinuationModel, 'find')
-      .mockReturnValue(queryFn(() => [conditionRecord({ ownerEmail: '' })]) as any);
+      .mockReturnValue(queryFn(() => [conditionRecord({ ownerUserId: '' })]) as any);
     const builder = jest.fn();
     service.conditionContextBuilder = builder as any;
 
@@ -2082,6 +2143,20 @@ describe('claimDue — a permitted condition is evaluated AS THE OWNER', () => {
 
     expect(result.due).toBe(0);
     expect(builder).not.toHaveBeenCalled();
+  });
+
+  it('refuses when the record has no client key, and never builds a context without one', async () => {
+    jest
+      .spyOn(AgentContinuationModel, 'find')
+      .mockReturnValue(queryFn(() => [conditionRecord({ partnerKey: '' })]) as any);
+    const builder = jest.fn();
+    service.conditionContextBuilder = builder as any;
+
+    const result = await service.claimDue({ now: new Date() });
+
+    expect(result.due).toBe(0);
+    expect(builder).not.toHaveBeenCalled();
+    expect(predicateService.isMerged).not.toHaveBeenCalled();
   });
 
   it('refuses a record whose predicate is no longer permitted', async () => {
@@ -2316,7 +2391,7 @@ describe('condition evaluation — the last two guards', () => {
     const updateOne = jest.spyOn(AgentContinuationModel, 'updateOne').mockReturnValue(queryFn(() => ({})) as any);
     // A context that resolves the identity but cannot resolve services (e.g. a
     // half-built context from the factory) must not be treated as "check failed".
-    service.conditionContextBuilder = jest.fn(async () => ({ user: { email: 'owner@example.com' } } as any));
+    service.conditionContextBuilder = jest.fn(async () => ({ user: { _id: ownerId, email: 'owner@example.com' }, partner: { key: 'reactory' } } as any));
 
     const result = await service.claimDue({ now: new Date() });
 
@@ -2330,7 +2405,8 @@ describe('condition evaluation — the last two guards', () => {
     registerConditionPredicate({ serviceId: 'reactor.Y@1.0.0', method: 'isMerged' });
     const updateOne = jest.spyOn(AgentContinuationModel, 'updateOne').mockReturnValue(queryFn(() => ({})) as any);
     service.conditionContextBuilder = jest.fn(async () => ({
-      user: { email: 'owner@example.com' },
+      user: { _id: ownerId, email: 'owner@example.com' },
+      partner: { key: 'reactory' },
       getService: () => ({}),
     } as any));
 
@@ -2340,7 +2416,7 @@ describe('condition evaluation — the last two guards', () => {
     expect((updateOne.mock.calls[0] as any[])[1].$set.lastError).toMatch(/is unavailable/);
   });
 
-  it('refuses even when the "owner" email IS the configured system account', async () => {
+  it('refuses even when the owner IS the configured system account', async () => {
     // Belt and braces on buildOwnerContext: an owner email that resolves to the
     // system account (misconfiguration, or a record written by an internal caller)
     // must not become a system-privileged evaluation.
@@ -2350,7 +2426,8 @@ describe('condition evaluation — the last two guards', () => {
     // Use the REAL builder so its own isSystemIdentity guard runs; the factory is
     // stubbed to hand back a context whose user matches the requested identity.
     service.conditionContextBuilder = async (identity: any) => ({
-      user: { _id: ownerId, email: identity.userEmail },
+      user: { _id: identity.userId, email: 'owner@example.com' },
+      partner: { key: identity.partnerKey },
       getService: () => predicate,
       log: jest.fn(),
     } as any);
@@ -2492,7 +2569,7 @@ describe('listForViewer — owner scoping for the observability query', () => {
   });
 
   it('lets an administrator inspect another user', async () => {
-    service.context = buildContext({ _id: ownerId, email: 'admin@example.com', roles: ['ADMIN'] });
+    service.context = { ...buildContext({ _id: ownerId, email: 'admin@example.com', memberships: [{ clientId: 'reactory-id', roles: ['ADMIN'], enabled: true }] }), partner: { _id: 'reactory-id', key: 'reactory' } } as any;
 
     await service.listForViewer({ userId: otherId.toString() });
 

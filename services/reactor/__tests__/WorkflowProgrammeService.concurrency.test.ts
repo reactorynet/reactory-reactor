@@ -57,6 +57,7 @@ const buildContext = (user: any): any => ({
 });
 
 const baseProgramme = (overrides: Record<string, any> = {}): any => ({
+  partnerKey: 'tenant-a',
   programmeId: 'p1',
   name: 'Probe',
   state: 'active',
@@ -101,6 +102,8 @@ beforeEach(() => {
   store = new InMemoryProgrammeStore();
   communicator = { send: jest.fn(async () => ({ success: true })) };
   workflowService = {
+    getWorkflows: jest.fn(async (filter: any) => ({ workflows: [{ nameSpace: filter.nameSpace, name: filter.name, version: filter.version }] })),
+    getRegisteredWorkflowPermissions: jest.fn(async () => ['VIEW', 'EXECUTE']),
     startWorkflow: jest.fn(async () => ({ id: 'child-1' })),
     cancelWorkflowInstance: jest.fn(async () => ({ success: true })),
     getWorkflowHistory: jest.fn(async () => ({ instances: [] })),
@@ -109,7 +112,7 @@ beforeEach(() => {
   service = Object.create(WorkflowProgrammeService.prototype);
   service.context = buildContext({ _id: ownerId, email: 'owner@example.com', roles: ['USER'] }) as any;
   service.store = store;
-  service.ownerContextBuilder = jest.fn(async () => undefined) as any;
+  service.ownerContextBuilder = jest.fn(async ({ userId, partnerKey }: any) => ({ ...(service.context as any), partner: { key: partnerKey }, user: { _id: userId, email: 'owner@example.com', roles: ['USER'] } })) as any;
   service.ghVerifier = jest.fn(async () => ({ kind: 'skipped' })) as any;
   service.childStatusLookup = jest.fn(async () => ({ status: 0, statusLabel: 'Runnable' })) as any;
   mockTaskSave.mockClear();
@@ -213,7 +216,8 @@ describe('F4 — the dispatch-id lookup is bounded and paginates', () => {
     const dispatchedAt = new Date('2026-01-01T00:00:00.000Z');
     workflowService.getWorkflowHistory.mockResolvedValue({ instances: [] });
 
-    await service.findChildByDispatchId('d-1', baseProgramme(), { dispatchedAt } as any);
+    // No child yet confirms the owner's list, so the lookup ends in "cannot tell".
+    await service.findChildByDispatchId('d-1', baseProgramme(), { dispatchedAt } as any).catch(() => undefined);
 
     const [filter] = workflowService.getWorkflowHistory.mock.calls[0] as any[];
     expect(filter.createdAfter).toEqual(new Date(dispatchedAt.getTime() - HISTORY_SKEW_MS));
@@ -262,9 +266,12 @@ describe('F4 — the dispatch-id lookup is bounded and paginates', () => {
   });
 
   it('stops after a short page instead of paging forever', async () => {
-    workflowService.getWorkflowHistory.mockResolvedValue({ instances: [{ id: 'x', data: {} }] });
-    expect(await service.findChildByDispatchId('d-1', baseProgramme())).toBeUndefined();
-    expect(workflowService.getWorkflowHistory).toHaveBeenCalledTimes(1);
+    workflowService.getWorkflowHistory.mockResolvedValue({ instances: [{ id: 'x', data: {} }, { id: 'known-1', data: {} }] });
+    workflowService.getWorkflowHistoryById = jest.fn(async () => ({ id: 'known-1', workflowDefinitionId: 'w' }));
+    const withKnownChild = baseProgramme({ packages: [pkg({ id: 'p0', state: 'running', childInstanceId: 'known-1' })] });
+    expect(await service.findChildByDispatchId('d-1', withKnownChild)).toBeUndefined();
+    // One page for the dispatch lookup, one for confirming the list.
+    expect(workflowService.getWorkflowHistory).toHaveBeenCalledTimes(2);
   });
 });
 

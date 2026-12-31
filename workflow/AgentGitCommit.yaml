@@ -27,6 +27,11 @@ description: "AI-driven git commit: gathers repo context, consults the Reactor a
 tags: [dev, git, agent, ai, commit]
 metadata:
   timeout: 300000
+  # Runs git commands on a checkout of the server: only developers and workflow
+  # administrators may start it. SYSTEM is listed because the system account holds
+  # it as a client membership role, not as a platform role.
+  security:
+    roles: [ADMIN, WORKFLOW_ADMIN, DEVELOPER, SYSADMIN, SYSTEM]
   retryPolicy:
     maxAttempts: 2
     backoffStrategy: linear

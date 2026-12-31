@@ -112,6 +112,8 @@ export interface IProgrammePackage {
 
   lastError?: string;
   notes?: string;
+  /** Set when a dispatch failed before the start reached the workflow service: no child exists. */
+  startNotAttempted?: boolean;
 }
 
 export interface IWorkflowProgramme {
@@ -214,6 +216,7 @@ const PackageSchema = new Schema(
 
     lastError: String,
     notes: String,
+    startNotAttempted: Boolean,
   },
   { _id: false, strict: true },
 );

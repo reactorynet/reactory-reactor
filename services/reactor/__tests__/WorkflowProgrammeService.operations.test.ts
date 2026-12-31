@@ -39,9 +39,14 @@ let service: WorkflowProgrammeService;
 let communicator: { send: any };
 let workflowService: any;
 
+/** Roles in the test client come from a client membership, as on a server. */
+const withMembership = (user: any, clientId: string) => (user && !user.memberships && Array.isArray(user.roles) && user.roles.length > 0
+  ? { ...user, memberships: [{ clientId, roles: [...user.roles], enabled: true }] }
+  : user);
+
 const buildContext = (user: any, overrides: Record<string, any> = {}): any => ({
-  user,
-  partner: { key: 'tenant-a' },
+  user: withMembership(user, 'tenant-a-id'),
+  partner: { _id: 'tenant-a-id', key: 'tenant-a' },
   log: jest.fn(),
   hasRole: (role: string) => (user?.roles || []).includes(role),
   getService: (id: string) => {
@@ -53,6 +58,7 @@ const buildContext = (user: any, overrides: Record<string, any> = {}): any => ({
 });
 
 const baseProgramme = (overrides: Record<string, any> = {}): any => ({
+  partnerKey: 'tenant-a',
   programmeId: 'p1',
   name: 'Probe',
   state: 'active',
@@ -88,6 +94,8 @@ beforeEach(() => {
   store = new InMemoryProgrammeStore();
   communicator = { send: jest.fn(async () => ({ success: true })) };
   workflowService = {
+    getWorkflows: jest.fn(async (filter: any) => ({ workflows: [{ nameSpace: filter.nameSpace, name: filter.name, version: filter.version }] })),
+    getRegisteredWorkflowPermissions: jest.fn(async () => ['VIEW', 'EXECUTE']),
     startWorkflow: jest.fn(async () => ({ id: 'child-1' })),
     cancelWorkflowInstance: jest.fn(async () => ({ success: true })),
     getWorkflowHistory: jest.fn(async () => ({ instances: [] })),
@@ -95,7 +103,7 @@ beforeEach(() => {
   service = Object.create(WorkflowProgrammeService.prototype);
   service.context = buildContext({ _id: ownerId, email: 'owner@example.com', roles: ['USER'] }) as any;
   service.store = store;
-  service.ownerContextBuilder = jest.fn(async () => undefined) as any;
+  service.ownerContextBuilder = jest.fn(async ({ userId, partnerKey }: any) => ({ ...(service.context as any), partner: { key: partnerKey }, user: { _id: userId, email: 'owner@example.com', roles: ['USER'] } })) as any;
   service.ghVerifier = jest.fn(async () => ({ kind: 'skipped' })) as any;
   mockTaskSave.mockReset();
   mockTaskSave.mockImplementation(async function (this: any) {
@@ -136,16 +144,18 @@ describe('startChild', () => {
 
   it('throws (so the tick records it) when the workflow service is unavailable', async () => {
     service.context = buildContext({ _id: ownerId, email: 'owner@example.com' }) as any;
-    service.ownerContextBuilder = jest.fn(async () => ({ getService: (): null => null })) as any;
+    service.ownerContextBuilder = jest.fn(async () => ({ user: { _id: ownerId }, partner: { key: 'tenant-a' }, getService: (): null => null })) as any;
 
     await expect(service.startChild(baseProgramme() as any, pkg() as any, 'd-1')).rejects.toThrow(
       `${WORKFLOW_SERVICE_ID} is unavailable`,
     );
   });
 
-  it('dispatches under the rebuilt OWNER context when one is available', async () => {
+  it('dispatches under the rebuilt OWNER context', async () => {
     const ownerWorkflowService = { startWorkflow: jest.fn(async () => ({ id: 'owner-child' })) };
     service.ownerContextBuilder = jest.fn(async () => ({
+      user: { _id: ownerId },
+      partner: { key: 'tenant-a' },
       getService: (id: string) => (id === WORKFLOW_SERVICE_ID ? ownerWorkflowService : null),
     })) as any;
 
@@ -159,22 +169,24 @@ describe('startChild', () => {
 });
 
 describe('owner context', () => {
-  it('returns undefined when there is no owner email to rebuild from', async () => {
+  it('returns undefined when there is no owner id to rebuild from', async () => {
     const built = await WorkflowProgrammeService.prototype.ownerContextBuilder.call(service, {});
     expect(built).toBeUndefined();
   });
 
-  it('falls back to the tick identity (and says so) when the rebuild throws', async () => {
+  it('does not dispatch, and never falls back to the tick identity, when the rebuild throws', async () => {
     service.ownerContextBuilder = jest.fn(async () => {
       throw new Error('context factory unavailable');
     }) as any;
 
-    await service.startChild(baseProgramme() as any, pkg() as any, 'd-1');
+    await expect(service.startChild(baseProgramme() as any, pkg() as any, 'd-1')).rejects.toThrow('context factory unavailable');
+    expect(workflowService.startWorkflow).not.toHaveBeenCalled();
+  });
 
-    // The dispatch still happened, under the tick's context.
-    expect(workflowService.startWorkflow).toHaveBeenCalledTimes(1);
-    const logged = (service.context as any).log.mock.calls.map((call: any[]) => call[0]);
-    expect(logged.join(' ')).toContain('could not rebuild the programme owner context');
+  it('does not dispatch when the rebuilt context is not the owner\'s', async () => {
+    service.ownerContextBuilder = jest.fn(async () => buildContext({ _id: new ObjectId(), email: 'someone@example.com' })) as any;
+    await expect(service.startChild(baseProgramme() as any, pkg() as any, 'd-1')).rejects.toThrow(/could not act as the owner/);
+    expect(workflowService.startWorkflow).not.toHaveBeenCalled();
   });
 });
 

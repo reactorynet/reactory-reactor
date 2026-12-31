@@ -60,7 +60,11 @@ describe("ReactorConversationService.executeMacro - conversation budget before t
     service.validateChatSessionId = jest.fn();
     service.resolveConversationProvider = jest.fn(async () => ({}));
     service.providerService = { getAdapter: jest.fn(async () => ({ adaptResponse: (message: any) => message })) };
-    service.macroService = { getMacro: jest.fn(() => macro) };
+    service.macroService = {
+      getMacro: jest.fn(() => macro),
+      // The access decision is exercised in MacroAccessPaths.unit.test.ts; here it grants.
+      authorizeMacroRun: jest.fn(() => ({ allowed: true, roles: ['USER'], component: macro })),
+    };
     service.updateToolCallStatus = jest.fn(async () => undefined);
     service.updateTokenCountAndCheckLimits = jest.fn(async () => ({
       currentTokens: conversation.tokenCount,

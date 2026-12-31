@@ -29,6 +29,7 @@ import SupportMacros, {
 } from './support';
 
 export { MacroErrorCode, type MacroError, createMacroError } from './errors';
+import { decideMacroRun } from '../../services/reactor/macroAccess';
 export { summarizeItems, truncateOutput } from './summarize';
 export { signMacroRequest, verifyMacroRequest } from './signing';
 import  { 
@@ -153,8 +154,15 @@ export const getMacrosMD = (): string => {
   return REACTOR_MACRO_MD.replace('{{macros}}', macrosText);
 }
 
-export const getMacro = <T>(name: string): Macro<T> | undefined => { 
-  return MacroRegistry.find((macro) => macro.name === name)?.component as Macro<T>;
+/**
+ * The function of a macro in the built-in registry, if the caller whose context
+ * is given may run it (`services/reactor/macroAccess.ts`); otherwise undefined.
+ * Code that runs macros for a chat uses `reactor.ReactorMacroService@1.0.0`,
+ * which also holds the macros other modules contribute.
+ */
+export const getMacro = <T>(name: string, context: any): Macro<T> | undefined => {
+  const decision = decideMacroRun<T>(MacroRegistry, name, context, { kind: 'macro' });
+  return decision.allowed === true ? decision.component : undefined;
 }
 
 export type MacroExecutionResult<T> = {
@@ -189,11 +197,14 @@ export async function executeMacro<T>(macro: string, state: ChatState): Promise<
     const [_macro, ...params] = match.slice(1);
     const splitParams = params[0] ? params[0].split(',').map(p => p.trim()) : [];
     
-    // Find the macro component definition to understand its parameter structure
-    const macroDefinition = MacroRegistry.find(m => m.name === _macro || m.alias === _macro);
-    const macroToExecute = getMacro<T>(_macro);
+    // The one decision: the registry definition, for the caller in the chat state.
+    const decision = decideMacroRun<T>(MacroRegistry, _macro, state?.context, { kind: 'macro' });
+    const macroDefinition = decision.allowed === true ? decision.macro : undefined;
+    const macroToExecute = decision.allowed === true ? decision.component : undefined;
     
-    if (macroToExecute && typeof macroToExecute === "function") {
+    if (decision.allowed === false) {
+      error = decision.message;
+    } else if (macroToExecute && typeof macroToExecute === "function") {
       if (macroDefinition?.tools?.[0]?.function?.parameters?.properties) {
         // New macro signature - convert array params to object
         const parameterProperties = macroDefinition.tools[0].function.parameters.properties;
@@ -220,8 +231,6 @@ export async function executeMacro<T>(macro: string, state: ChatState): Promise<
         // Fallback to old signature for macros that haven't been refactored yet
         value = await macroToExecute(splitParams, nextState) as T;
       }
-    } else {
-      error = `Macro ${_macro} not found`;
     }
   } catch (macroError) {
     error = macroError?.message ?? `Unknown error executing macro: ${macro}`;
@@ -322,11 +331,17 @@ export async function handleUserResponse(userResponse: string, state: ChatState)
     const { fullMatch, macro, params } = matches[i];
     const splitParams = params.split(',').map(p => p.trim());
     
-    // Check if there is a function for this macro
+    // Only the input macros are expanded inline, and only those the caller may run.
     if (inputMacros[macro]) {
       try {
-        // Find the macro definition to understand parameter structure
-        const macroDefinition = MacroRegistry.find(m => m.name === macro || m.alias === macro);
+        // The short names (`file`, `ls`, ...) point at registry macros: decide on that definition.
+        const registered = MacroRegistry.find((m) => m.component === inputMacros[macro]);
+        const decision = decideMacroRun(MacroRegistry, (registered as any)?.name || macro, state?.context, { kind: 'macro' });
+        if (decision.allowed === false) {
+          console.error(`Macro ${macro} refused: ${decision.message}`);
+          continue;
+        }
+        const macroDefinition = decision.macro;
         let macroArgs = splitParams;
         
         if (macroDefinition?.tools?.[0]?.function?.parameters?.properties) {
@@ -347,7 +362,7 @@ export async function handleUserResponse(userResponse: string, state: ChatState)
         }
         
         // Replace the macro with the result of its function
-        const replacement: string = await inputMacros[macro](macroArgs, state) as string;
+        const replacement: string = await decision.component(macroArgs, state) as string;
         result = result.replace(fullMatch, replacement);
       } catch (error) {
         console.error(`Error executing macro ${macro}:`, error);

@@ -69,6 +69,7 @@ const SCRIPT_REWRITES: Record<string, string> = {
   guardInputs: 'validates the work item, tracker, repository and human instead of a ticket id',
   resolveWorkdir: 'requires repository.workdir; no process.cwd() fallback',
   readProgrammeReportError: 'names the child and the halt reason',
+  prepareWorktree: 'passes the worktree path, branch and base to git as an argument list',
 };
 
 /** Shared, non-script config the child deliberately changes (beyond the renames). */

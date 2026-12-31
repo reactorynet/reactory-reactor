@@ -1,6 +1,7 @@
 import Reactory from "@reactorynet/reactory-core";
 import { ChatState, Macro, MacroComponentDefinition } from "@reactory/server-modules/reactory-reactor/ai/openai/types/chat";
 import { IReactoryWorkflowService } from "@reactory/server-modules/reactory-core/services/Workflow/types";
+import { WORKFLOW_OPERATIONS_ROLES, holdsAnyRole } from "./workflowDoorRoles";
 
 export interface GetWorkflowStatsProps {
   includeMetrics?: boolean;
@@ -25,12 +26,18 @@ export const getWorkflowStats: Macro<unknown, GetWorkflowStatsProps> = async (
     const stats = await workflowService.getWorkflowExecutionStats();
     const result: Record<string, unknown> = { success: true, stats };
 
+    // Metrics and system status have the roles of their GraphQL doors
+    // (workflowMetrics, workflowSystemStatus).
+    const operator = holdsAnyRole(ctx, WORKFLOW_OPERATIONS_ROLES);
+    const needsRole = `needs one of the roles ${WORKFLOW_OPERATIONS_ROLES.join(', ')}`;
     if (includeMetrics) {
-      result.metrics = await workflowService.getWorkflowMetrics();
+      if (operator) result.metrics = await workflowService.getWorkflowMetrics();
+      else result.metricsRefused = `Workflow metrics ${needsRole}.`;
     }
 
     if (includeSystemStatus) {
-      result.systemStatus = await workflowService.getSystemStatus();
+      if (operator) result.systemStatus = await workflowService.getSystemStatus();
+      else result.systemStatusRefused = `Workflow system status ${needsRole}.`;
     }
 
     return result;

@@ -1,6 +1,7 @@
 import Reactory from "@reactorynet/reactory-core";
 import { ChatState, Macro, MacroComponentDefinition } from "@reactory/server-modules/reactory-reactor/ai/openai/types/chat";
 import { IReactoryWorkflowService } from "@reactory/server-modules/reactory-core/services/Workflow/types";
+import { findVisibleWorkflow } from "../../../services/reactor/workflowLookup";
 
 export interface GetWorkflowProps {
   id?: string;
@@ -27,8 +28,10 @@ export const getWorkflow: Macro<unknown, GetWorkflowProps> = async (
       return { success: false, error: "core.ReactoryWorkflowService@1.0.0 is not available in the context." };
     }
 
+    // By id through the `workflows` query's door (open to USER), not
+    // `workflowWithId` (workflow administrators and operators only).
     const workflow = id
-      ? await workflowService.getWorkflowWithId(id)
+      ? await findVisibleWorkflow(workflowService, id, { includeStatistics: true })
       : await workflowService.getWorkflow(nameSpace!, name!);
 
     if (!workflow) {

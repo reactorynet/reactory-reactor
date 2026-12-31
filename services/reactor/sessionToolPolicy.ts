@@ -18,8 +18,10 @@
  */
 import type { MacroComponentDefinition, MacroToolDefinition } from '../../ai/openai/types/chat';
 import {
+  DEFAULT_TOOL_ENVIRONMENT,
   ToolEnvironment,
   isToolEnvironmentAllowed,
+  normaliseToolEnvironment,
   resolveEffectiveToolEnvironment,
 } from '../../ai/tool-environment';
 
@@ -64,6 +66,62 @@ export function hasRequiredRole(
   }
 }
 
+/**
+ * What a tool (or a macro, when `tool` is left out) allows once every layer is
+ * applied. The code definition and the database layer are already on the
+ * definitions; the file layer's filter (`fileFilter`, from the tool
+ * configuration service) narrows the result here, because a tool inherits its
+ * environment and roles from its macro:
+ *
+ *  - enabled: every definition and every filter must allow it;
+ *  - environment: the narrower of the definition's and each filter's; `null`
+ *    when they do not overlap;
+ *  - roles: the roles the definition is decided by (the tool's, else its
+ *    macro's), intersected with each filter's roles. `declared` is false when
+ *    no definition declares roles; `roles` is then the filters' roles, if any.
+ *
+ * The offer to a session and the run decision (`macroAccess.ts`) both use this.
+ */
+export interface EffectiveToolAccess {
+  enabled: boolean;
+  environment: ToolEnvironment | null;
+  declared: boolean;
+  /** Undefined: no role list applies. An empty list: no role is left. */
+  roles?: string[];
+}
+
+function narrowerEnvironment(current: ToolEnvironment | null, filter: unknown): ToolEnvironment | null {
+  if (current === null || filter === undefined || filter === null) return current;
+  const a = normaliseToolEnvironment(current, DEFAULT_TOOL_ENVIRONMENT);
+  const b = normaliseToolEnvironment(filter as any, DEFAULT_TOOL_ENVIRONMENT);
+  if (a === ToolEnvironment.BOTH) return b;
+  if (b === ToolEnvironment.BOTH || a === b) return a;
+  return null;
+}
+
+export function effectiveToolAccess(
+  tool: Partial<MacroToolDefinition> | undefined | null,
+  macro: Partial<MacroComponentDefinition<unknown>> | undefined | null,
+): EffectiveToolAccess {
+  const filters = [(tool as any)?.fileFilter, (macro as any)?.fileFilter].filter(Boolean);
+  const enabled = (tool as any)?.enabled !== false
+    && (macro as any)?.enabled !== false
+    && filters.every((filter: any) => filter.enabled !== false);
+
+  let environment: ToolEnvironment | null = resolveEffectiveToolEnvironment(tool as any, macro as any);
+  for (const filter of filters) environment = narrowerEnvironment(environment, filter.environment);
+
+  const declaredRoles = normaliseRoles((tool as any)?.roles) || normaliseRoles((macro as any)?.roles);
+  let roles: string[] | undefined = declaredRoles ? [...declaredRoles] : undefined;
+  for (const filter of filters) {
+    const narrowing = normaliseRoles(filter.roles);
+    if (!narrowing) continue;
+    roles = roles === undefined ? [...narrowing] : roles.filter((role) => narrowing.includes(role));
+  }
+
+  return { enabled, environment, declared: declaredRoles !== undefined, roles };
+}
+
 export function toolNameOf(tool: MacroToolDefinition | Partial<MacroToolDefinition> | undefined): string | undefined {
   return (tool as any)?.function?.name || (tool as any)?.name;
 }
@@ -103,19 +161,19 @@ export function evaluateToolPolicy(
 ): ToolPolicyVerdict {
   const name = toolNameOf(tool);
   const macro = owningMacro(name, options, macroIndex);
+  // The same result the run decision uses: a tool of a disabled macro does not run.
+  return verdictFor(effectiveToolAccess(tool, macro), options);
+}
 
-  if (tool.enabled === false) return { allowed: false, reason: 'disabled' };
-
-  const environment = resolveEffectiveToolEnvironment(tool as any, macro as any);
-  if (!isToolEnvironmentAllowed(environment, options.runtimeEnvironment)) {
+function verdictFor(access: EffectiveToolAccess, options: ToolPolicyOptions): ToolPolicyVerdict {
+  if (!access.enabled) return { allowed: false, reason: 'disabled' };
+  if (access.environment === null || !isToolEnvironmentAllowed(access.environment, options.runtimeEnvironment)) {
     return { allowed: false, reason: 'environment' };
   }
-
-  const roles = normaliseRoles(tool.roles) || normaliseRoles((macro as any)?.roles);
-  if (!hasRequiredRole(roles, options.hasAnyRole)) {
+  if (access.roles !== undefined && access.roles.length === 0) return { allowed: false, reason: 'role' };
+  if (!hasRequiredRole(access.roles, options.hasAnyRole)) {
     return { allowed: false, reason: 'role' };
   }
-
   return { allowed: true };
 }
 
@@ -124,18 +182,7 @@ export function evaluateMacroPolicy(
   macro: Partial<MacroComponentDefinition<unknown>>,
   options: ToolPolicyOptions = {},
 ): ToolPolicyVerdict {
-  if ((macro as any).enabled === false) return { allowed: false, reason: 'disabled' };
-
-  const environment = resolveEffectiveToolEnvironment(undefined, macro as any);
-  if (!isToolEnvironmentAllowed(environment, options.runtimeEnvironment)) {
-    return { allowed: false, reason: 'environment' };
-  }
-
-  if (!hasRequiredRole(normaliseRoles((macro as any).roles), options.hasAnyRole)) {
-    return { allowed: false, reason: 'role' };
-  }
-
-  return { allowed: true };
+  return verdictFor(effectiveToolAccess(undefined, macro), options);
 }
 
 /** Filter tools, optionally collecting the names that were dropped and why. */

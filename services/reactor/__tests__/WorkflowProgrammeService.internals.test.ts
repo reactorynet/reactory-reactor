@@ -35,17 +35,33 @@ import WorkflowProgrammeService, {
   mintDispatchId,
   toProgrammeView,
 } from '../WorkflowProgrammeService';
-import { hasAdministrativeRole, isSystemIdentity } from '../identity';
+import { administersClient, hasAdministrativeRole, isSystemIdentity } from '../identity';
 import { InMemoryProgrammeStore } from './support/InMemoryProgrammeStore';
 
 const ownerId = new ObjectId();
 
 let store: InMemoryProgrammeStore;
 let service: WorkflowProgrammeService;
+
+/** Runs `fn` as the reconciler's schedule does: as the system account. */
+const asReconciler = async <T>(fn: () => Promise<T>): Promise<T> => {
+  const previousEmail = process.env.SYSTEM_USER_EMAIL;
+  const previousContext = service.context;
+  process.env.SYSTEM_USER_EMAIL = 'system@example.test';
+  service.context = { ...(previousContext as any), user: { _id: 'system-account', email: 'system@example.test' } } as any;
+  try {
+    return await fn();
+  } finally {
+    service.context = previousContext;
+    if (previousEmail === undefined) delete process.env.SYSTEM_USER_EMAIL;
+    else process.env.SYSTEM_USER_EMAIL = previousEmail;
+  }
+};
 let communicator: { send: any };
 let workflowService: any;
 
 const baseProgramme = (overrides: Record<string, any> = {}): any => ({
+  partnerKey: 'tenant-a',
   programmeId: 'p1',
   name: 'Probe',
   state: 'active',
@@ -72,6 +88,8 @@ beforeEach(() => {
   store = new InMemoryProgrammeStore();
   communicator = { send: jest.fn(async () => ({ success: true })) };
   workflowService = {
+    getWorkflows: jest.fn(async (filter: any) => ({ workflows: [{ nameSpace: filter.nameSpace, name: filter.name, version: filter.version }] })),
+    getRegisteredWorkflowPermissions: jest.fn(async () => ['VIEW', 'EXECUTE']),
     startWorkflow: jest.fn(async () => ({ id: 'child-1' })),
     cancelWorkflowInstance: jest.fn(async () => ({ success: true })),
     getWorkflowHistory: jest.fn(async () => ({ instances: [] })),
@@ -89,7 +107,7 @@ beforeEach(() => {
     },
   } as any;
   service.store = store;
-  service.ownerContextBuilder = jest.fn(async () => undefined) as any;
+  service.ownerContextBuilder = jest.fn(async ({ userId, partnerKey }: any) => ({ ...(service.context as any), partner: { key: partnerKey }, user: { _id: userId, email: 'owner@example.com', roles: ['USER'] } })) as any;
   service.ghVerifier = jest.fn(async () => ({ kind: 'skipped' })) as any;
 });
 
@@ -107,12 +125,12 @@ describe('service construction', () => {
     expect(typeof instance.ghExec).toBe('function');
   });
 
-  it('returns undefined from the default owner-context builder without an email', async () => {
+  it('returns undefined from the default owner-context builder without a user id', async () => {
     const instance = new WorkflowProgrammeService({} as any, service.context as any);
-    await expect(instance.ownerContextBuilder({})).resolves.toBeUndefined();
+    await expect(instance.ownerContextBuilder({} as any)).resolves.toBeUndefined();
   });
 
-  it('asks the real context factory when an email is supplied', async () => {
+  it('asks the real context factory with the owner\'s user id and client key', async () => {
     // Loading the workflow runtime takes longer than a test may run, and it needs a server.
     const runtime = '@reactory/server-modules/reactory-core/workflow/YamlFlow/execution/YamlFlowRuntime';
     const rebuilt = { user: { email: 'owner@example.com' } };
@@ -120,7 +138,7 @@ describe('service construction', () => {
     jest.doMock(runtime, () => ({ __esModule: true, createWorkflowContext }));
     try {
       const instance = new WorkflowProgrammeService({} as any, service.context as any);
-      const identity = { userEmail: 'owner@example.com', partnerKey: 'reactory' };
+      const identity = { userId: 'a00000000000000000000001', partnerKey: 'reactory' };
       await expect(instance.ownerContextBuilder(identity)).resolves.toBe(rebuilt);
       expect(createWorkflowContext).toHaveBeenCalledWith(identity);
     } finally {
@@ -188,7 +206,7 @@ describe('last-resort fallbacks', () => {
     }) as any;
     jest.spyOn(store, 'updateProgramme').mockRejectedValue(new Error('mongo down'));
 
-    const result = await service.reconcile({});
+    const result = await asReconciler(() => service.reconcile({}));
     expect(result.errors).toBe(1);
   });
 
@@ -234,7 +252,7 @@ describe('last-resort fallbacks', () => {
     mockTaskSave.mockRejectedValueOnce(new Error('task store down'));
     store.seed(baseProgramme({ packages: [pkg({ state: 'succeeded', attempt: 1 })] }));
 
-    await service.reconcile({ programmeId: 'p1' });
+    await asReconciler(() => service.reconcile({ programmeId: 'p1' }));
 
     // channel 'none' is logged at error level; with no context logger that means
     // console.error — the only remaining evidence.
@@ -352,21 +370,33 @@ describe('summary and validation corners', () => {
 // ── shared identity predicates ─────────────────────────────────────────────
 
 describe('identity predicates', () => {
-  it('accepts a role through hasRole, the role list, or neither', () => {
+  it('hasAdministrativeRole asks the context\'s role check', () => {
     expect(hasAdministrativeRole({ hasRole: (role: string) => role === 'ADMIN' })).toBe(true);
-    expect(hasAdministrativeRole({ user: { roles: ['developer'] } })).toBe(true);
-    expect(hasAdministrativeRole({ user: { roles: ['USER'] } })).toBe(false);
+    expect(hasAdministrativeRole({ hasRole: () => { throw new Error('no roles'); } })).toBe(false);
     expect(hasAdministrativeRole(undefined)).toBe(false);
   });
 
-  it('treats a throwing hasRole as "not administrative" and still checks the list', () => {
-    const context = {
-      hasRole: () => {
-        throw new Error('no roles');
-      },
-      user: { roles: ['SUPERADMIN'] },
-    };
-    expect(hasAdministrativeRole(context)).toBe(true);
+  it('administersClient accepts a role only through an enabled client-level membership of the caller\'s client, not the user record', () => {
+    const hasAdministrativeRole = administersClient;
+    const partner = { _id: 'client-1', key: 'client-one' };
+    const member = (extra: any) => ({ clientId: 'client-1', roles: ['ADMIN'], enabled: true, ...extra });
+    expect(hasAdministrativeRole({ partner, user: { memberships: [member({})] } })).toBe(true);
+    // Populated references and ObjectIds, as on a server.
+    const { ObjectId } = require('mongodb');
+    const id = new ObjectId();
+    expect(hasAdministrativeRole({ partner: { _id: id, key: 'k' }, user: { memberships: [member({ clientId: { _id: id, key: 'k' } })] } })).toBe(true);
+    expect(hasAdministrativeRole({ partner: { _id: id, key: 'k' }, user: { memberships: [member({ clientId: new ObjectId(String(id)) })] } })).toBe(true);
+    expect(hasAdministrativeRole({ partner: { _id: id, key: 'k' }, user: { memberships: [member({ clientId: { _id: new ObjectId() } })] } })).toBe(false);
+    // A user without memberships: the context's role check would answer from the
+    // record, so the record must not count.
+    expect(hasAdministrativeRole({ partner, user: { roles: ['ADMIN'], memberships: [] }, hasRole: () => true })).toBe(false);
+    expect(hasAdministrativeRole({ partner, user: { roles: ['ADMIN'] }, hasRole: () => true })).toBe(false);
+    expect(hasAdministrativeRole({ partner, user: { memberships: [member({ clientId: 'client-2' })] } })).toBe(false);
+    expect(hasAdministrativeRole({ partner, user: { memberships: [member({ enabled: false })] } })).toBe(false);
+    expect(hasAdministrativeRole({ partner, user: { memberships: [member({ organizationId: 'org-1' })] } })).toBe(false);
+    expect(hasAdministrativeRole({ partner, user: { memberships: [member({ roles: ['USER'] })] } })).toBe(false);
+    expect(hasAdministrativeRole({ user: { memberships: [member({})] } })).toBe(false);
+    expect(hasAdministrativeRole(undefined)).toBe(false);
   });
 
   it('identifies the system account by email or id', () => {

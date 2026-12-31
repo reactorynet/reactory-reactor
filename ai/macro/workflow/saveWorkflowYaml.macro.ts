@@ -1,6 +1,7 @@
 import Reactory from "@reactorynet/reactory-core";
 import { ChatState, Macro, MacroComponentDefinition } from "@reactory/server-modules/reactory-reactor/ai/openai/types/chat";
 import { IReactoryWorkflowService } from "@reactory/server-modules/reactory-core/services/Workflow/types";
+import { WORKFLOW_SAVE_ROLES } from "./workflowDoorRoles";
 
 export interface SaveWorkflowYamlProps {
   nameSpace: string;
@@ -81,7 +82,8 @@ export const SaveWorkflowYamlRegistry: MacroComponentDefinition<typeof saveWorkf
   alias: 'saveWorkflowYaml',
   version: '1.0.0',
   component: saveWorkflowYaml,
-  roles: ['ADMIN', 'DEVELOPER', 'WORKFLOW_ADMIN'],
+  // The roles of the GraphQL saveWorkflowYaml field.
+  roles: [...WORKFLOW_SAVE_ROLES],
   description: `# saveWorkflowYaml
   Persists a raw YAML workflow definition to the Reactory workflow catalog via the ReactoryWorkflowService.
   The service validates identifiers and YAML structure, writes to the correct catalog location, and

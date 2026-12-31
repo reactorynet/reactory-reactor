@@ -29,6 +29,7 @@ jest.mock('@reactory/server-modules/reactory-core/models/Task', () => {
 });
 
 import WorkflowProgrammeService, {
+  ChildLookupUnknown,
   DEFAULT_CHILD_WORKFLOW_ID,
   GH_TIMEOUT_MS,
   WORKFLOW_SERVICE_ID,
@@ -44,6 +45,7 @@ const programme = (overrides: Record<string, any> = {}): any => ({
   name: 'P1',
   state: 'active',
   ownerUserId: String(ownerId),
+  partnerKey: 'tenant-a',
   ownerEmail: 'owner@example.com',
   childWorkflowId: DEFAULT_CHILD_WORKFLOW_ID,
   slaMinutes: 45,
@@ -66,6 +68,8 @@ beforeEach(() => {
     hasRole: () => false,
     getService: (id: string) => (id === WORKFLOW_SERVICE_ID ? workflowService : null),
   } as any;
+  // Children are read as the programme's owner: rebuilt here from the tick's own fakes.
+  service.ownerContextBuilder = jest.fn(async ({ userId, partnerKey }: any) => ({ ...(service.context as any), partner: { key: partnerKey }, user: { _id: userId } })) as any;
   mockTaskSave.mockClear();
 });
 
@@ -93,9 +97,10 @@ describe('findChildByDispatchId', () => {
   it('searches the PACKAGE child workflow id when dispatch used an override', async () => {
     workflowService.getWorkflowHistory.mockResolvedValue({ instances: [] });
 
-    await service.findChildByDispatchId('dispatch-1', programme(), {
+    // No child in the programme yet, so "none" cannot be confirmed: the lookup says so.
+    await expect(service.findChildByDispatchId('dispatch-1', programme(), {
       childWorkflowId: 'core.SpecialPackage@2.0.0',
-    });
+    })).rejects.toThrow(ChildLookupUnknown);
 
     // Searching the programme default would never find this child, so recovery
     // would re-arm and start a second one.
@@ -106,25 +111,49 @@ describe('findChildByDispatchId', () => {
 
   it('falls back to the module default when neither level names a workflow', async () => {
     workflowService.getWorkflowHistory.mockResolvedValue({ instances: [] });
-    await service.findChildByDispatchId('dispatch-1', programme({ childWorkflowId: undefined }));
+    await expect(service.findChildByDispatchId('dispatch-1', programme({ childWorkflowId: undefined }))).rejects.toThrow(ChildLookupUnknown);
     expect((workflowService.getWorkflowHistory.mock.calls[0] as any[])[0]).toEqual({
       workflowDefinitionId: DEFAULT_CHILD_WORKFLOW_ID,
     });
   });
 
-  it('returns undefined when no instance carries the dispatch id', async () => {
+  /** A programme with one child already adopted, which the owner can read and list. */
+  const withKnownChild = () => {
+    workflowService.getWorkflowHistoryById = jest.fn(async () => ({ id: 'known-1', workflowDefinitionId: DEFAULT_CHILD_WORKFLOW_ID }));
+    return programme({ packages: [{ id: 'p0', state: 'running', childInstanceId: 'known-1' }] });
+  };
+
+  it('returns undefined when no instance carries the dispatch id and the owner\'s runs are listable', async () => {
+    workflowService.getWorkflowHistory.mockResolvedValue({ instances: [{ id: 'x', data: {} }, { id: 'known-1', data: {} }] });
+    expect(await service.findChildByDispatchId('missing', withKnownChild())).toBeUndefined();
+  });
+
+  it('cannot tell when no child of the programme confirms that the owner\'s runs are listable', async () => {
     workflowService.getWorkflowHistory.mockResolvedValue({ instances: [{ id: 'x', data: {} }] });
-    expect(await service.findChildByDispatchId('missing', programme())).toBeUndefined();
+    await expect(service.findChildByDispatchId('missing', programme())).rejects.toThrow(ChildLookupUnknown);
   });
 
-  it('returns undefined when the page has no instances at all', async () => {
+  it('cannot tell when the known child is absent from the owner\'s list', async () => {
     workflowService.getWorkflowHistory.mockResolvedValue({});
-    expect(await service.findChildByDispatchId('dispatch-1', programme())).toBeUndefined();
+    await expect(service.findChildByDispatchId('dispatch-1', withKnownChild())).rejects.toThrow(/cannot be listed/);
   });
 
-  it('returns undefined when the workflow service is unavailable', async () => {
+  it('cannot tell when the known child cannot be read by id', async () => {
+    workflowService.getWorkflowHistory.mockResolvedValue({ instances: [] });
+    const p = withKnownChild();
+    workflowService.getWorkflowHistoryById = jest.fn(async () => null);
+    await expect(service.findChildByDispatchId('dispatch-1', p)).rejects.toThrow(ChildLookupUnknown);
+  });
+
+  it('cannot tell when the workflow service is unavailable', async () => {
     service.context = { ...(service.context as any), getService: (): null => null } as any;
-    expect(await service.findChildByDispatchId('dispatch-1', programme())).toBeUndefined();
+    await expect(service.findChildByDispatchId('dispatch-1', programme())).rejects.toThrow(ChildLookupUnknown);
+  });
+
+  it('cannot tell when the dispatch is dated after the clock', async () => {
+    (service as any).clock = () => new Date('2026-01-01T00:00:00Z');
+    await expect(service.findChildByDispatchId('dispatch-1', withKnownChild(), { dispatchedAt: new Date('2026-06-01T00:00:00Z') } as any))
+      .rejects.toThrow(/dated after/);
   });
 
   it('lets a history failure propagate, so the tick can isolate that programme', async () => {

@@ -285,7 +285,11 @@ describe("ReactorConversationService - compaction durability", () => {
       service.validateChatSessionId = jest.fn();
       service.resolveConversationProvider = jest.fn(async () => ({}));
       service.providerService = { getAdapter: jest.fn(async () => ({ adaptResponse: (message: any) => message })) };
-      service.macroService = { getMacro: jest.fn(() => macro) };
+      service.macroService = {
+      getMacro: jest.fn(() => macro),
+      // The access decision is exercised in MacroAccessPaths.unit.test.ts; here it grants.
+      authorizeMacroRun: jest.fn(() => ({ allowed: true, roles: ['USER'], component: macro })),
+    };
       service.updateToolCallStatus = jest.fn(async () => undefined);
       service.chunkingService = { estimateTokenCount: jest.fn(async (text: string) => Math.ceil(text.length / 4)) };
       service.mirrorPersistedAppend = jest.fn(async () => undefined);

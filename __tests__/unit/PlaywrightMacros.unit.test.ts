@@ -448,7 +448,8 @@ describe('Playwright Macros', () => {
       mockPlaywrightSvc.pdf.mockResolvedValue({ base64: '', path: '/tmp/out.pdf' });
       const state = makeState({ vars: { playwrightSessionId: 'sess-1' } });
       await macros.PlaywrightPdf({ path: '/tmp/out.pdf' }, state);
-      expect(mockPlaywrightSvc.pdf).toHaveBeenCalledWith('sess-1', expect.objectContaining({ path: '/tmp/out.pdf' }));
+      // The resolved real path of /tmp/out.pdf is what the tool writes.
+      expect(mockPlaywrightSvc.pdf).toHaveBeenCalledWith('sess-1', expect.objectContaining({ path: require('path').join(require('fs').realpathSync('/tmp'), 'out.pdf') }));
     });
 
     it('returns error result when service throws', async () => {

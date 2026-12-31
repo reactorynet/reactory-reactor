@@ -1122,8 +1122,13 @@ steps:
                 // appear anywhere in this workflow before 1.4.5.
                 // ---------------------------------------------------------------------------
                 const runIn = (cmd, dir) => execSync(cmd, { cwd: dir || cwd, stdio: 'pipe' }).toString().trim();
+                // Every git command that carries the worktree path, a branch, the base or a
+                // commit goes to git as an argument list, not through a shell; `--` ends the
+                // options before a path.
+                const gitIn = (args, dir) => require('child_process').execFileSync('git', args, { cwd: dir || cwd, stdio: 'pipe' }).toString().trim();
                 const tryRunIn = (cmd, dir) => { try { return runIn(cmd, dir); } catch (e) { return ''; } };
-                const isAncestor = (dir, sha, of) => !!sha && !!of && tryRunIn('git merge-base --is-ancestor ' + sha + ' ' + of + ' && echo yes', dir) === 'yes';
+                const tryGitIn = (args, dir) => { try { return gitIn(args, dir); } catch (e) { return ''; } };
+                const isAncestor = (dir, sha, of) => { if (!sha || !of) return false; try { gitIn(['merge-base', '--is-ancestor', sha, of], dir); return true; } catch (e) { return false; } };
 
                 // >>> shared run identity (PROCESS-003, REACTORY-302016408/20261113/2279880544)
                 // Byte-identical in every step that reads or writes `.ai-agent/*.json` - pinned by a
@@ -1271,13 +1276,13 @@ steps:
                   const symbolic = tryRunIn('git symbolic-ref --quiet refs/remotes/origin/HEAD');
                   if (symbolic) {
                     const name = symbolic.replace(/^refs\/remotes\/origin\//, '').trim();
-                    if (name && tryRunIn('git rev-parse --verify --quiet origin/' + name)) {
+                    if (name && tryGitIn(['rev-parse', '--verify', '--quiet', 'origin/' + name])) {
                       return { remote: 'origin', name: name, ref: 'origin/' + name, source: 'symbolic-ref' };
                     }
                   }
                   const candidates = ['main', 'master'];
                   for (let i = 0; i < candidates.length; i += 1) {
-                    if (tryRunIn('git rev-parse --verify --quiet origin/' + candidates[i])) {
+                    if (tryGitIn(['rev-parse', '--verify', '--quiet', 'origin/' + candidates[i]])) {
                       return { remote: 'origin', name: candidates[i], ref: 'origin/' + candidates[i], source: 'fallback-' + candidates[i] };
                     }
                   }
@@ -1302,14 +1307,14 @@ steps:
                 let fetchOk = true;
                 let fetchError = '';
                 try {
-                  runIn('git fetch ' + remoteDefault.remote + ' ' + remoteDefault.name + ' --prune');
+                  gitIn(['fetch', '--prune', '--', remoteDefault.remote, remoteDefault.name]);
                 } catch (e) {
                   fetchOk = false;
                   fetchError = String((e && (e.stderr || e.message)) || e).trim().slice(0, 500);
                 }
 
                 const baseRef = remoteDefault.ref;
-                const baseSha = tryRunIn('git rev-parse ' + baseRef);
+                const baseSha = tryGitIn(['rev-parse', baseRef]);
                 if (!baseSha) {
                   process.stderr.write('Cannot resolve ' + baseRef + ' to a commit after fetching. Refusing to guess a base.\n');
                   process.exit(1);
@@ -1383,16 +1388,16 @@ steps:
                 // ALWAYS an explicit commit-ish. `git worktree add <path> -b <branch>` with no
                 // base is the defect; every invocation below names one.
                 try {
-                  runIn('git worktree add "' + worktreePath + '" -b "' + branch + '" "' + baseRef + '"');
+                  gitIn(['worktree', 'add', '-b', branch, '--', worktreePath, baseRef]);
                 } catch (e) {
                   // The branch may already exist from an earlier run whose worktree was pruned.
                   // Attaching to it blindly would reuse a branch of unknown provenance, so it
                   // must be proven to descend from the base before it is reused.
                   const branchRef = 'refs/heads/' + branch;
-                  if (!tryRunIn('git rev-parse --verify --quiet ' + branchRef)) {
+                  if (!tryGitIn(['rev-parse', '--verify', '--quiet', branchRef])) {
                     fail('Failed to create worktree from ' + baseRef + ':', (e && (e.stderr || e.message)) || e);
                   }
-                  const branchSha = tryRunIn('git rev-parse ' + branchRef);
+                  const branchSha = tryGitIn(['rev-parse', branchRef]);
                   if (!isAncestor(cwd, branchSha, baseSha)) {
                     fail(
                       'Refusing to reuse the existing local branch "' + branch + '" (' + String(branchSha).slice(0, 12) + '):\n' +
@@ -1403,7 +1408,7 @@ steps:
                   }
                   warnings.push('reused the pre-existing local branch "' + branch + '" after validating that it descends from ' + baseRef);
                   try {
-                    runIn('git worktree add "' + worktreePath + '" "' + branch + '"');
+                    gitIn(['worktree', 'add', '--', worktreePath, branch]);
                   } catch (e2) {
                     fail('Failed to create worktree:', (e2 && (e2.stderr || e2.message)) || e2);
                   }

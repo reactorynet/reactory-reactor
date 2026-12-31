@@ -80,13 +80,6 @@ inputs:
     required: false
     default: 25
     description: Maximum number of programmes to reconcile in one tick.
-  staleMs:
-    type: number
-    required: false
-    default: 120000
-    description: >-
-      Age at which a `dispatching` package with no child found by dispatch id is
-      re-armed. Two ticks. Must exceed the child's start latency.
   maxDispatchesPerTick:
     type: number
     required: false
@@ -126,7 +119,6 @@ steps:
       params:
         programmeId: "${input.programmeId}"
         limit: "${input.limit}"
-        staleMs: "${input.staleMs}"
         maxDispatchesPerTick: "${input.maxDispatchesPerTick}"
         maxVerificationsPerTick: "${input.maxVerificationsPerTick}"
 

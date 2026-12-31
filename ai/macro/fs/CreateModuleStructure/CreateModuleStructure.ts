@@ -3,6 +3,16 @@ import pathModule from 'path';
 import { CreateModuleStructureProps } from '../types';
 import { ChatState, Macro, MacroComponentDefinition } from '@reactory/server-modules/reactory-reactor/ai/openai/types/chat';
 import logger from '@reactory/server-core/logging';
+import { guardWritePath } from '../workflowTreeGuard';
+
+/**
+ * The services `createModuleStructure` may ask for file content, by id. A
+ * generator is called as `generate(path)` with the caller's context, so only
+ * services built for that are listed; any other id is refused, as the `svc`
+ * macro refuses methods outside its allow-list. No shipped service is a file
+ * content generator yet, so the list is empty.
+ */
+export const CONTENT_GENERATOR_ALLOW_LIST: readonly string[] = [];
 
 interface ContentGeneratorMap {
   pattern: RegExp;
@@ -34,8 +44,15 @@ export const CreateModuleStructure: Macro<string, CreateModuleStructureProps> = 
     }
   }
   const results: string[] = [];
-  for (const path of fileStructure) {
+  for (const requested of fileStructure) {
     try {
+      // Created exactly at the resolved path that was judged.
+      const guarded = guardWritePath(requested, 'create');
+      if (guarded.ok === false) {
+        results.push(`❌ ${guarded.reason}`);
+        continue;
+      }
+      const path = guarded.path;
       const dirPath = pathModule.dirname(path);
       if (!existsSync(dirPath)) {
         await fs.mkdir(dirPath, { recursive: true });
@@ -45,6 +62,10 @@ export const CreateModuleStructure: Macro<string, CreateModuleStructureProps> = 
       let contentGenerated = false;
       for (const generator of generatorMaps) {
         if (generator.pattern.test(path)) {
+          if (!CONTENT_GENERATOR_ALLOW_LIST.includes(generator.generatorId)) {
+            results.push(`❌ ${generator.generatorId} is not a content generator this tool may call; ${path} was created empty.`);
+            continue;
+          }
           try {
             const generatorFunc = state.context.getService<any>(generator.generatorId);
             if (generatorFunc && typeof generatorFunc.generate === 'function') {
@@ -61,7 +82,7 @@ export const CreateModuleStructure: Macro<string, CreateModuleStructureProps> = 
       await fs.writeFile(path, content, 'utf-8');
       results.push(`✅ Created file: ${path}${contentGenerated ? ' with generated content' : ''}`);
     } catch (err) {
-      logger.error(`Error creating file/directory at ${path}:`, err);
+      logger.error(`Error creating file/directory at ${requested}:`, err);
       results.push(`❌ Error: ${err.message}`);
     }
   }

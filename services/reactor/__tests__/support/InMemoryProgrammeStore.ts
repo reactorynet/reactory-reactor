@@ -120,6 +120,9 @@ export class InMemoryProgrammeStore implements IProgrammeStore {
     if (query.ownerUserId) {
       list = list.filter((doc) => String(doc.ownerUserId) === String(query.ownerUserId));
     }
+    if (query.partnerKey) {
+      list = list.filter((doc) => doc.partnerKey === query.partnerKey);
+    }
     return list.slice(0, Math.max(1, limit)).map((doc) => this.clone(doc));
   }
 

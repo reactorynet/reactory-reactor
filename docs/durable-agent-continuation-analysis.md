@@ -308,6 +308,11 @@ __identity: {
   notes), `createWorkflowContext` falls back to `state.systemContext`. That is a silent fail-open to
   the system user, and it is the actual hazard — not the singleton one.
 
+> **Current rule:** this module rebuilds a person's context from their user id and client key
+> (`AgentContinuationService.buildOwnerContext`, `WorkflowProgrammeService.ownerContext`), treats a
+> failure to build it as a failure, and checks that the context it got belongs to that person, in
+> that client. A record without a client key is not acted on.
+
 **Mitigation (by construction, not convention):**
 
 1. Start `AgentContinuationWorkflow` at **registration** time from the live session context.

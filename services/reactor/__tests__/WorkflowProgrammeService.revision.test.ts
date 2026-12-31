@@ -46,6 +46,21 @@ const minutes = (value: number) => value * 60_000;
 
 let store: InMemoryProgrammeStore;
 let service: WorkflowProgrammeService;
+
+/** Runs `fn` as the reconciler's schedule does: as the system account. */
+const asReconciler = async <T>(fn: () => Promise<T>): Promise<T> => {
+  const previousEmail = process.env.SYSTEM_USER_EMAIL;
+  const previousContext = service.context;
+  process.env.SYSTEM_USER_EMAIL = 'system@example.test';
+  service.context = { ...(previousContext as any), user: { _id: 'system-account', email: 'system@example.test' } } as any;
+  try {
+    return await fn();
+  } finally {
+    service.context = previousContext;
+    if (previousEmail === undefined) delete process.env.SYSTEM_USER_EMAIL;
+    else process.env.SYSTEM_USER_EMAIL = previousEmail;
+  }
+};
 let communicator: { send: any };
 let workflowService: any;
 
@@ -62,6 +77,7 @@ const buildContext = (user: any): any => ({
 });
 
 const baseProgramme = (overrides: Record<string, any> = {}): any => ({
+  partnerKey: 'tenant-a',
   programmeId: 'p1',
   name: 'Probe',
   state: 'active',
@@ -88,6 +104,8 @@ beforeEach(() => {
   store = new InMemoryProgrammeStore();
   communicator = { send: jest.fn(async () => ({ success: true })) };
   workflowService = {
+    getWorkflows: jest.fn(async (filter: any) => ({ workflows: [{ nameSpace: filter.nameSpace, name: filter.name, version: filter.version }] })),
+    getRegisteredWorkflowPermissions: jest.fn(async () => ['VIEW', 'EXECUTE']),
     startWorkflow: jest.fn(async () => ({ id: 'child-1' })),
     cancelWorkflowInstance: jest.fn(async () => ({ success: true })),
     getWorkflowHistory: jest.fn(async () => ({ instances: [] })),
@@ -96,7 +114,7 @@ beforeEach(() => {
   service = Object.create(WorkflowProgrammeService.prototype);
   service.context = buildContext({ _id: ownerId, email: 'owner@example.com', roles: ['USER'] }) as any;
   service.store = store;
-  service.ownerContextBuilder = jest.fn(async () => undefined) as any;
+  service.ownerContextBuilder = jest.fn(async ({ userId, partnerKey }: any) => ({ ...(service.context as any), partner: { key: partnerKey }, user: { _id: userId, email: 'owner@example.com', roles: ['USER'] } })) as any;
   service.ghVerifier = jest.fn(async () => ({ kind: 'skipped' })) as any;
   mockTaskSave.mockClear();
 });
@@ -133,7 +151,7 @@ describe('Q1 — reconcile isolates a throwing programme', () => {
       return undefined;
     }) as any;
 
-    const result = await service.reconcile({});
+    const result = await asReconciler(() => service.reconcile({}));
 
     // The pass survives, and the failure is counted and attributed.
     expect(result.programmes).toBe(2);
@@ -155,13 +173,13 @@ describe('Q1 — reconcile isolates a throwing programme', () => {
 
   it('reports zero errors when every programme ticks cleanly', async () => {
     store.seed(baseProgramme({ packages: [pkg()] }));
-    const result = await service.reconcile({});
+    const result = await asReconciler(() => service.reconcile({}));
     expect(result.errors).toBe(0);
   });
 
   it('still propagates a failure that invalidates the whole pass (the store)', async () => {
     jest.spyOn(store, 'findMany').mockRejectedValue(new Error('mongo unreachable'));
-    await expect(service.reconcile({})).rejects.toThrow('mongo unreachable');
+    await expect(asReconciler(() => service.reconcile({}))).rejects.toThrow('mongo unreachable');
   });
 });
 
@@ -343,6 +361,8 @@ describe('Q5 — abort cancels a dispatching child resolved by dispatch id', () 
       'dispatch-live',
       expect.anything(),
       expect.objectContaining({ id: 'in-flight' }),
+      // As the person aborting the programme.
+      service.context,
     );
     expect(workflowService.cancelWorkflowInstance).toHaveBeenCalledWith('child-never-adopted');
     expect(store.snapshot('p1')!.packages[0].state).toBe('cancelled');

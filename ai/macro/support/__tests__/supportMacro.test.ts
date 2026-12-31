@@ -422,9 +422,12 @@ describe("Support Ticket Macros", () => {
         ])
       );
 
-      expect(getMacro("getSupportTicketComments")).toBe(GetSupportTicketComments);
-      expect(getMacro("getSupportTicketAttachments")).toBe(GetSupportTicketAttachments);
-      expect(getMacro("attachSupportTicketFile")).toBe(AttachSupportTicketFile);
+      // Looked up for a caller who holds the macros' roles (services/reactor/macroAccess.ts).
+      const supportUser = { hasAnyRole: (roles: string[]) => roles.includes("USER") };
+      expect(getMacro("getSupportTicketComments", supportUser)).toBe(GetSupportTicketComments);
+      expect(getMacro("getSupportTicketAttachments", supportUser)).toBe(GetSupportTicketAttachments);
+      expect(getMacro("attachSupportTicketFile", supportUser)).toBe(AttachSupportTicketFile);
+      expect(getMacro("getSupportTicketComments", { hasAnyRole: () => false })).toBeUndefined();
       expect(GetSupportTicketCommentsRegistry.component).toBe(GetSupportTicketComments);
       expect(GetSupportTicketAttachmentsRegistry.component).toBe(GetSupportTicketAttachments);
       expect(AttachSupportTicketFileRegistry.component).toBe(AttachSupportTicketFile);
