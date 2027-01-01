@@ -8719,14 +8719,54 @@ steps:
                               process.exit(1);
                             }
 
+                            // ── The commit ASSERTS the signature it produced ──────────────────────
+                            // REACTORY-302016408/20261231/2928106541. This step reported
+                            // `committed: true` with the SHA and both identities but never asked git
+                            // whether the commit it had just made was signed. A commit that reports
+                            // %G? != G, or whose committer is not the owner of user.signingkey, is
+                            // published as verified:false on GitHub and can never merge into a
+                            // branch that requires signed commits - so the assertion belongs HERE,
+                            // where the commit is made, and not only in the gate two steps later.
+                            // The verdict travels with the commit report so readPublishReadiness
+                            // can block without depending on a separate artefact existing.
+                            const headSha = run('git rev-parse HEAD').trim();
+                            const headSignature = (() => {
+                              try { return run('git log -1 --format=%G?').trim() || '?'; } catch (e) { return '?'; }
+                            })();
+                            const headCommitterEmail = run('git log -1 --format=%ce').trim();
+                            const keyOwner = String(configuredEmail || '').trim().toLowerCase();
+                            // null (not false) when signing is disabled: there is no signature to
+                            // verify and the repository publishes exactly as it did before this.
+                            const verifiable = signingEnabled
+                              ? (headSignature === 'G' && (!keyOwner || headCommitterEmail.toLowerCase() === keyOwner))
+                              : null;
+
                             process.stdout.write(JSON.stringify({
                               committed: true,
-                              sha: run('git rev-parse HEAD').trim(),
+                              sha: headSha,
                               repaired: repaired,
                               // Scratch that something staged is reported, not fatal: the commit is
                               // byte-identical either way (PROCESS-003 A.2).
                               scratchUnstaged: scratchUnstaged,
                               identity: identity,
+                              signature: headSignature,
+                              verifiable: verifiable,
+                              verification: {
+                                signed: signingEnabled,
+                                signature: headSignature,
+                                verifiable: verifiable,
+                                committerEmail: headCommitterEmail,
+                                keyOwner: keyOwner || null,
+                                signingKey: signingKey || null,
+                              },
+                              ...(verifiable === false
+                                ? {
+                                    reason: 'the commit is not verifiably signed',
+                                    error: 'commit ' + headSha.slice(0, 12) + ' reports %G? = ' + headSignature +
+                                      ' (committer ' + headCommitterEmail + ', key owner ' + (keyOwner || 'not configured') +
+                                      ', user.signingkey ' + (signingKey || 'not configured') + ')',
+                                  }
+                                : {}),
                               committer: {
                                 name: run('git log -1 --format=%cn').trim(),
                                 email: run('git log -1 --format=%ce').trim(),
@@ -9007,6 +9047,15 @@ steps:
                               const described = offenders.map((commit) => String(commit.sha || '').slice(0, 40) + ' reports %G? = ' + String(commit.signature || '?') + ' (committer ' + (commit.committerEmail || 'unknown') + ', user.signingkey ' + String(verification.signingKey || 'not configured') + ')');
                               state = 'blocked';
                               detail = 'a signed commit is only verifiable when the committer is the owner of the signing key, and ' + (described.length ? described.join('; ') : String(verification.error || 'a commit ahead of base is not verifiably signed')) + '. Nothing was pushed and no pull request was opened: GitHub would report the commit as verified:false and the merge would be blocked on any signature-protected branch.';
+                            } else if (commit.verifiable === false) {
+                              // The commit step itself reported that the commit it just made is
+                              // not verifiably signed (%G? != G, or a committer that is not the
+                              // owner of the signing key). That verdict needs no second artefact:
+                              // nothing may be pushed in this state.
+                              state = 'blocked';
+                              detail = 'the commit step reported commit ' + String(commit.sha || 'unknown sha').slice(0, 12) +
+                                ' but its signature is not verifiable: ' + String(commit.error || ('%G? = ' + String(commit.signature || '?'))) +
+                                '. Nothing was pushed: GitHub would report the commit as verified:false and the merge would be blocked on any signature-protected branch.';
                             } else if (commitFailed) {
                               // A genuine failed commit. Only this case may tell a human the
                               // work needs recovering: nothing was committed and nothing was
@@ -9333,7 +9382,61 @@ steps:
                               done({ ok: false, error: 'git push failed: ' + detail.slice(0, 1500), branch: branch, remote: remote, state: live.state, stateReason: live.reason || '' });
                             }
 
-                            done({ ok: true, branch: branch, remote: remote, pushed: true, state: live.state, prUrl: live.url || '', prNumber: live.number == null ? null : live.number });
+                            // ── A push is not a publication until origin AGREES ───────────────────
+                            // REACTORY-302016408/20261231/2928106541. `git push` exits 0 and prints
+                            // "Everything up-to-date" when the local ref is BEHIND the remote, and a
+                            // rewritten local history (an unverifiable-commit repair, a reset by the
+                            // commit guard) leaves the two refs silently apart. Publish-readiness
+                            // then said state 'ok' / committed 'true' while origin still pointed at
+                            // the superseded commit, so the signed rewrite was never published and
+                            // the pull request stayed pinned to an unsigned commit.
+                            // Reading the remote ref back is the only evidence that the work is
+                            // actually published, so the result is now asserted, not assumed.
+                            const tryRun = (cmd) => { try { return run(cmd).trim(); } catch (e) { return ''; } };
+                            const head = tryRun('git rev-parse HEAD');
+                            const lsRemote = tryRun('git ls-remote origin refs/heads/' + branch);
+                            const remoteTip = lsRemote ? lsRemote.split(/\s+/)[0] : '';
+                            if (!head || !remoteTip) {
+                              done({
+                                ok: false,
+                                pushed: false,
+                                error: 'the push could not be confirmed: ' + (!head
+                                  ? 'HEAD could not be resolved in ' + wt
+                                  : 'origin/' + branch + ' could not be read with git ls-remote') + '. The branch is NOT known to be published.',
+                                branch: branch,
+                                remote: remote,
+                                head: head,
+                                remoteTip: remoteTip,
+                              });
+                            }
+                            if (remoteTip !== head) {
+                              // Which of the three states is this? The distinction decides
+                              // what a human has to do, so it is named, not guessed at.
+                              const remoteIsAncestor = (() => {
+                                try { run('git merge-base --is-ancestor ' + remoteTip + ' ' + head); return true; } catch (e) { return false; }
+                              })();
+                              const headIsAncestor = remoteIsAncestor ? false : (() => {
+                                try { run('git merge-base --is-ancestor ' + head + ' ' + remoteTip); return true; } catch (e) { return false; }
+                              })();
+                              const mode = remoteIsAncestor ? 'origin-behind' : headIsAncestor ? 'local-behind' : 'rewritten';
+                              const why = remoteIsAncestor
+                                ? 'origin is BEHIND this branch: git push reported success and moved nothing'
+                                : headIsAncestor
+                                  ? 'HEAD is BEHIND origin: this worktree does not carry the published commits, so nothing it holds was published'
+                                  : 'the local history was REWRITTEN: the published tip is not an ancestor of HEAD, so this needs a force-with-lease push (the re-publish repair path owns that)';
+                              done({
+                                ok: false,
+                                pushed: false,
+                                error: 'origin/' + branch + ' is at ' + remoteTip.slice(0, 12) + ' but HEAD is ' + head.slice(0, 12) + ' after the push, so the work is NOT published: ' + why + '. The pull request does not point at this work.',
+                                branch: branch,
+                                remote: remote,
+                                head: head,
+                                remoteTip: remoteTip,
+                                mode: mode,
+                              });
+                            }
+
+                            done({ ok: true, branch: branch, remote: remote, pushed: true, state: live.state, prUrl: live.url || '', prNumber: live.number == null ? null : live.number, head: head, remoteTip: remoteTip });
                         env:
                           WT: ${steps.readWorktreePath.outputs.stdout}
                           BRANCH: ${steps.readBranch.outputs.stdout}
@@ -13001,6 +13104,37 @@ steps:
                                                                               try { execSync('git merge-base --is-ancestor ' + remoteTip + ' ' + head, { cwd: wt, stdio: 'pipe' }); return true; } catch (e) { return false; }
                                                                             })();
 
+                                                                            // ── The re-publish is not done until origin AGREES ───────────────────
+                                                                            // REACTORY-302016408/20261231/2928106541. A re-publish exists to
+                                                                            // replace published commits (an unverifiable-commit repair rewrites
+                                                                            // the tip), so the remote ref is read back and compared with HEAD
+                                                                            // before the step may report success. A force push that was refused,
+                                                                            // or that raced another writer, must NEVER read as published: the
+                                                                            // pull request would keep pointing at the commit being replaced.
+                                                                            const confirmPublished = (mode, extra) => {
+                                                                              const after = String(tryRun('git ls-remote origin refs/heads/' + branch) || '').trim();
+                                                                              const remoteAfter = after ? after.split(/\s+/)[0] : '';
+                                                                              if (remoteAfter !== head) {
+                                                                                done(Object.assign({
+                                                                                  ok: false,
+                                                                                  mode: mode,
+                                                                                  error: 'origin/' + branch + ' is at ' + (remoteAfter ? remoteAfter.slice(0, 12) : 'nothing') + ' but HEAD is ' + head.slice(0, 12) + ' after the re-publish, so the publication is NOT confirmed and the pull request still points at the superseded commit.',
+                                                                                  branch: branch,
+                                                                                  remoteTip: remoteTip,
+                                                                                  remoteTipAfter: remoteAfter,
+                                                                                  head: head,
+                                                                                }, extra || {}));
+                                                                              }
+                                                                              done(Object.assign({
+                                                                                ok: true,
+                                                                                mode: mode,
+                                                                                branch: branch,
+                                                                                remoteTip: remoteTip,
+                                                                                remoteTipAfter: remoteAfter,
+                                                                                head: head,
+                                                                              }, extra || {}));
+                                                                            };
+
                                                                             if (isAncestor) {
                                                                               try {
                                                                                 run('git push origin "' + branch + '"');
@@ -13008,7 +13142,7 @@ steps:
                                                                                 const detail = [e && e.stderr ? String(e.stderr).trim() : '', e && e.message ? e.message : String(e)].filter(Boolean).join(' | ');
                                                                                 done({ ok: false, error: 'git push failed: ' + detail.slice(0, 1500), branch: branch, mode: 'fast-forward', remoteTip: remoteTip, head: head });
                                                                               }
-                                                                              done({ ok: true, mode: 'fast-forward', branch: branch, remoteTip: remoteTip, head: head });
+                                                                              confirmPublished('fast-forward', {});
                                                                             }
 
                                                                             if (!repairBase) {
@@ -13048,7 +13182,7 @@ steps:
                                                                               const detail = [e && e.stderr ? String(e.stderr).trim() : '', e && e.message ? e.message : String(e)].filter(Boolean).join(' | ');
                                                                               done({ ok: false, mode: 'repair-rewrite', error: 'git push (repair rewrite) failed: ' + detail.slice(0, 1500), branch: branch, remoteTip: remoteTip, head: head });
                                                                             }
-                                                                            done({ ok: true, mode: 'repair-rewrite', branch: branch, remoteTip: remoteTip, head: head, observedTip: observedTip, rewritten: true });
+                                                                            confirmPublished('repair-rewrite', { observedTip: observedTip, rewritten: true });
                                                                         env:
                                                                           WT: ${steps.readWorktreePath.outputs.stdout}
                                                                           BRANCH: ${steps.readBranch.outputs.stdout}
@@ -16470,12 +16604,24 @@ steps:
                   if (!text || text === 'undefined' || text === 'null' || text.indexOf(TOK) !== -1) return '';
                   return text;
                 };
+                const runStatus = read(process.env.RUN_STATUS).toLowerCase();
+                const prState = read(process.env.PR_STATE).toLowerCase();
                 // Only a run that reached the publish path is reported complete.
+                // A run that PARKED with its pull request open is not a failure: the
+                // work is published and a human has to merge it, and reporting
+                // 'failed' during that window settled a package whose pull request
+                // had already merged (REACTORY-302016408). Report it as 'blocked' so
+                // the reconciler verifies the merge with gh instead of failing the
+                // package and blocking every dependent.
                 // Anything else is a failure: never tell the reconciler that work
                 // landed when the run halted, was rejected, or never published.
-                process.stdout.write(read(process.env.RUN_STATUS).toLowerCase() === 'completed' ? 'completed' : 'failed');
+                const parked = (runStatus === 'blocked' || runStatus === 'blocked_needs_human' || runStatus === 'awaiting_human') &&
+                  (prState === 'open' || prState === 'merged');
+                const status = runStatus === 'completed' ? 'completed' : parked ? 'blocked' : 'failed';
+                process.stdout.write(status);
             env:
               RUN_STATUS: ${variables.runStatus}
+              PR_STATE: ${variables.prState}
             failOnError: false
             output:
               captureStdout: true
@@ -16491,16 +16637,24 @@ steps:
               - |
                 const TOK = '$' + '{';
                 const raw = String(process.env.PR_URL || '').trim();
-                const status = String(process.env.RUN_STATUS || '').trim().toLowerCase();
+                const runStatus = String(process.env.RUN_STATUS || '').trim().toLowerCase();
+                const prState = String(process.env.PR_STATE || '').trim().toLowerCase();
                 const usable = !!raw && raw !== 'undefined' && raw !== 'null' && raw.indexOf(TOK) === -1;
                 // A completed run with no PR reports `completed` WITHOUT a prUrl:
                 // there is genuinely nothing to merge, which is the reconciler's
-                // "no merge to wait for" branch. Never invent a prUrl, and never
-                // attach one to a run that did not complete.
-                process.stdout.write(status === 'completed' && usable && /\/pull\/\d+/.test(raw) ? raw : '');
+                // "no merge to wait for" branch. Never invent a prUrl.
+                // The url IS reported for a run that PARKED with a pull request that
+                // exists (open, or already merged): the reconciler cannot verify a
+                // merge it has no url for, and that is why a parked package was
+                // settled failed instead of being verified.
+                const parked = (runStatus === 'blocked' || runStatus === 'blocked_needs_human' || runStatus === 'awaiting_human') &&
+                  (prState === 'open' || prState === 'merged');
+                const reportable = runStatus === 'completed' || parked;
+                process.stdout.write(reportable && usable && /\/pull\/\d+/.test(raw) ? raw : '');
             env:
               PR_URL: ${steps.readPrUrl.outputs.stdout}
               RUN_STATUS: ${variables.runStatus}
+              PR_STATE: ${variables.prState}
             failOnError: false
             output:
               captureStdout: true
@@ -16530,11 +16684,16 @@ steps:
                   const prState = read(process.env.PR_STATE, 'unknown');
                   const where = ref ? ' for ' + ref : '';
                   const reason = read(process.env.REASON, '');
+                  const prStateText = prState.toLowerCase();
+                  const parked = (status === 'blocked' || status === 'blocked_needs_human' || status === 'awaiting_human') &&
+                    (prStateText === 'open' || prStateText === 'merged');
                   process.stdout.write(
                     'ProcessAIWorkItem run' + where + " ended with runStatus '" + status + "'" +
                     ' (review verdict ' + verdict + ' after ' + cycles + ' cycle(s),' +
-                    ' pull request state ' + prState + (reason ? ', halt reason ' + reason : '') + '). No merged pull request was' +
-                    ' reported, so the package did not succeed.',
+                    ' pull request state ' + prState + (reason ? ', halt reason ' + reason : '') + '). ' +
+                    (parked
+                      ? 'The run parked awaiting a human merge: the programme verifies the pull request and the package succeeds once it is merged.'
+                      : 'No merged pull request was reported, so the package did not succeed.'),
                   );
                 }
             env:

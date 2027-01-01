@@ -229,6 +229,51 @@ extend type Query {
   programmes(state: String, limit: Int): [ReactorWorkflowProgramme!]!
 }
 
+"""
+The outcome of a revive (`rearmProgrammePackage`).
+
+A refusal is data, not an error: `rearmed: false` carries the `code` and `reason`
+("the pull request is open", "not the owner", "no merge evidence"). A successful
+revive names the audit entry it was recorded under.
+"""
+type ReactorProgrammeRearmResult {
+  """True only when the package was revived."""
+  ok: Boolean!
+
+  """True only when the package was revived."""
+  rearmed: Boolean!
+
+  programmeId: String
+  packageId: String
+
+  """The package state after the call (`succeeded` when it was revived)."""
+  state: String
+
+  """The programme state after the call (a settled programme is `active` again)."""
+  programmeState: String
+
+  """The merge commit the revive was recorded against."""
+  mergedSha: String
+
+  """`operator` when the SHA was supplied, `gh` when GitHub was read for it."""
+  evidence: String
+
+  """Dependents that were blocked on this package and are runnable again."""
+  reopened: [String!]!
+
+  """Why the call was refused, when it was."""
+  reason: String
+
+  """Machine-readable refusal code, when the call was refused."""
+  code: String
+
+  """ISO-8601 time of the audit entry written on the programme."""
+  auditedAt: String
+
+  """The person the revive is recorded against."""
+  auditedByEmail: String
+}
+
 extend type Mutation {
   """
   Create a programme. The calling user becomes the owner, and the system account is
@@ -253,4 +298,19 @@ extend type Mutation {
   left alone. Owner or administrator only; the system account is refused.
   """
   abortProgramme(programmeId: String!, reason: String): ReactorProgrammeControlResult!
+
+  """
+  Revive a `failed`/`blocked` package whose pull request was merged AFTER the verdict
+  (a merge race). Pass the merge `mergedSha`, or a package that carries a
+  `prUrl` for GitHub to read. The programme is reopened, the dependents this
+  package had blocked are re-opened, and the revive is audited on the programme.
+  Owner or administrator only; the system account is refused.
+  """
+  rearmProgrammePackage(
+    programmeId: String!
+    packageId: String!
+    mergedSha: String
+    prUrl: String
+    reason: String
+  ): ReactorProgrammeRearmResult!
 }

@@ -56,6 +56,38 @@ committer" — it sets both — which is why the identity travels as environment
    to `.ai-agent/commit-verification.json`. Nothing is pushed. With signing disabled the step is a
    no-op.
 
+### D4 — the commit asserts its signature, and the push asserts the ref
+
+REACTORY-302016408/20261231/2928106541 (PR #146). The gate above verifies every commit
+BEFORE the push, and it was not enough on its own, because the unsigned commit did not
+come from `commitChanges`: the engineer session committed it with
+`-c commit.gpgsign=false` and pushed it itself. `commitChanges` then reported
+`committed: true` without ever asking git whether the commit it just made was signed,
+`git push` reported success without saying which commit the remote ended up at, and the
+result was a pull request pinned to an unsigned commit while the publish path said
+`state: ok` / `committed: true`. The local branch was later rewritten into a correctly
+signed commit that was never published, and nothing noticed that either.
+
+Two assertions close that hole:
+
+1. **`commitChanges` (and `republishCommit`, same script) asserts `%G?`.** After the
+   commit it reads `git log -1 --format=%G?` and the committer e-mail, and reports
+   `signature`, `verifiable` and a `verification` block with the commit. When
+   `commit.gpgsign` is enabled and the commit is not verifiably signed (`%G?` != `G`, or
+   a committer that is not `user.email`, the key owner), the report carries the reason
+   and `readPublishReadiness` blocks on `verifiable === false` — without needing
+   `commit-verification.json` to exist. With signing disabled the verdict is `null`
+   (not `false`) and an unsigned repository publishes exactly as before.
+2. **`pushBranch` (and `republishPush`) reads the remote ref back.** `git push` exits 0
+   when the remote does not actually move (a mirror, a protection layer, a concurrent
+   writer), so the step now compares `git ls-remote origin refs/heads/<branch>` with
+   `git rev-parse HEAD` and refuses to report a publication that is not one. A mismatch
+   names which of the three states it found: `origin-behind` (the push moved nothing),
+   `local-behind` (this worktree does not carry the published commits) or `rewritten`
+   (the published tip is not an ancestor of HEAD, so only a force-with-lease push — the
+   re-publish repair path — may publish it). `republishPush` reports `remoteTipAfter`,
+   the ref read back after the force push.
+
 ### Version 1.4.8 is a deliberate IN-PLACE hotfix
 
 > The in-place window closed with the 1.4.9 coordinated bump

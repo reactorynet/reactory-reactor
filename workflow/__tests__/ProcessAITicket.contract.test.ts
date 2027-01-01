@@ -1274,6 +1274,45 @@ describe('core.ProcessAITicket signed-commit contracts (PROCESS-001)', () => {
     expect(byId('publishBlockHalt').config!.failOnError).toBe(true);
   });
 
+  it('asserts the signature it made and the ref it published', () => {
+    // REACTORY-302016408/20261231/2928106541. An unsigned commit reached the remote
+    // and the local branch was then rewritten (engineer-commit guard -> signed
+    // re-commit) without anything noticing: publish-readiness said state 'ok' /
+    // committed 'true' while origin still pointed at the superseded commit, and
+    // 'git push' reports success without moving a ref when the local branch is
+    // behind. Two assertions close that hole.
+
+    // (a) The engineer-session commit path asserts the signature it just produced.
+    const commit = String(byId('commitChanges').config!.args[1]);
+    expect(commit).toContain('git log -1 --format=%G?');
+    expect(commit).toContain('const verifiable = signingEnabled');
+    expect(commit).toContain('headCommitterEmail.toLowerCase() === keyOwner');
+    expect(commit).toContain('verifiable: verifiable');
+    expect(commit).toContain("'the commit is not verifiably signed'");
+    // The shared anchor means the re-publish asserts it too.
+    expect(String(byId('republishCommit').config!.args[1])).toBe(commit);
+
+    // ...and the readiness gate blocks on that verdict without needing the
+    // verification artefact to exist.
+    const readiness = String(byId('readPublishReadiness').config!.args[1]);
+    expect(readiness).toContain('commit.verifiable === false');
+    expect(readiness).toContain('its signature is not verifiable');
+
+    // (b) The push is not a publication until origin agrees with HEAD.
+    const push = String(byId('pushBranch').config!.args[1]);
+    expect(push).toContain("git ls-remote origin refs/heads/' + branch");
+    expect(push).toContain('remoteTip !== head');
+    expect(push).toContain('so the work is NOT published');
+    expect(push).toContain('is NOT known to be published');
+    // A rewritten local branch is named as such, because that is the state that
+    // pinned the pull request to the unsigned commit.
+    expect(push).toContain('the local history was REWRITTEN');
+    // Three named states, because each needs a different repair by a human.
+    expect(push).toContain("const mode = remoteIsAncestor ? 'origin-behind' : headIsAncestor ? 'local-behind' : 'rewritten'");
+    // The re-publish path asserts it as well, in both of its success modes.
+    expect(String(byId('republishPush').config!.args[1])).toContain('remoteTipAfter');
+  });
+
   it('declares the coordinated-bump version 1.4.10', () => {
     // A coordinated bump: the body, the
     // registry (workflow/index.ts) and the programme child id (DEFAULT_CHILD_WORKFLOW_ID)
@@ -1410,7 +1449,12 @@ describe('core.ProcessAITicket revision integrity and post-publication loop (PRO
     // ancestor. The unconditional fast-forward rule made the repair dead code.
     const push = scriptOf('republishPush');
     expect(push).toContain("const repairBase = String(process.env.REPAIR_BASE || '').trim()");
-    expect(push).toContain("done({ ok: true, mode: 'fast-forward'");
+    // Every success branch now goes through confirmPublished, which reads the remote
+    // ref back (git ls-remote) and compares it with HEAD before the step may report
+    // success: a re-publish that pushed nothing must never read as published.
+    expect(push).toContain('const confirmPublished');
+    expect(push).toContain("confirmPublished('fast-forward'");
+    expect(push).toContain("confirmPublished('repair-rewrite'");
     expect(push).toContain("mode: 'rewrite-refused'");
     expect(push).toContain("mode: 'repair-rewrite'");
     // The lease names the tip the observation saw, and the push is refused when

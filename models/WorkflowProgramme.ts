@@ -39,9 +39,13 @@ export type ProgrammeState = 'active' | 'paused' | 'aborted' | 'completed' | 'fa
  * `running`     — child instance adopted (`childInstanceId` set).
  * `succeeded`   — terminal success (push-reported merge SHA, verified merge, or no
  *                 merge to wait for).
- * `failed`      — terminal failure; a human is required.
+ * `failed`      — terminal failure; a human is required. A human may still REVIVE
+ *                 it with `rearmPackage` when the pull request was merged after
+ *                 the verdict; the revive is audited (`rearms`).
  * `cancelled`   — terminal after an abort.
  * `blocked`     — terminal: a dependency failed/cancelled, so this can never run.
+ *                 Re-opened automatically once that dependency succeeds (a revive
+ *                 of the dependency makes the verdict true again).
  */
 export type PackageState =
   | 'pending'
@@ -104,14 +108,53 @@ export interface IProgrammePackage {
   /** Child-reported outcome (push). */
   prUrl?: string;
   mergedSha?: string;
+  /**
+   * The last status the child pushed. `awaiting_merge` is the one value the
+   * reconciler itself assigns: the child CLAIMED success and produced a pull
+   * request whose merge has not been seen. Every other value (`blocked`,
+   * `failed`) means the child did NOT claim success, which is what decides
+   * whether an `open` pull request is evidence of life (a claim awaiting a
+   * human merge) or a disputed verdict that must run out its budget — see
+   * `WorkflowProgrammeService.observePackages`.
+   */
   status?: string;
-  /** Where the terminal verdict came from. `push` is cheapest and preferred. */
-  outcomeSource?: 'push' | 'gh' | 'reconciler';
+  /**
+   * Where the terminal verdict came from. `push` is cheapest and preferred.
+   * `operator` records a human revive (`rearmPackage`) of a package that the
+   * reconciler had already settled as failed — never inferred, always audited.
+   */
+  outcomeSource?: 'push' | 'gh' | 'reconciler' | 'operator';
   verifiedAt?: Date;
   lastVerificationError?: string;
+  /**
+   * `gh` verifications that found the pull request still OPEN for a package whose
+   * child did NOT claim success. Bounded: a parked run that nobody merges must fail
+   * rather than hold a programme open forever, and a package that is genuinely
+   * failed must not shell out to `gh` on every tick for the rest of its life.
+   */
+  mergeVerifications?: number;
 
   lastError?: string;
   notes?: string;
+}
+
+/** One audited operator revive of a package that was terminal. */
+export interface IProgrammeRearm {
+  at: Date;
+  packageId: string;
+  /** The package state the revive overrode (`failed` | `blocked`). */
+  fromState: string;
+  /** The programme state the revive overrode (`failed` | `completed` | `aborted`). */
+  fromProgrammeState: string;
+  /** Who asked for it. */
+  byUserId: string;
+  byEmail?: string;
+  reason?: string;
+  /** The evidence: the merge commit that made the revive truthful. */
+  mergedSha?: string;
+  prUrl?: string;
+  /** `operator` when the SHA was supplied, `gh` when it was verified with GitHub. */
+  evidence: 'operator' | 'gh';
 }
 
 export interface IWorkflowProgramme {
@@ -164,6 +207,16 @@ export interface IWorkflowProgramme {
   abortReason?: string;
 
   completedAt?: Date;
+
+  /**
+   * Audit trail of operator revives (`WorkflowProgrammeService.rearmPackage`).
+   *
+   * Append-only: a revive is a human overriding a terminal verdict, so the record
+   * of who did it, when, why, and on what evidence (`mergedSha`) is kept on the
+   * programme rather than only in a log line.
+   */
+  rearms?: IProgrammeRearm[];
+
   /** Programme-level notification evidence (completion / failure / abort). */
   notifiedAt?: Date;
   notifiedEvent?: 'completed' | 'failed' | 'aborted';
@@ -208,9 +261,10 @@ const PackageSchema = new Schema(
     prUrl: String,
     mergedSha: String,
     status: String,
-    outcomeSource: { type: String, enum: ['push', 'gh', 'reconciler'] },
+    outcomeSource: { type: String, enum: ['push', 'gh', 'reconciler', 'operator'] },
     verifiedAt: Date,
     lastVerificationError: String,
+    mergeVerifications: { type: Number, default: 0 },
 
     lastError: String,
     notes: String,
@@ -262,6 +316,26 @@ const WorkflowProgrammeSchema = new Schema<IWorkflowProgrammeDocument>(
     abortReason: String,
 
     completedAt: Date,
+    rearms: {
+      type: [
+        new Schema(
+          {
+            at: Date,
+            packageId: String,
+            fromState: String,
+            fromProgrammeState: String,
+            byUserId: String,
+            byEmail: String,
+            reason: String,
+            mergedSha: String,
+            prUrl: String,
+            evidence: { type: String, enum: ['operator', 'gh'] },
+          },
+          { _id: false, strict: true },
+        ),
+      ],
+      default: [],
+    },
     notifiedAt: Date,
     notifiedEvent: { type: String, enum: ['completed', 'failed', 'aborted'] },
     notificationChannel: { type: String, enum: ['communicator', 'task', 'communicator+task', 'none'] },

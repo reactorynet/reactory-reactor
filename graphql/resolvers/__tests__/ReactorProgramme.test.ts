@@ -23,6 +23,7 @@ import ReactorProgrammeResolver, {
   PROGRAMME_SERVICE_ID as RESOLVER_SERVICE_ID,
   toControlResult,
   toProgrammeShape,
+  toRearmResult,
 } from '../ReactorProgramme';
 import { PROGRAMME_SERVICE_ID as MACRO_SERVICE_ID } from '../../../ai/macro/runtime/programmeMacro.macro';
 
@@ -119,6 +120,35 @@ describe('ReactorProgramme schema', () => {
     expect(mutation('pauseProgramme')).toBeDefined();
     expect(mutation('resumeProgramme')).toBeDefined();
     expect(mutation('abortProgramme')).toBeDefined();
+  });
+
+  it('declares the revive mutation and its documented arguments', () => {
+    // REACTORY-302016408: a package whose pull request merged after the verdict can
+    // be revived in place instead of rebuilding the programme.
+    expect(mutation('rearmProgrammePackage')).toBeDefined();
+    const field = operationOf('Mutation', 'rearmProgrammePackage')!;
+    expect((field.arguments || []).map((argument) => argument.name.value)).toEqual([
+      'programmeId',
+      'packageId',
+      'mergedSha',
+      'prUrl',
+      'reason',
+    ]);
+    expect(fieldsOf('ReactorProgrammeRearmResult')).toEqual(
+      expect.arrayContaining([
+        'ok',
+        'rearmed',
+        'state',
+        'programmeState',
+        'mergedSha',
+        'evidence',
+        'reopened',
+        'reason',
+        'code',
+        'auditedAt',
+        'auditedByEmail',
+      ]),
+    );
   });
 
   it('binds the documented arguments for each operation', () => {
@@ -331,6 +361,65 @@ describe('programme mutations', () => {
     },
   );
 
+  it('rearmProgrammePackage delegates the evidence and shapes the revive', async () => {
+    const rearmPackage = jest.fn(async () => ({
+      rearmed: true,
+      programmeId: PROGRAMME_ID,
+      packageId: 'wp-01',
+      state: 'succeeded',
+      programmeState: 'active',
+      mergedSha: 'be8fd5f8',
+      evidence: 'operator',
+      reopened: ['wp-02'],
+      audit: { at: '2026-12-31T15:10:00.000Z', byEmail: 'owner@example.com' },
+    }));
+
+    const result = await mutation('rearmProgrammePackage')(
+      {},
+      {
+        programmeId: PROGRAMME_ID,
+        packageId: 'wp-01',
+        mergedSha: 'be8fd5f8',
+        reason: 'PR #294 merged before the programme settled',
+      },
+      makeContext({ rearmPackage }),
+    );
+
+    expect(rearmPackage).toHaveBeenCalledWith({
+      programmeId: PROGRAMME_ID,
+      packageId: 'wp-01',
+      mergedSha: 'be8fd5f8',
+      prUrl: undefined,
+      reason: 'PR #294 merged before the programme settled',
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      rearmed: true,
+      state: 'succeeded',
+      programmeState: 'active',
+      mergedSha: 'be8fd5f8',
+      evidence: 'operator',
+      reopened: ['wp-02'],
+      auditedByEmail: 'owner@example.com',
+    });
+  });
+
+  it('shapes a refused revive as data, with the code and the reason', () => {
+    expect(
+      toRearmResult({
+        rearmed: false,
+        code: 'not_merged',
+        reason: 'Refusing to revive "wp-01": the pull request is open.',
+      }),
+    ).toMatchObject({
+      ok: false,
+      rearmed: false,
+      code: 'not_merged',
+      reason: 'Refusing to revive "wp-01": the pull request is open.',
+      reopened: [],
+    });
+  });
+
   it('shapes a refusal as data (ok false + code), so a client can report why', () => {
     expect(
       toControlResult({
@@ -394,6 +483,32 @@ describe('programme control refuses the system identity', () => {
       ).rejects.toThrow(/Authentication required/);
     },
   );
+
+  it('rearmProgrammePackage refuses the system account and never calls the service', async () => {
+    const rearmPackage = jest.fn(async () => ({ rearmed: true }));
+
+    await expect(
+      mutation('rearmProgrammePackage')(
+        {},
+        { programmeId: PROGRAMME_ID, packageId: 'wp-01', mergedSha: 'be8fd5f8' },
+        makeContext({ rearmPackage }, systemUser),
+      ),
+    ).rejects.toThrow(/system account cannot pause, resume or abort/);
+
+    expect(rearmPackage).not.toHaveBeenCalled();
+  });
+
+  it('rearmProgrammePackage requires a signed-in user', async () => {
+    const rearmPackage = jest.fn();
+
+    await expect(
+      mutation('rearmProgrammePackage')(
+        {},
+        { programmeId: PROGRAMME_ID, packageId: 'wp-01', mergedSha: 'be8fd5f8' },
+        makeContext({ rearmPackage }, null),
+      ),
+    ).rejects.toThrow(/Authentication required/);
+  });
 
   it('a NON-system ADMIN detail is not refused by the resolver (the service decides)', async () => {
     // The resolver's gate is "is this the system account", not "is this an admin".
