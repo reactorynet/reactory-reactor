@@ -25,6 +25,7 @@ import { get, template } from "lodash";
 import { RecordNotFoundError } from "@reactory/server-core/exceptions";
 import { ChatCompletionMessage } from "openai/resources/chat/completions/completions";
 import { v4 } from "uuid";
+import { decideMacroRun } from "../../../../services/reactor/macroAccess";
 export const SYSTEM_INITIALIZER_MESSAGE: any = {
   role: "system",
   content: fs.readFileSync(require.resolve('@reactory/server-modules/reactory-reactor/ai/macro/macros.md'), 'utf-8').toString(),
@@ -357,7 +358,12 @@ async function executeToolCall(
   state: ChatState
 ): Promise<string> {
   try {
-    const macro = (await (macroDefinition).component) as Macro<unknown>;
+    // The session's copy only says which macro the model meant. What runs, and
+    // whether it may run for this user, is decided from the registry.
+    // Decided on the tool the model called, so a tool's own roles and configuration apply.
+    const decision = decideMacroRun(MacroRegistry, toolName, state?.context, { kind: 'tool' });
+    if (decision.allowed === false) return decision.message;
+    const macro = decision.component as Macro<unknown>;
     let response: any = "";
     
     if (args.args && Array.isArray(args.args)) {

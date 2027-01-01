@@ -1,6 +1,7 @@
 import Reactory from "@reactorynet/reactory-core";
 import { ChatState, Macro, MacroComponentDefinition } from "@reactory/server-modules/reactory-reactor/ai/openai/types/chat";
 import { IReactoryWorkflowService, IPaginationInput } from "@reactory/server-modules/reactory-core/services/Workflow/types";
+import { WORKFLOW_OPERATIONS_ROLES } from "./workflowDoorRoles";
 
 export interface ListWorkflowSchedulesProps {
   workflowId?: string;
@@ -82,7 +83,8 @@ export const ListWorkflowSchedulesRegistry: MacroComponentDefinition<typeof list
   alias: 'listWorkflowSchedules',
   version: '1.0.0',
   component: listWorkflowSchedules,
-  roles: ['ADMIN', 'DEVELOPER', 'WORKFLOW_ADMIN', 'WORKFLOW_OPERATOR'],
+  // The roles of the GraphQL workflowSchedules / workflowSchedule fields.
+  roles: [...WORKFLOW_OPERATIONS_ROLES],
   description: `# listWorkflowSchedules
   Lists workflow schedules from the Reactory Workflow Engine.
   Can retrieve a single schedule by ID, schedules for a specific workflow, filter by namespace/name/version,

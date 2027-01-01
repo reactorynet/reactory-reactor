@@ -1162,12 +1162,8 @@ class ReactorProjectServiceImpl implements ReactorProjectService {
     chatSessionId?: string;
   }): Promise<any> {
     const workflowService = this.context.getService('core.ReactoryWorkflowService@1.0.0') as any;
-    if (!workflowService) {
+    if (!workflowService || typeof workflowService.startWorkflow !== 'function') {
       throw new Error('core.ReactoryWorkflowService@1.0.0 is not available in the context');
-    }
-
-    if (!workflowService.workflowRunner || !workflowService.workflowRunner.isInitialized()) {
-      await workflowService.onStartup();
     }
 
     const fqn = 'reactor.CatalogProjectFolder@1.0.0';
@@ -1182,8 +1178,10 @@ class ReactorProjectServiceImpl implements ReactorProjectService {
       chatSessionId: params.chatSessionId,
     };
 
-    const result = await workflowService.workflowRunner.startWorkflow(fqn, '1.0.0', inputs, this.context);
-    return result;
+    // The workflow service's start path, as the caller: it checks that they may
+    // start the workflow and stamps who the run acts as. Returns the run id.
+    const instance = await workflowService.startWorkflow(fqn, { input: inputs });
+    return instance?.id || instance?.instanceId;
   }
 
   async enqueueCatalog(
@@ -1200,7 +1198,7 @@ class ReactorProjectServiceImpl implements ReactorProjectService {
     // Idempotency: if already running and not forceFull, return existing jobId
     if (project.indexingJobId && !opts.forceFull) {
       const existingStatus = await this.getCatalogJobStatus(project.indexingJobId);
-      if (existingStatus.status === 'RUNNING' || existingStatus.status === 'PENDING') {
+      if (existingStatus?.status === 'RUNNING' || existingStatus?.status === 'PENDING') {
         return {
           jobId: project.indexingJobId,
           message: 'Catalog job already running for project',
@@ -1225,21 +1223,11 @@ class ReactorProjectServiceImpl implements ReactorProjectService {
       runId,
     };
 
-    if (workflowService) {
-      if (workflowService.workflowRunner && !workflowService.workflowRunner.isInitialized()) {
-        try {
-          await workflowService.onStartup();
-        } catch {
-          // ignore
-        }
-      }
-
-      if (workflowService.workflowRunner) {
-        jobId = await workflowService.workflowRunner.startWorkflow(fqn, '1.0.0', inputs, this.context);
-      } else if (typeof workflowService.startWorkflow === 'function') {
-        const instance = await workflowService.startWorkflow(fqn, { input: inputs });
-        jobId = instance?.id || instance?.instanceId;
-      }
+    // Started through the workflow service's start path as the caller, never the
+    // runner: the service checks that they may start it and stamps the run.
+    if (workflowService && typeof workflowService.startWorkflow === 'function') {
+      const instance = await workflowService.startWorkflow(fqn, { input: inputs });
+      jobId = instance?.id || instance?.instanceId;
     }
 
     if (!jobId) {
@@ -1496,7 +1484,13 @@ class ReactorProjectServiceImpl implements ReactorProjectService {
     return { enqueued };
   }
 
-  async getCatalogJobStatus(jobId: string): Promise<ReactorCatalogJobStatus> {
+  /**
+   * The status of a catalog job, which is a workflow run. Read through the
+   * workflow service with the caller's context, so it answers only for a run the
+   * caller may read (its starter, workflow administrators and operators of its
+   * client, platform roles). Any other id, and an unknown one, is `null`: not found.
+   */
+  async getCatalogJobStatus(jobId: string): Promise<ReactorCatalogJobStatus | null> {
     if (!jobId) {
       return {
         jobId: '',
@@ -1508,28 +1502,16 @@ class ReactorProjectServiceImpl implements ReactorProjectService {
 
     const workflowService = this.context.getService<any>('core.ReactoryWorkflowService@1.0.0');
     let instance: any = null;
-
-    if (workflowService?.workflowRunner) {
-      instance = workflowService.workflowRunner.getWorkflowInstance(jobId);
-      if (!instance && workflowService.workflowRunner.getLifecycleManager) {
-        instance = workflowService.workflowRunner.getLifecycleManager().getWorkflowInstance(jobId);
-      }
-    }
-    if (!instance && workflowService?.getWorkflowInstance) {
+    if (workflowService && typeof workflowService.getWorkflowInstance === 'function') {
       try {
         instance = await workflowService.getWorkflowInstance(jobId);
       } catch {
-        // not found
+        // Unknown, or a run the caller may not read: the service answers both alike.
+        instance = null;
       }
     }
 
-    if (!instance) {
-      return {
-        jobId,
-        status: 'COMPLETE',
-        message: `Workflow instance ${jobId} not in active memory`,
-      };
-    }
+    if (!instance) return null;
 
     let status: 'PENDING' | 'RUNNING' | 'COMPLETE' | 'FAILED' = 'RUNNING';
     const rawStatus = typeof instance.status === 'string' ? instance.status.toUpperCase() : instance.status;

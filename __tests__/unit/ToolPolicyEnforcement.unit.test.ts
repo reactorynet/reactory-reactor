@@ -130,9 +130,18 @@ describe('ReactorMacroService — list / get / execute enforcement', () => {
     };
     const service = new ReactorMacroService({} as any, context);
     service.addMacro(macro('secure', [tool('secure_tool', { roles: ['ADMIN'] })], { roles: ['ADMIN'] }) as any);
-    service.addMacro(macro('open', [tool('open_tool')]) as any);
+    service.addMacro(macro('open', [tool('open_tool')], { roles: ['USER'] }) as any);
+    service.addMacro(macro('unlocked', [tool('unlocked_tool')]) as any);
     return { service, context };
   };
+
+  it('a macro that declares no roles is neither listed nor run, for anyone', async () => {
+    const { service } = makeService(['USER', 'ADMIN']);
+    expect(service.listMacros().some((m: any) => m.name === 'unlocked')).toBe(false);
+    expect(service.getMacro('unlocked')).toBeUndefined();
+    await expect(service.executeTool('unlocked_tool', {}, { context: { hasAnyRole: () => true } } as any))
+      .rejects.toThrow(/declares no roles/);
+  });
 
   it('listMacros omits a role-gated macro for a caller without the role', () => {
     const { service } = makeService(['USER']);
@@ -233,3 +242,200 @@ describe('ReactorChat state projectors', () => {
     expect(asUser.map((m: any) => m.name)).toEqual(['open']);
   });
 });
+
+describe('the tool configuration file is a filter', () => {
+  const { resolveToolOverride, applyToolOverride, applyMacroOverride } = require('../../ai/tools/tool-config');
+  const code = { type: 'function', function: { name: 'x' }, enabled: false, environment: 'LOCAL', safeForAutoExecution: false, modes: ['prompt'], roles: ['ADMIN'] };
+  const fromFile = (entry: any) => resolveToolOverride('x', 'tool', { tools: { x: entry }, macros: {} }, {});
+
+  it('keeps access fields from the file apart from the database layer', () => {
+    const file = { tools: { shell: { roles: ['USER'], environment: 'LOCAL', description: 'from file' } }, macros: {} };
+    expect(resolveToolOverride('shell', 'tool', file, {})).toEqual({ description: 'from file', fileFilter: { roles: ['USER'], environment: 'LOCAL' } });
+    expect(resolveToolOverride('shell', 'tool', file, { 'tool:shell': { roles: ['ADMIN'] } }))
+      .toEqual({ description: 'from file', roles: ['ADMIN'], fileFilter: { roles: ['USER'], environment: 'LOCAL' } });
+  });
+
+  it('cannot enable, allow auto execution, add modes or clear roles', () => {
+    const next = applyToolOverride(code, fromFile({ enabled: true, environment: 'BOTH', safeForAutoExecution: true, modes: ['auto', 'prompt'], roles: [] }));
+    expect(next.enabled).toBe(false);
+    expect(next.environment).toBe('LOCAL');
+    expect(next.safeForAutoExecution).toBe(false);
+    expect(next.modes).toEqual(['prompt']);
+    expect(next.roles).toEqual(['ADMIN']);
+  });
+
+  it('can disable and narrow', () => {
+    const open = { type: 'function', function: { name: 'x' }, modes: ['auto', 'prompt'], safeForAutoExecution: true };
+    const next = applyToolOverride(open, fromFile({ enabled: false, environment: 'CLOUD', modes: ['prompt'], safeForAutoExecution: false }));
+    expect(next.enabled).toBe(false);
+    expect(next.fileFilter.environment).toBe('CLOUD');
+    expect(next.modes).toEqual(['prompt']);
+    expect(next.safeForAutoExecution).toBe(false);
+  });
+
+  it('never produces an empty modes list: no mode left turns the tool off', () => {
+    const next = applyToolOverride({ ...code, enabled: true }, fromFile({ modes: ['auto'] }));
+    expect(next.modes).toEqual(['prompt']);
+    expect(next.enabled).toBe(false);
+    // An empty list from any source is ignored.
+    expect(resolveToolOverride('x', 'tool', { tools: {}, macros: {} }, {})).toBeUndefined();
+    const { sanitiseToolOverride } = require('../../ai/tools/tool-config');
+    expect(sanitiseToolOverride({ modes: [] }, 'x').override.modes).toBeUndefined();
+  });
+
+  it('the administrator\'s configuration (database) may widen; the file may not', () => {
+    const next = applyToolOverride(code, resolveToolOverride('x', 'tool', { tools: {}, macros: {} }, { 'tool:x': { enabled: true } }));
+    expect(next.enabled).toBe(true);
+    const macro = applyMacroOverride({ name: 'm', enabled: false }, resolveToolOverride('m', 'macro', { tools: {}, macros: { m: { enabled: true } } }, {}));
+    expect(macro.enabled).toBe(false);
+  });
+});
+
+describe('ToolConfigService readability', () => {
+  const ToolConfigService = require('../../services/reactor/ToolConfigService').default;
+  const { resolveToolConfig } = require('../../services/reactor/macroAccess');
+  const fresh = (read: () => Promise<any>) => {
+    const service: any = Object.create(ToolConfigService.prototype);
+    service.fileOverrides = { tools: {}, macros: {} };
+    service.databaseOverrides = {};
+    service.fileWarnings = [];
+    service.databaseWarnings = [];
+    service.lastYamlStatAt = Date.now();
+    service.databaseReadOk = false;
+    service.readSequence = 0;
+    service.appliedSequence = 0;
+    service.context = { warn: jest.fn(), error: jest.fn(), log: jest.fn() };
+    service.readDatabaseOverrides = jest.fn(read);
+    return service;
+  };
+
+  it('a save reads after its write: a read in flight from before it neither answers it nor overwrites it later', async () => {
+    let finishOld: (value: any) => void = () => undefined;
+    const reads = [
+      () => new Promise((resolve) => { finishOld = resolve; }),
+      async () => ({ overrides: { 'tool:x': { roles: ['ADMIN'] } }, ok: true, warnings: [] }),
+    ];
+    const service = fresh(async () => undefined);
+    service.readDatabaseOverrides = jest.fn(() => reads.shift()!());
+    service.loadFileLayer = jest.fn();
+    const inFlight = service.refreshDatabase();
+    await service.refresh();
+    expect(service.readDatabaseOverrides).toHaveBeenCalledTimes(2);
+    expect(service.getDatabaseOverrides()).toEqual({ 'tool:x': { roles: ['ADMIN'] } });
+    finishOld({ overrides: {}, ok: true, warnings: [] });
+    await inFlight;
+    expect(service.getDatabaseOverrides()).toEqual({ 'tool:x': { roles: ['ADMIN'] } });
+    service.stopRefreshTimer();
+  });
+
+  it('a read that never settles fails after the timeout, is logged, and the next read starts afresh', async () => {
+    jest.useFakeTimers();
+    try {
+      const service = fresh(() => new Promise(() => undefined));
+      const first = service.refreshDatabase();
+      await jest.advanceTimersByTimeAsync(10_000);
+      await expect(first).resolves.toBe(false);
+      expect(service.context.error).toHaveBeenCalled();
+      service.readDatabaseOverrides = jest.fn(async () => ({ overrides: {}, ok: true, warnings: [] }));
+      await expect(service.refreshDatabase()).resolves.toBe(true);
+      expect(service.readDatabaseOverrides).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('is not readable before the first database read; the first decision waits for it', async () => {
+    const service = fresh(async () => ({ overrides: { 'tool:x': { enabled: false } }, ok: true, warnings: [] }));
+    expect(service.isReadable()).toBe(false);
+    expect(resolveToolConfig({ getService: () => service }).ok).toBe(false);
+    await expect(service.whenReadable(1000)).resolves.toBe(true);
+    expect(service.isReadable()).toBe(true);
+    expect(service.getDatabaseOverrides()).toEqual({ 'tool:x': { enabled: false } });
+  });
+
+  it('a failed first read refuses; a failed later read keeps the last good layer and refuses nothing', async () => {
+    let ok = false;
+    const service = fresh(async () => (ok
+      ? { overrides: { 'tool:x': { enabled: false } }, ok: true, warnings: [] }
+      : { overrides: {}, ok: false, warnings: [] }));
+    await expect(service.whenReadable(1000)).resolves.toBe(false);
+    ok = true;
+    await service.refreshDatabase();
+    ok = false;
+    await service.refreshDatabase();
+    expect(service.isReadable()).toBe(true);
+    expect(service.getDatabaseOverrides()).toEqual({ 'tool:x': { enabled: false } });
+    expect(service.getStoreInfo().databaseDegraded).toBe(true);
+  });
+
+  it('an instance that never ran onStartup starts its own timer and first read when it is used', async () => {
+    const service = fresh(async () => ({ overrides: { 'tool:x': { enabled: false } }, ok: true, warnings: [] }));
+    expect(service.refreshTimer).toBeUndefined();
+    expect(service.isReadable()).toBe(false);
+    expect(service.refreshTimer).toBeDefined();
+    expect(service.readDatabaseOverrides).toHaveBeenCalledTimes(1);
+    await service.whenReadable(1000);
+    expect(service.isReadable()).toBe(true);
+    expect(service.readDatabaseOverrides).toHaveBeenCalledTimes(1);
+    service.stopRefreshTimer();
+  });
+
+  it('the first decision waits at most the bound', async () => {
+    const service = fresh(() => new Promise(() => undefined));
+    const started = Date.now();
+    await expect(service.whenReadable(50)).resolves.toBe(false);
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it('refreshes the database layer on a timer that does not hold the process open', async () => {
+    jest.useFakeTimers();
+    try {
+      const service = fresh(async () => ({ overrides: {}, ok: true, warnings: [] }));
+      service.startRefreshTimer();
+      expect(service.refreshTimer?.hasRef?.()).toBe(false);
+      for (let tick = 0; tick < 3; tick += 1) await jest.advanceTimersByTimeAsync(15_000);
+      expect(service.readDatabaseOverrides).toHaveBeenCalledTimes(3);
+      service.stopRefreshTimer();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('a file that cannot be parsed keeps the last good layer and refuses nothing; warnings stay bounded', () => {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tool-config-'));
+    const file = path.join(dir, 'tools.yaml');
+    const previous = process.env.REACTOR_TOOL_CONFIG_PATH;
+    process.env.REACTOR_TOOL_CONFIG_PATH = file;
+    try {
+      const service = fresh(async () => ({ overrides: {}, ok: true, warnings: [] }));
+      service.databaseReadOk = true;
+      fs.writeFileSync(file, 'tools:\n  x:\n    enabled: false\n');
+      service.loadFileLayer();
+      expect(service.getFileOverrides().tools.x).toEqual({ enabled: false });
+      fs.writeFileSync(file, 'tools: [unclosed\n');
+      service.loadFileLayer();
+      expect(service.getFileOverrides().tools.x).toEqual({ enabled: false });
+      expect(service.isReadable()).toBe(true);
+      expect(service.getStoreInfo().warnings.join(' ')).toMatch(/last good file layer/);
+      // A field of the wrong type and unknown keys are shown, the rest applies.
+      const many = Array.from({ length: 200 }, (_, n) => `unknown${n}: 1`).join('\n');
+      fs.writeFileSync(file, `${many}\ntools:\n  x:\n    enabled: "no"\n    category: c\n`);
+      service.loadFileLayer();
+      // The warning is logged when it is stored, once.
+      expect(service.context.warn).toHaveBeenCalledWith(expect.stringMatching(/warning\(s\)/), null, 'reactor.ToolConfigService');
+      const logged = service.context.warn.mock.calls.length;
+      service.loadFileLayer();
+      expect(service.context.warn.mock.calls.length).toBe(logged);
+      expect(service.getFileOverrides().tools.x).toEqual({ category: 'c' });
+      expect(service.isReadable()).toBe(true);
+      expect(service.getStoreInfo().warnings.length).toBeLessThanOrEqual(50);
+    } finally {
+      if (previous === undefined) delete process.env.REACTOR_TOOL_CONFIG_PATH; else process.env.REACTOR_TOOL_CONFIG_PATH = previous;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+

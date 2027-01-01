@@ -2,6 +2,7 @@ import { promises as fs } from 'fs';
 import { MakeDirectoryProps } from '../types';
 import { ChatState, Macro, MacroComponentDefinition } from '@reactory/server-modules/reactory-reactor/ai/openai/types/chat';
 import logger from '@reactory/server-core/logging';
+import { guardWritePath } from '../workflowTreeGuard';
 
 export const MakeDirectory: Macro<string, MakeDirectoryProps> = async (
   props: MakeDirectoryProps,
@@ -11,7 +12,13 @@ export const MakeDirectory: Macro<string, MakeDirectoryProps> = async (
   const { paths } = props;
   for(const path of paths) {
     try {
-      await fs.mkdir(path.trim(), { recursive: true });
+      // Created exactly at the resolved path that was judged: no folder on the way.
+      const guarded = guardWritePath(typeof path === 'string' ? path.trim() : path, 'create the directory');
+      if (guarded.ok === false) {
+        response += `❗ ${path}: ${guarded.reason}\n`;
+        continue;
+      }
+      await fs.mkdir(guarded.path, { recursive: true });
       response += `✅ ${path}\n`;
     } catch (err) {
       logger.error(`Error creating directory ${path}:`, err);

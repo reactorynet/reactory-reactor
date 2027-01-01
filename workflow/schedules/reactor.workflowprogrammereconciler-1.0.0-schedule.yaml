@@ -55,6 +55,5 @@ timeout: 300
 maxConcurrent: 1
 properties:
   limit: 25
-  staleMs: 120000
   maxDispatchesPerTick: 4
   maxVerificationsPerTick: 3

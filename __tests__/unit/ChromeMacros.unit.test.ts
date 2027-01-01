@@ -547,15 +547,38 @@ describe('Chrome Macros', () => {
   });
 
   describe('chrome_screenshot', () => {
-    it('saves the png to the persona workspace and returns its path', async () => {
+    const stateInClient = (userId: string, clientKey: string) => {
+      const state: any = makeState();
+      state.context.user = { _id: userId };
+      state.context.partner = { key: clientKey };
+      return state;
+    };
+
+    it('saves the png in the caller\'s own folder (client and user) and returns its path', async () => {
       mockSession.screenshot.mockResolvedValue({ data: Buffer.from('fakepng').toString('base64'), format: 'png', bytes: 7 });
 
-      const result = await macros.ChromeScreenshot({ format: 'png' }, makeState());
+      const result = await macros.ChromeScreenshot({ format: 'png' }, stateInClient('u1', 'client-a'));
 
       expect(result.success).toBe(true);
       expect(mockSession.screenshot).toHaveBeenCalledWith({ format: 'png', quality: undefined, fullPage: false });
-      expect((result.data as any).path).toMatch(/chrome_screenshot_\d+\.png$/);
+      expect((result.data as any).path).toMatch(/chrome[\\/]client-a[\\/]u1[\\/]chrome_screenshot_\d+\.png$/);
       expect((result.data as any).format).toBe('png');
+    });
+
+    it('keeps a named screenshot in the caller\'s folder, with the format\'s extension', async () => {
+      mockSession.screenshot.mockResolvedValue({ data: Buffer.from('fakepng').toString('base64'), format: 'png', bytes: 7 });
+
+      const mine: any = await macros.ChromeScreenshot({ format: 'png', path: '/elsewhere/shot.txt' } as any, stateInClient('u1', 'client-a'));
+      const theirs: any = await macros.ChromeScreenshot({ format: 'png', path: 'shot' } as any, stateInClient('u2', 'client-a'));
+
+      expect(mine.data.path).toMatch(/chrome[\\/]client-a[\\/]u1[\\/]shot\.png$/);
+      expect(theirs.data.path).toMatch(/chrome[\\/]client-a[\\/]u2[\\/]shot\.png$/);
+    });
+
+    it('refuses without a signed-in user in a client', async () => {
+      mockSession.screenshot.mockResolvedValue({ data: Buffer.from('fakepng').toString('base64'), format: 'png', bytes: 7 });
+      const result: any = await macros.ChromeScreenshot({ format: 'png' }, makeState());
+      expect(result.success).toBe(false);
     });
   });
 

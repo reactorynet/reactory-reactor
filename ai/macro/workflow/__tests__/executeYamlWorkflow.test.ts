@@ -1,6 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import yaml from 'js-yaml';
 
 import { executeYamlWorkflow, ExecuteYamlWorkflowRegistry } from '../executeYaml.macro';
 import { listWorkflowInstances, ListWorkflowInstancesRegistry } from '../listWorkflowInstances.macro';
@@ -151,8 +152,22 @@ interface HarnessOptions {
  *   `status` is the hardcoded fallback constant the real service returns;
  * - `getWorkflowHistoryById` resolves that id to a persisted record (status 0 / Pending).
  */
+/**
+ * The probe workflow as the server already holds it. The tool starts only registered
+ * workflows (it never loads a file into the runner), so this is the default registry;
+ * a test about an unregistered workflow passes `registered: []`.
+ */
+const registeredProbe = (): RegisteredWorkflow => ({
+  nameSpace: 'core',
+  name: 'HumanApprovalProbe',
+  version: '1.0.0',
+  workflowType: 'YAML',
+  location: '/reactory-data/workflows/catalog/core/HumanApprovalProbe/1.0.0/HumanApprovalProbe.yaml',
+  props: yaml.load(APPROVAL_WORKFLOW_YAML),
+});
+
 const createHarness = (options: HarnessOptions = {}) => {
-  const registry: RegisteredWorkflow[] = [...(options.registered ?? [])];
+  const registry: RegisteredWorkflow[] = [...(options.registered ?? [registeredProbe()])];
   const catalog = new Map<string, any>(Object.entries(options.catalog ?? {}));
   const instances = new Map<string, { workflowId: string; version?: string; input: any; usedLocation?: string }>();
   let counter = 0;
@@ -183,6 +198,15 @@ const createHarness = (options: HarnessOptions = {}) => {
   const service: any = {
     workflowRunner: runner,
     onStartup: jest.fn().mockResolvedValue(undefined),
+    // The service's own lookup by full id: the registry entry, or "not found" (an unknown
+    // workflow and one the caller may not view are answered alike).
+    // The `workflows` query: the entries matching the exact filter (an unknown workflow
+    // and one the caller may not view are both absent).
+    getWorkflows: jest.fn(async (filter: any) => ({
+      workflows: registry
+        .filter((w) => w.nameSpace === filter?.nameSpace && w.name === filter?.name && w.version === filter?.version)
+        .map((w) => ({ ...w, status: 'ACTIVE' })),
+    })),
     validateWorkflowDefinition: jest.fn(async () => {
       if (options.validationError) throw options.validationError;
       return options.validation ?? { isValid: true };
@@ -258,6 +282,8 @@ const createHarness = (options: HarnessOptions = {}) => {
 
   const context: any = {
     log: jest.fn(),
+    // A workflow administrator: register: true needs ADMIN or WORKFLOW_ADMIN.
+    hasAnyRole: jest.fn((roles: string[]) => roles.includes('WORKFLOW_ADMIN')),
     getService: jest.fn((id: string) =>
       id === 'core.ReactoryWorkflowService@1.0.0' ? service : null
     ),
@@ -396,7 +422,7 @@ describe('executeYamlWorkflow dispatch result (D1/D3/B1)', () => {
     expect(dispatched).not.toHaveProperty('instanceStatus');
   });
 
-  it('uses the same { input } envelope in the runner fallback (N6)', async () => {
+  it('never falls back to the runner when the service cannot start workflows', async () => {
     const filePath = writeWorkflowFile(APPROVAL_WORKFLOW_YAML);
     const { service, state, context } = createHarness({ serviceStartWorkflow: false });
 
@@ -406,16 +432,9 @@ describe('executeYamlWorkflow dispatch result (D1/D3/B1)', () => {
       context
     );
 
-    expect(result.success).toBe(true);
-    expect(result.instanceId).toBe('runner-instance-1');
-    expect(result.definitionSource).toBe('file');
-    // Both branches must unwrap to the same depth when a workflow input is itself named `input`.
-    expect(service.workflowRunner.startWorkflow).toHaveBeenCalledWith(
-      'core.HumanApprovalProbe@1.0.0',
-      '1.0.0',
-      { input: { input: { nested: true } } },
-      context
-    );
+    expect(result.success).toBe(false);
+    expect(result.status).toBe('failed');
+    expect(service.workflowRunner.startWorkflow).not.toHaveBeenCalled();
   });
 
   it('reports dispatched_unconfirmed — not failed — when no instance id comes back (B2)', async () => {
@@ -626,18 +645,18 @@ describe('executeYamlWorkflow catalog integrity (D4/N4/N5)', () => {
 });
 
 describe('executeYamlWorkflow definition provenance (B1/C5)', () => {
-  it('registers the file and reports definitionSource "file" for an unregistered FQN', async () => {
+  it('refuses an unregistered FQN without register: true, and never loads the file into the runner', async () => {
     const filePath = writeWorkflowFile(APPROVAL_WORKFLOW_YAML);
-    const { runner, registry, instances, state, context } = createHarness();
+    const { service, runner, registry, state, context } = createHarness({ registered: [] });
 
     const result: any = await executeYamlWorkflow({ filePath }, state, context);
 
-    expect(result.definitionSource).toBe('file');
-    expect(result).not.toHaveProperty('warning');
-    expect(runner.registerWorkflow).toHaveBeenCalledTimes(1);
-    expect(registry).toHaveLength(1);
-    expect(registry[0].location).toBe(filePath);
-    expect(instances.get(result.instanceId)?.usedLocation).toBe(filePath);
+    expect(result.success).toBe(false);
+    expect(result.status).toBe('failed');
+    expect(result.error).toMatch(/not a registered workflow you can run/);
+    expect(runner.registerWorkflow).not.toHaveBeenCalled();
+    expect(registry).toHaveLength(0);
+    expect(service.startWorkflow).not.toHaveBeenCalled();
   });
 
   it('stays "file" and silent when the same unchanged file is run again (C5)', async () => {
@@ -653,8 +672,8 @@ describe('executeYamlWorkflow definition provenance (B1/C5)', () => {
     // on the run where the file really had changed.
     expect(second).not.toHaveProperty('warning');
     expect(second.definitionStale).toBe(false);
-    // No dead append on the repeat call.
-    expect(runner.registerWorkflow).toHaveBeenCalledTimes(1);
+    // The tool never registers anything in the runner itself.
+    expect(runner.registerWorkflow).not.toHaveBeenCalled();
     expect(registry).toHaveLength(1);
   });
 
@@ -720,16 +739,34 @@ describe('executeYamlWorkflow definition provenance (B1/C5)', () => {
     expect(afterFirstBurst).toBeLessThanOrEqual(3);
   });
 
-  it('falls back to "file" when the runner has no getWorkflowByName', async () => {
+  it('refuses a registered workflow the service will not show the caller', async () => {
     const filePath = writeWorkflowFile(APPROVAL_WORKFLOW_YAML);
-    const { runner, state, context } = createHarness({ runnerLookup: false });
+    const { service, runner, state, context } = createHarness();
+    // The service answers a workflow the caller may not view exactly like an unknown one.
+    service.getWorkflows.mockResolvedValue({ workflows: [] });
 
     const result: any = await executeYamlWorkflow({ filePath }, state, context);
 
-    expect(result.success).toBe(true);
-    expect(result.definitionSource).toBe('file');
-    expect(result.definitionStale).toBe(false);
-    expect(runner.registerWorkflow).toHaveBeenCalledTimes(1);
+    expect(result.success).toBe(false);
+    expect(service.startWorkflow).not.toHaveBeenCalled();
+    expect(runner.registerWorkflow).not.toHaveBeenCalled();
+    expect(runner.startWorkflow).not.toHaveBeenCalled();
+  });
+});
+
+describe('executeYamlWorkflow register: true needs the save door\'s roles', () => {
+  it('refuses register: true for a caller without ADMIN or WORKFLOW_ADMIN, and writes nothing', async () => {
+    const filePath = writeWorkflowFile(APPROVAL_WORKFLOW_YAML);
+    const { service, catalog, state, context } = createHarness({ registered: [] });
+    context.hasAnyRole.mockImplementation((roles: string[]) => roles.includes('DEVELOPER'));
+
+    const result: any = await executeYamlWorkflow({ filePath, register: true }, state, context);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/ADMIN, WORKFLOW_ADMIN/);
+    expect(service.saveWorkflowDefinition).not.toHaveBeenCalled();
+    expect(service.startWorkflow).not.toHaveBeenCalled();
+    expect(catalog.size).toBe(0);
   });
 });
 

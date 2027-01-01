@@ -112,13 +112,9 @@ export interface IProgrammeMacroProps {
   notes?: string;
 
   // ── tick (IReconcileInput) ────────────────────────────────────────────────
-  staleMs?: number;
-  leaseMs?: number;
   maxDispatchesPerTick?: number;
   maxVerificationsPerTick?: number;
   verificationIntervalMs?: number;
-  /** ISO date-time or Date; pins the tick's clock (used by tests and replays). */
-  now?: string | Date;
 }
 
 /** The `{ success: false, error }` envelope for a surface that could not run. */
@@ -234,12 +230,9 @@ export const ProgrammeMacro: Macro<unknown, IProgrammeMacroProps> = async (
         return await service.reconcile({
           programmeId: props.programmeId,
           limit: props.limit,
-          staleMs: props.staleMs,
-          leaseMs: props.leaseMs,
           maxDispatchesPerTick: props.maxDispatchesPerTick,
           maxVerificationsPerTick: props.maxVerificationsPerTick,
           verificationIntervalMs: props.verificationIntervalMs,
-          now: props.now,
         } as IReconcileInput);
 
       default:
@@ -281,7 +274,9 @@ reads and controls programmes; it never runs the decision logic itself.
 
 ## Actions
 - **create** – create a programme from \`name\` + \`packages\` (id, title, dependsOn, input, notes).
-  \`programmeId\` is minted when omitted. \`childWorkflowId\` defaults to the ProcessAITicket child.
+  \`programmeId\` is minted when omitted. \`childWorkflowId\` defaults to the ProcessAITicket child;
+  it must be a full \`nameSpace.name@version\` id of a workflow you may run, and every child is
+  started as you, through the workflow service, so a workflow you may not run is refused.
 - **get**    – read one programme by \`programmeId\`
 - **list**   – list programmes, optionally filtered by \`state\` and bounded by \`limit\`
 - **pause**  – stop NEW dispatch; running children are left completely untouched
@@ -368,7 +363,7 @@ The service's result is returned unchanged (\`created\`, \`found\`, \`programmes
             description: { type: 'string', description: 'Free-text description (create).' },
             childWorkflowId: {
               type: 'string',
-              description: 'Child workflow id (create). Defaults to the ProcessAITicket child.',
+              description: 'Child workflow id as nameSpace.name@version (create); must be a workflow you may run. Defaults to the ProcessAITicket child.',
             },
             childInputDefaults: {
               type: 'object',
@@ -427,15 +422,12 @@ The service's result is returned unchanged (\`created\`, \`found\`, \`programmes
             },
             error: { type: 'string', description: 'Failure text (report).' },
             notes: { type: 'string', description: 'Free-text notes (report).' },
-            staleMs: { type: 'number', description: 'Tick: a dispatching package older than this is re-armed.' },
-            leaseMs: { type: 'number', description: 'Tick: lease length.' },
             maxDispatchesPerTick: { type: 'number', description: 'Tick: children started per programme.' },
             maxVerificationsPerTick: { type: 'number', description: 'Tick: external gh verifications per programme.' },
             verificationIntervalMs: {
               type: 'number',
               description: 'Tick: minimum gap between two gh verifications of one package.',
             },
-            now: { type: 'string', description: 'Tick: ISO date-time used as the tick clock.' },
           },
           required: ['action'],
         },

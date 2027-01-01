@@ -81,6 +81,8 @@ beforeEach(() => {
   store = new InMemoryProgrammeStore();
   communicator = { send: jest.fn(async () => ({ success: true })) };
   workflowService = {
+    getWorkflows: jest.fn(async (filter: any) => ({ workflows: [{ nameSpace: filter.nameSpace, name: filter.name, version: filter.version }] })),
+    getRegisteredWorkflowPermissions: jest.fn(async () => ['VIEW', 'EXECUTE']),
     startWorkflow: jest.fn(async () => ({ id: 'child-1' })),
     cancelWorkflowInstance: jest.fn(async () => ({ success: true })),
     getWorkflowHistory: jest.fn(async () => ({ instances: [] })),
@@ -94,7 +96,7 @@ beforeEach(() => {
   context = buildContext({ _id: ownerId, email: 'owner@example.com', roles: ['USER'] });
   service.context = context;
   service.store = store;
-  service.ownerContextBuilder = jest.fn(async () => undefined) as any;
+  service.ownerContextBuilder = jest.fn(async ({ userId, partnerKey }: any) => ({ ...(service.context as any), partner: { key: partnerKey }, user: { _id: userId, email: 'owner@example.com', roles: ['USER'] } })) as any;
   service.ghVerifier = jest.fn(async () => ({ kind: 'skipped' })) as any;
 
   mockTaskSave.mockClear();
@@ -388,6 +390,7 @@ describe('programme macro behaviour (real service)', () => {
       name: 'Running',
       state: 'active',
       ownerUserId: String(ownerId),
+      partnerKey: 'tenant-a',
       ownerEmail: 'owner@example.com',
       childWorkflowId: DEFAULT_CHILD_WORKFLOW_ID,
       packages: [
@@ -442,6 +445,7 @@ describe('programme macro behaviour (real service)', () => {
       name: 'Abort',
       state: 'active',
       ownerUserId: String(ownerId),
+      partnerKey: 'tenant-a',
       ownerEmail: 'owner@example.com',
       childWorkflowId: DEFAULT_CHILD_WORKFLOW_ID,
       packages: [

@@ -6,6 +6,7 @@ import { MacroErrorCode } from '../../errors';
 import { digestPayload, describeDigest, summarisePayload } from '../payloadSummary';
 import { ChatState, Macro, MacroComponentDefinition } from '@reactory/server-modules/reactory-reactor/ai/openai/types/chat';
 import logger from '@reactory/server-core/logging';
+import { guardWritePath } from '../workflowTreeGuard';
 
 const execFileAsync = promisify(execFile);
 const CONTENT_BLOCK_REGEX = /(```?.+?)\n([\s\S]+?)\n```/g;
@@ -88,7 +89,18 @@ export const WriteFile: Macro<WriteFileResult, WriteFileProps> = async (
   }
 
   try {
-    const targetPath = path.trim();
+    // The path written is exactly the resolved path that was judged.
+    const guarded = guardWritePath(typeof path === 'string' ? path.trim() : path, 'write');
+    if (guarded.ok === false) {
+      return {
+        success: false,
+        error: guarded.reason,
+        errorCode: MacroErrorCode.IO_PERMISSION_DENIED,
+        tool: 'writeFile',
+        params: resultParams
+      };
+    }
+    const targetPath = guarded.path;
     const fileExisted = existsSync(targetPath);
     let finalContent = content;
     let operationType = 'write';

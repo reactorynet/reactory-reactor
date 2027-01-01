@@ -87,10 +87,14 @@ input. If the tick crashes between "start" and "adopt the instance id", the next
 finds the child by that exact value in the child's workflow history (`data.inputs.dispatchId`)
 and adopts it.
 
-A `startWorkflow` that **threw** is deliberately left in `dispatching`, not re-armed:
-the call may still have created a child. The `dispatchId` lookup is the only recovery
-that cannot duplicate. A `dispatching` package with **no** child found, older than
-`staleMs`, is re-armed; that is the only path that retries.
+A start that made no child is an attempt: it failed before it reached the workflow
+service, or the service refused it. Such a package is re-armed and tried again up to
+`maxAttempts`, then fails with the error. A `startWorkflow` that **threw** otherwise
+is left in `dispatching`, not re-armed: the call may still have created a child. The
+`dispatchId` lookup is the only recovery that cannot duplicate. A `dispatching`
+package with **no** child found, older than `staleMs`, where the owner's runs are
+confirmed listable, is re-armed and counts towards `maxAttempts`; when the reconciler
+cannot tell, the package waits for a person.
 
 ### 3. Push, then verify
 
@@ -175,9 +179,21 @@ the audit trail names a person: `pausedByUserId` / `pausedByEmail` /
 ## Dispatch identity
 
 Each child is started under the **programme owner's rebuilt context**
-(`createWorkflowContext({ userEmail, partnerKey })`), so the child run and every chat
-session/task it creates belong to the person who owns the programme. If the owner
-context cannot be rebuilt the tick falls back to its own identity and logs a warning.
+(`createWorkflowContext({ userId, partnerKey })`), through the workflow service's start
+path, so the child run and every chat session/task it creates belong to the person who
+owns the programme, and the service checks that the owner may start that workflow. If
+the owner context cannot be rebuilt, or is not the owner's, the dispatch fails, is
+recorded on the package and counts as an attempt; it never falls back to the tick's
+own identity.
+
+The tick also looks children up by dispatch id, reads their status and cancels them
+as the owner: under the run rule the owner, who started the child, may read and
+control it, and the tick's own identity may not. If the owner's context cannot be
+built, the lookup fails and the tick records the error; the package is not re-armed,
+so no second child starts, and the programme waits for a person to abort it.
+
+The child workflow id is checked when the programme is created: the creator must be
+allowed to start it. See [agent tooling access](agent-tooling-access.md).
 
 ## Notifications
 

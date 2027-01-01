@@ -208,7 +208,10 @@ export const saveToFile = async (
   try {
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
     const safeName = name.replace(/[^a-zA-Z0-9-_]/g, '_');
-    const extension = format === 'markdown' ? 'md' : format;
+    // The extension comes from a fixed list, never from the caller's text.
+    const EXTENSIONS: Record<string, string> = { markdown: 'md', json: 'json', csv: 'csv', text: 'text' };
+    const extension = EXTENSIONS[String(format)];
+    if (!extension) return { success: false, error: `Unknown output format: ${String(format)}` };
     const fileName = `${safeName}_${timestamp}.${extension}`;
     
     // Create user profile folder if it doesn't exist

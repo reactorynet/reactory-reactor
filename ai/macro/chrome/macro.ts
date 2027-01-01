@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { confineToFolder } from '../fs/workflowTreeGuard';
 import { safeCDNUrl } from '@reactory/server-core/utils/url/safeUrl';
 import {
   ChatState,
@@ -888,12 +889,23 @@ export const ChromeScreenshot: Macro<ChromeMacroResult, ScreenshotProps> = async
     });
 
     const dataRoot = process.env.REACTORY_DATA || process.env.APP_DATA_ROOT || '/tmp';
-    const personaId = state.personaId || 'reactor';
-    const workspaceDir = path.join(dataRoot, 'profiles', 'reactor', 'personas', personaId, 'workspace');
-    if (!fs.existsSync(workspaceDir)) fs.mkdirSync(workspaceDir, { recursive: true });
-
-    const filename = `chrome_screenshot_${Date.now()}.${format}`;
-    const screenshotPath = props.path || path.join(workspaceDir, filename);
+    // This tool is open to CHROME_USER, so it writes only inside a folder of the
+    // caller's own (per client and user), judged on the real path, and writes
+    // exactly that path. The caller may name the file; the folder and the
+    // extension are not theirs to choose.
+    const segment = (value: unknown, fallback: string): string =>
+      String(value ?? '').replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '_') || fallback;
+    const user: any = (state as any)?.context?.user ?? state.user;
+    const clientKey = segment((state as any)?.context?.partner?.key, '');
+    const userId = segment(user?._id ?? user?.id, '');
+    if (!clientKey || !userId) throw new Error('A signed-in user in a client is required to save a screenshot.');
+    const workspaceDir = path.join(dataRoot, 'profiles', 'reactor', 'chrome', clientKey, userId);
+    const requestedName = props.path ? path.basename(String(props.path)).replace(/\.[^.]*$/, '') : '';
+    const filename = `${segment(requestedName, `chrome_screenshot_${Date.now()}`)}.${format}`;
+    const confined = confineToFolder(path.join(workspaceDir, filename), workspaceDir, 'write a screenshot to');
+    if (confined.ok === false) throw new Error(confined.reason);
+    const screenshotPath = confined.path;
+    fs.mkdirSync(path.dirname(screenshotPath), { recursive: true });
     fs.writeFileSync(screenshotPath, Buffer.from(shot.data, 'base64'));
 
     const sizeKb = Math.max(1, Math.round(shot.bytes / 1024));
@@ -1652,14 +1664,14 @@ export const ChromeScreenshotRegistry = defineChromeMacro({
   component: ChromeScreenshot,
   description: 'Capture a screenshot of the current Chrome tab and save it to the workspace',
   toolDescription:
-    'Capture a screenshot of the current tab (or tabId) as PNG or JPEG, save it to the persona workspace and return its path and URL.',
+    'Capture a screenshot of the current tab (or tabId) as PNG or JPEG, save it in your own screenshot folder and return its path and URL.',
   icon: 'photo_camera',
   safeForAutoExecution: true,
   properties: {
     format: { type: 'string', description: 'Image format: png (default) or jpeg.', enum: ['png', 'jpeg'] },
     quality: { type: 'string', description: 'JPEG quality 0-100 (jpeg only).' },
     fullPage: { type: 'string', description: 'Capture the full scrollable page: "true" or "false" (default "false").' },
-    path: { type: 'string', description: 'File path to save to. Defaults to the persona workspace.' },
+    path: { type: 'string', description: 'File name for the screenshot. It is saved in your own screenshot folder, with the extension of the format.' },
     ...COMMON_TAB_PARAM,
     ...COMMON_SESSION_PARAM,
   },

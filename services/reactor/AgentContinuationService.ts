@@ -13,7 +13,7 @@ import AgentContinuationModel, {
 } from '../../models/AgentContinuation';
 import ReactorConversationModel from '../../models/ReactorChatState';
 import { StreamingMode } from './types/streaming.types';
-import { ADMIN_ROLES, hasAdministrativeRole, isSystemIdentity } from './identity';
+import { ADMIN_ROLES, administersClient, callerClientKey, hasAdministrativeRole, inRecordClient, isSystemIdentity } from './identity';
 
 // Shared identity predicates live in `./identity` so the programme reconciler uses
 // the SAME definition of "administrative" and "the system account". Re-exported to
@@ -40,9 +40,9 @@ export { ADMIN_ROLES, hasAdministrativeRole, isSystemIdentity };
  * the owner with no impersonation API.
  *
  * The alternative (start the workflow at fire time from the sweeper) would hold
- * the SYSTEM context: `createWorkflowContext` silently falls back to
- * `state.systemContext` when identity is absent, so the owner-scoped conversation
- * query would fail closed hours later, per fire, unwatched.
+ * the sweeper's own SYSTEM context, because the run would carry no owner identity
+ * at all, so the owner-scoped conversation query would fail closed hours later,
+ * per fire, unwatched.
  *
  * ── The other decision: expiry is data, never a timeout ──────────────────────
  *
@@ -224,6 +224,7 @@ export const TERMINAL_STATES: ContinuationState[] = [
 export type ContinuationRefusalCode =
   | 'no_session'
   | 'no_identity'
+  | 'no_client'
   | 'system_caller'
   | 'session_not_owned'
   | 'over_cap'
@@ -322,6 +323,8 @@ const REFUSAL_HINTS: Record<ContinuationRefusalCode, string> = {
     'No chat session is attached to this call, so there is nothing to wake later. Tell the user you cannot schedule a follow-up from here and ask them to continue in an active chat session.',
   no_identity:
     'This call has no authenticated user, so a wake turn could not be attributed to anyone. Tell the user you cannot register a follow-up.',
+  no_client:
+    'This call does not act in a client, so the follow-up could not belong to one. Tell the user you cannot register a follow-up from here.',
   system_caller:
     'Continuations cannot be registered by the system account: the wake turn must belong to a real user. Tell the user you cannot register a follow-up on their behalf from here.',
   session_not_owned:
@@ -605,19 +608,20 @@ class AgentContinuationService {
   deliveryRetryDelayMs = 750;
 
   /**
-   * How a condition's owner context is built. Overridable so a test can prove the
-   * evaluation runs as the owner (and refuses the system fallback) without standing
-   * up the context factory. Production uses `createWorkflowContext`, loaded lazily
-   * to avoid an import cycle through the step registry.
+   * How a condition's owner context is built, from the owner's user id and client
+   * key. Overridable so a test can prove the evaluation runs as the owner without
+   * standing up the context factory. Production uses `createWorkflowContext`,
+   * loaded lazily to avoid an import cycle through the step registry; it throws
+   * when the user or the client cannot be resolved.
    */
   conditionContextBuilder: (identity: {
-    userEmail?: string;
+    userId: string;
     partnerKey?: string;
   }) => Promise<Reactory.Server.IReactoryContext | undefined> = async (identity) => {
     const { createWorkflowContext } = await import(
       '@reactory/server-modules/reactory-core/workflow/YamlFlow/execution/YamlFlowRuntime'
     );
-    return createWorkflowContext(identity);
+    return createWorkflowContext({ userId: identity.userId, partnerKey: identity.partnerKey });
   };
   nameSpace = 'reactor';
   name = 'Agent Continuation Service';
@@ -651,6 +655,7 @@ class AgentContinuationService {
     const user: any = (this.context as any)?.user;
     if (!user || !user._id) return refusal('no_identity');
     if (isSystemIdentity(user)) return refusal('system_caller');
+    if (!callerClientKey(this.context)) return refusal('no_client');
 
     const chatSessionId = String(input?.chatSessionId || '').trim();
     if (!chatSessionId || !mongoose.Types.ObjectId.isValid(chatSessionId)) return refusal('no_session');
@@ -824,17 +829,24 @@ class AgentContinuationService {
     }
   }
 
-  /** Cancel a waiting continuation. Owner-only; an internal (no-user) caller may too. */
+  /**
+   * Cancel a waiting continuation: its owner, in its client, or the server's
+   * system context. A caller with no user is refused before any lookup, and a
+   * continuation the caller may not cancel is answered as a missing one.
+   */
   async cancel(input: { continuationId: string; reason?: string }): Promise<{ cancelled: boolean; reason?: string }> {
     const continuationId = String(input?.continuationId || '').trim();
     if (!continuationId) return { cancelled: false, reason: 'continuationId is required' };
 
+    const user: any = (this.context as any)?.user;
+    if (!user?._id) return { cancelled: false, reason: 'no_identity' };
+
     const record = await AgentContinuationModel.findOne({ continuationId } as any).exec();
     if (!record) return { cancelled: false, reason: 'not_found' };
 
-    const user: any = (this.context as any)?.user;
-    if (user?._id && !isSystemIdentity(user) && String(record.ownerUserId) !== String(user._id)) {
-      return { cancelled: false, reason: 'not_owner' };
+    if (!isSystemIdentity(user)
+      && (String(record.ownerUserId) !== String(user._id) || !inRecordClient(this.context, (record as any).partnerKey))) {
+      return { cancelled: false, reason: 'not_found' };
     }
     if (TERMINAL_STATES.includes(record.state)) {
       return { cancelled: false, reason: `already_${record.state}` };
@@ -878,8 +890,11 @@ class AgentContinuationService {
   }): Promise<IContinuationPublicView[]> {
     const user: any = (this.context as any)?.user;
     if (!user?._id) return [];
+    // Only the caller's own continuations of the client they act in.
+    const clientKey = callerClientKey(this.context);
+    if (!clientKey) return [];
 
-    const filter: any = { ownerUserId: user._id };
+    const filter: any = { ownerUserId: user._id, partnerKey: clientKey };
     if (input?.chatSessionId) filter.chatSessionId = String(input.chatSessionId);
     if (input?.state) filter.state = input.state;
     else if (!input?.includeTerminal) filter.state = { $in: ACTIVE_STATES };
@@ -931,7 +946,7 @@ class AgentContinuationService {
       if (!mongoose.Types.ObjectId.isValid(requested)) {
         throw new Error(`Invalid userId "${requested}": expected a 24-character object id.`);
       }
-      if (!hasAdministrativeRole(this.context)) {
+      if (!administersClient(this.context)) {
         throw new Error(
           "Access denied: listing another user's pending continuations requires an administrators role.",
         );
@@ -939,7 +954,10 @@ class AgentContinuationService {
       ownerUserId = new mongoose.Types.ObjectId(requested);
     }
 
-    const filter: any = { ownerUserId };
+    // Only continuations of the client the caller acts in.
+    const clientKey = callerClientKey(this.context);
+    if (!clientKey) return [];
+    const filter: any = { ownerUserId, partnerKey: clientKey };
     if (input?.chatSessionId) filter.chatSessionId = String(input.chatSessionId);
     if (input?.state) filter.state = input.state;
     else if (!input?.includeTerminal) filter.state = { $in: ACTIVE_STATES };
@@ -958,16 +976,10 @@ class AgentContinuationService {
   /**
    * Waiter-internal read. Returns the correlation key because the waiting step
    * needs it as its `eventKey` — which makes this the one method that hands out the
-   * wake credential. It is therefore gated to the two callers that legitimately
-   * hold it:
-   *
-   *   - **the waiter**, whose Reactory context is rebuilt from `data.__identity`
-   *     and is therefore the OWNER. A different authenticated user is refused;
-   *     because `list()` exposes `continuationId`s, an unguarded `get()` would let
-   *     any caller that learned one mint a wake event for somebody else's session.
-   *   - **an internal caller with no user on its context** (the sweeper, platform
-   *     tooling). There is nothing to attribute, and such a caller already has
-   *     database access.
+   * wake credential. It is therefore answered only to **the waiter**, whose
+   * Reactory context is rebuilt from `data.__identity` and is therefore the owner,
+   * in the continuation's client. Any other user, and a caller with no user, gets
+   * `null`.
    *
    * The state gate matters as much as the caller gate: a terminal record has no
    * waiter left, so its key can only be used to publish a wake nobody will
@@ -977,11 +989,13 @@ class AgentContinuationService {
   async get(input: { continuationId: string }): Promise<IContinuationWaiterView | null> {
     const continuationId = String(input?.continuationId || '').trim();
     if (!continuationId) return null;
+    // The wake credential goes only to the owner, in the continuation's client.
+    const user: any = (this.context as any)?.user;
+    if (!user?._id) return null;
     const doc: any = await AgentContinuationModel.findOne({ continuationId } as any).lean().exec();
     if (!doc) return null;
 
-    const user: any = (this.context as any)?.user;
-    if (user?._id && String(doc.ownerUserId) !== String(user._id)) {
+    if (String(doc.ownerUserId) !== String(user._id) || !inRecordClient(this.context, doc.partnerKey)) {
       this.log('warn', 'continuation get() refused — caller is not the owner', { continuationId });
 
       // The waiter has just discovered that its identity is not the owner. Returning
@@ -1421,11 +1435,11 @@ class AgentContinuationService {
       return { delivered: false, reason: 'no_identity', state: 'orphaned' };
     }
 
-    if (String(record.ownerUserId) !== String(user._id)) {
+    if (String(record.ownerUserId) !== String(user._id) || !inRecordClient(this.context, (record as any).partnerKey)) {
       await this.markTerminalWithVisibility(
         continuationId,
         'orphaned',
-        'wake identity does not match the continuation owner',
+        'wake identity does not match the continuation owner and client',
       );
       return { delivered: false, reason: 'owner_mismatch', state: 'orphaned' };
     }
@@ -1651,13 +1665,12 @@ class AgentContinuationService {
    * The sweeper's own context is the SYSTEM account, so resolving the target
    * service from `this.context` would invoke a model-named method with SYSTEM
    * privileges, every tick, for up to 30 days. Instead the call is made from a
-   * context rebuilt from the RECORD OWNER's email, so it can never exceed the
-   * privileges of whoever registered the wait.
+   * context rebuilt from the RECORD OWNER's user id and client key, so it can
+   * never exceed the privileges of whoever registered the wait.
    *
-   * `createWorkflowContext` fails OPEN to the system context when it cannot
-   * rehydrate an identity, so the rebuilt context is VERIFIED against the owner
-   * before anything is called. A mismatch is "not satisfied" with a recorded
-   * reason — never a system-privileged call.
+   * A context that cannot be rebuilt is a failure, and the rebuilt context is
+   * also VERIFIED against the owner before anything is called. Either is "not
+   * satisfied" with a recorded reason — never a system-privileged call.
    *
    * Two independent gates, then: the allowlist (checked at registration AND again
    * here, against records written by any path) and the owner identity.
@@ -1719,41 +1732,41 @@ class AgentContinuationService {
   }
 
   /**
-   * Build a Reactory context for the RECORD OWNER, and prove it really is the
-   * owner.
+   * Build a Reactory context for the RECORD OWNER, from their user id and client
+   * key, and prove it really is the owner.
    *
-   * `createWorkflowContext` returns `state.systemContext` when it cannot rehydrate
-   * an identity (and on any failure of the factory). That fail-open is fine for a
-   * step whose own assertions catch it; it is not fine for condition evaluation,
-   * where the SYSTEM identity is the escalation we are trying to prevent. So the
-   * rebuilt context is checked here and the call is refused unless `user.email`
-   * matches the owner recorded at registration.
+   * `createWorkflowContext` throws when the user or the client cannot be
+   * resolved; that throw propagates. What comes back is still checked: its user
+   * must be the owner recorded at registration, and never the system account.
    *
    * Throws — and the caller turns any throw into "not satisfied" — so there is no
    * path from a failed identity to a privileged invocation.
    */
   private async buildOwnerContext(record: any): Promise<Reactory.Server.IReactoryContext> {
-    const ownerEmail = String(record?.ownerEmail || '').trim();
-    if (!ownerEmail) {
-      throw new Error('the record carries no owner email, so the condition cannot be evaluated as its owner');
+    const ownerUserId = String(record?.ownerUserId || '').trim();
+    if (!ownerUserId) {
+      throw new Error('the record carries no owner, so the condition cannot be evaluated as its owner');
     }
-
-    const context = await this.conditionContextBuilder({
-      userEmail: ownerEmail,
-      partnerKey: record?.partnerKey || undefined,
-    });
-
-    const actualEmail = String((context as any)?.user?.email || '').trim().toLowerCase();
-    if (!context || !actualEmail) {
-      throw new Error(`could not rebuild a context for the owner ${ownerEmail}`);
+    const partnerKey = String(record?.partnerKey || '').trim();
+    if (!partnerKey) {
+      throw new Error('the record carries no client, so the condition cannot be evaluated as its owner');
     }
-    if (actualEmail !== ownerEmail.toLowerCase()) {
-      // This is the fail-open case: the factory fell back to the system context.
+    const context = await this.conditionContextBuilder({ userId: ownerUserId, partnerKey });
+
+    const user: any = (context as any)?.user;
+    const actualId = String(user?._id || user?.id || '').trim();
+    if (!context || !actualId) {
+      throw new Error(`could not rebuild a context for the owner ${ownerUserId}`);
+    }
+    if (String((context as any)?.partner?.key || '').trim() !== partnerKey) {
+      throw new Error(`could not rebuild a context for the owner ${ownerUserId} in client ${partnerKey}`);
+    }
+    if (actualId !== ownerUserId) {
       throw new Error(
-        `refusing to evaluate as ${actualEmail}: the condition must run as its owner (${ownerEmail})`,
+        `refusing to evaluate as ${actualId}: the condition must run as its owner (${ownerUserId})`,
       );
     }
-    if (isSystemIdentity((context as any).user)) {
+    if (isSystemIdentity(user)) {
       throw new Error('refusing to evaluate a condition under the system identity');
     }
 

@@ -162,7 +162,8 @@ tools:
       const override = service.getOverride('shell', 'tool');
       expect(override?.category).toBe('db-cat');
       expect(override?.description).toBe('yaml shell');
-      expect(override?.environment).toBe(ToolEnvironment.LOCAL);
+      // Access fields from the file filter the result rather than replace it.
+      expect(override?.fileFilter?.environment).toBe(ToolEnvironment.LOCAL);
     });
 
     it('applies the effective override to a tool definition without mutating it', async () => {
@@ -180,7 +181,7 @@ tools:
 
       expect(effective).not.toBe(original);
       expect(effective.enabled).toBe(false);
-      expect(effective.roles).toEqual(['SHELL-EXEC']);
+      expect((effective as any).fileFilter?.roles).toEqual(['SHELL-EXEC']);
       expect(effective.function.description).toBe('overridden');
       expect(original.function.description).toBe('original shell');
     });

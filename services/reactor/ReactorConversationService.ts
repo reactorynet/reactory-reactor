@@ -47,11 +47,6 @@ import {
   toolPolicyFromContext,
 } from "./sessionToolPolicy";
 import {
-  getRuntimeEnvironment,
-  isToolEnvironmentAllowed,
-  resolveEffectiveToolEnvironment,
-} from "../../ai/tool-environment";
-import {
   buildCompactionTranscript,
   COMPACTION_SUMMARY_MARKER,
   compactionTranscriptCharBudget,
@@ -9200,66 +9195,40 @@ export default class ReactorConversationService
         );
       }
 
-      // Fallback: if the macro isn't on the conversation (e.g. YAML-defined personas
-      // where macros weren't fully resolved), check the global macro service registry.
-      // Also check if a matching tool exists on the conversation to authorize execution.
+      // A macro the session does not list may still run when the session lists a
+      // server tool of that name (YAML-defined personas whose macros were not fully
+      // resolved). The session only says the tool is offered here; whether it may
+      // run, and with what definition, is decided from the server's registry below.
+      let lookupKind: 'macro' | 'tool' = 'macro';
       if (!macroDef) {
         const hasMatchingTool = conversation.tools?.some(
           (t: any) => t.function?.name === macro && t.runat === 'server'
         );
-        if (hasMatchingTool && this.macroService.getMacro(macro)) {
-          macroDef = { name: macro, runat: 'server', roles: [] } as any;
-        }
+        if (hasMatchingTool) lookupKind = 'tool';
       }
 
-      if (!macroDef) {
+      if (!macroDef && lookupKind !== 'tool') {
         throw new Error(`Macro ${macro} not found in chat session`);
       }
 
       // Guard: client-side macros cannot be executed on the server
-      if ((macroDef as any).runat === 'client') {
+      if ((macroDef as any)?.runat === 'client') {
         throw new Error(
           `Macro ${macro} is a client-side macro (runat: 'client') and cannot be executed on the server`
         );
       }
 
-      // Effective configuration (tools.yaml → database) for both the session tool and
-      // the macro, so an override is honoured at execution as well as collection.
-      const toolConfig = this.resolveToolConfigService();
-      const sessionTool = (conversation.tools || []).find(
-        (t: any) => t?.function?.name === macro || t?.function?.name === macroDef?.name
+      // The one decision (`macroAccess.ts`): the registry definition, with its
+      // configuration overrides, must exist, be enabled, be available on this
+      // server's environment, declare roles, and the caller must hold one. The
+      // function that runs is the registry's, never anything the session carries.
+      await (this.macroService as any).whenToolConfigReady?.();
+      const grant = this.macroService.authorizeMacroRun(
+        lookupKind === 'tool' ? macro : (macroDef as any).name,
+        this.context,
+        lookupKind,
       );
-      const effectiveMacroDef: any = toolConfig ? toolConfig.getEffectiveMacro(macroDef as any) : macroDef;
-      const effectiveTool: any = sessionTool && toolConfig ? toolConfig.getEffectiveTool(sessionTool as any) : sessionTool;
-
-      // Guard: execution environment. A tool marked LOCAL or CLOUD must not run on the
-      // other environment even if a stale (or forged) session still lists it.
-      const executionEnvironment = resolveEffectiveToolEnvironment(effectiveTool, effectiveMacroDef);
-      if (!isToolEnvironmentAllowed(executionEnvironment)) {
-        throw new Error(
-          `Tool ${macro} is only available in ${executionEnvironment}; this server runs as ${getRuntimeEnvironment()}.`
-        );
-      }
-
-      // check if the macro or its tool has roles and if the user has permission to execute
-      // in theory this should not be needed as only macros that the user has access to should be available
-      // to the user in the first place.
-      const requiredRoles: string[] = effectiveTool?.roles?.length
-        ? effectiveTool.roles
-        : (effectiveMacroDef?.roles || []);
-      if (requiredRoles.length > 0) {
-        const allowed = this.context.hasAnyRole(requiredRoles);
-        if (!allowed) {
-          throw new Error(
-            `User does not have permission to execute macro ${macro}`
-          );
-        }
-      }
-
-      const macroFunction = this.macroService.getMacro(macroDef.name);
-      if (!macroFunction) {
-        throw new Error(`Macro ${macro} not found in macro registry`);
-      }
+      const macroFunction = grant.component;
 
       // Is the *conversation* already over its context budget? Asked BEFORE the
       // macro runs. It used to be asked only after, so a refused call had already
