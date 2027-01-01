@@ -230,10 +230,41 @@ defect — a package failure used to consume the programme's terminal notificati
 | kind | events | dedupe evidence | subject |
 |---|---|---|---|
 | programme terminal | `completed`, `failed`, `aborted` | `notifiedAt` + `notifiedEvent`, written only by the transition winner | `Programme "X" completed successfully` / `stopped with failures` / `was aborted` |
-| per package | `stalled`, `failed` | `stalledNotifiedAt` (per window) and `failedNotifiedAt` (claimed once, atomically) | `Programme "X" — package "id" has gone silent` / `… package "id" failed` |
+| per package | `stalled`, `failed`, `succeeded` | `stalledNotifiedAt` (per window), `failedNotifiedAt` and `succeededNotifiedAt` (claimed once, atomically) | `Programme "X" — package "id" has gone silent` / `… package "id" failed` / `… package "id" succeeded` |
 
 So a programme with three failing packages sends three distinct package messages and
 exactly one terminal message, in that order.
+
+### The chat that launched the programme hears about a success
+
+A programme created from a chat records `chatSessionId` / `personaId` (the `programme`
+macro passes `state.id` / `state.personaId`; the service stores them, sanitised). A
+package that reaches `succeeded` — by push report, by a `gh` merge verdict, or by an
+operator `rearmPackage` — then pushes a `notification` streaming event onto that
+session through `reactor.StreamingTransportManager@1.0.0.sendEventToSession`, the same
+bridge the SSE endpoint reads:
+
+```json
+{ "type": "notification",
+  "data": { "programmeId": "…", "programmeName": "…", "packageId": "…", "packageTitle": "…",
+            "state": "succeeded", "prUrl": "…", "mergedSha": "…", "programmeState": "…",
+            "at": "2027-01-01T00:00:00.000Z" } }
+```
+
+Three properties, in the order they hold:
+
+1. **Exactly once.** The transition that made the package `succeeded` is the gate — only
+   the caller that got a document back announces it — and `succeededNotifiedAt` is the
+   second, claimed with the same conditional write the failure path uses.
+2. **The Task stays the durable record.** The communicator email and the Task are sent
+   exactly as before (`workflowStatus: 'complete'` for `succeeded`); the event is an
+   addition, never a replacement.
+3. **Best-effort.** A programme with no `chatSessionId` sends nothing, and a bridge that
+   throws (or is missing) is logged and swallowed: the transition, the Task and the tick
+   all still succeed.
+
+`chatSessionId` / `personaId` are internal: they are **not** on the GraphQL
+`ReactorWorkflowProgramme` type and not in `toProgrammeView`.
 
 ## Child reporting is wired up (1.4.8)
 

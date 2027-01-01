@@ -176,12 +176,16 @@ describe('programme macro delegates 1:1 to the service', () => {
     packages: [{ id: 'schema' }, { id: 'api', dependsOn: ['schema'], input: { ticketId: 't1' } }],
   };
 
-  it('create → createProgramme, with the caller arguments and nothing added', async () => {
+  it('create → createProgramme, with the caller arguments plus the running session', async () => {
     const result = await call(createProps);
 
     // Identity: the service's result is returned verbatim, not re-wrapped.
     expect(result).toBe(sentinel);
     expect(spy.createProgramme).toHaveBeenCalledTimes(1);
+    // The ONE addition is the session the call is running in (`state.id`): the
+    // service sees the caller, not the chat, so this is the only place the link
+    // can be made — and it is what lets the reconciler push a package success
+    // back onto this conversation.
     expect(spy.createProgramme.mock.calls[0][0]).toEqual({
       programmeId: 'reactor-hardening',
       name: 'Reactor hardening',
@@ -194,7 +198,30 @@ describe('programme macro delegates 1:1 to the service', () => {
         { id: 'schema' },
         { id: 'api', dependsOn: ['schema'], input: { ticketId: 't1' } },
       ],
+      chatSessionId: 'session-1',
     });
+  });
+
+  it('create → an explicit chatSessionId wins over the running session', async () => {
+    await call({ ...createProps, chatSessionId: 'session-explicit', personaId: 'p-explicit' } as any);
+
+    const args = spy.createProgramme.mock.calls[0][0] as any;
+    expect(args.chatSessionId).toBe('session-explicit');
+    expect(args.personaId).toBe('p-explicit');
+  });
+
+  it('create → personaId falls back to the session persona, and neither key when there is no session', async () => {
+    const withPersona: any = { id: 'session-9', personaId: 'ReactorAIPersona' };
+    await ProgrammeMacro(createProps as any, withPersona, context);
+    expect((spy.createProgramme.mock.calls[0][0] as any).personaId).toBe('ReactorAIPersona');
+
+    spy.createProgramme.mockClear();
+    // A tool-only invocation with no session state at all: the keys are absent
+    // rather than empty strings, so `createProgramme` stores nothing.
+    await ProgrammeMacro(createProps as any, {} as any, context);
+    const args = spy.createProgramme.mock.calls[0][0] as any;
+    expect('chatSessionId' in args).toBe(false);
+    expect('personaId' in args).toBe(false);
   });
 
   it('get → getProgramme', async () => {

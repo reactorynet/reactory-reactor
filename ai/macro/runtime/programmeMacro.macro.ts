@@ -97,6 +97,15 @@ export interface IProgrammeMacroProps {
   slaMinutes?: number;
   maxAttempts?: number;
   packages?: IProgrammePackageInput[];
+  /**
+   * The chat session the programme belongs to. Defaults to the session this call
+   * is running in (`state.id`, the same fallback `continuationMacro` uses), and is
+   * stored on the programme so a package that reaches `succeeded` can push a
+   * notification event back onto this chat. Internal link — never returned.
+   */
+  chatSessionId?: string;
+  /** The persona of that session. Defaults to `state.personaId`. */
+  personaId?: string;
 
   // ── get / list / control ──────────────────────────────────────────────────
   /** `active | paused | aborted | completed | failed` for `list`. */
@@ -184,10 +193,18 @@ export const ProgrammeMacro: Macro<unknown, IProgrammeMacroProps> = async (
 
     switch (action) {
       // ── create ──────────────────────────────────────────────────────────────
-      case 'create':
+      case 'create': {
         // Every field is the caller's; no default is applied here. `name` and
         // `packages` are validated by `createProgramme`, which is where the error
         // codes (`invalid_name`, `invalid_packages`, `duplicate`, ...) live.
+        //
+        // The ONE thing the macro adds is the session it is running in: that link
+        // is only knowable here (the service sees the caller, not the chat), and
+        // it is what lets the reconciler push "package X succeeded" back onto this
+        // conversation. Same fallback shape as `continuationMacro.resolveSessionId`:
+        // an explicit argument wins, otherwise the running session.
+        const chatSessionId = props.chatSessionId || state?.id;
+        const personaId = props.personaId || (state as any)?.personaId;
         return await service.createProgramme({
           programmeId: props.programmeId,
           name: props.name,
@@ -197,7 +214,10 @@ export const ProgrammeMacro: Macro<unknown, IProgrammeMacroProps> = async (
           slaMinutes: props.slaMinutes,
           maxAttempts: props.maxAttempts,
           packages: props.packages,
+          ...(chatSessionId ? { chatSessionId } : {}),
+          ...(personaId ? { personaId } : {}),
         } as ICreateProgrammeInput);
+      }
 
       // ── get ─────────────────────────────────────────────────────────────────
       case 'get':
