@@ -50,7 +50,33 @@ export interface ToolOverride {
   safeForAutoExecution?: boolean;
   /** Macro only: a human-readable alias. */
   alias?: string;
+  /**
+   * Set by `resolveToolOverride`, never read from a source: the access fields the
+   * tool configuration file sets for this name. The file only narrows: they are
+   * applied on top of the result of the code definition and the database layer
+   * (`applyToolOverride`, `effectiveToolAccess`), never in place of it.
+   */
+  fileFilter?: ToolFileFilter;
 }
+
+/** The access fields of the file layer, applied as a filter. */
+export interface ToolFileFilter {
+  /** `false` turns the definition off; `true` changes nothing. */
+  enabled?: boolean;
+  /** The narrower of this and the definition's environment applies. */
+  environment?: ToolEnvironment;
+  /** Intersected with the roles the definition is decided by. */
+  roles?: string[];
+  /** Intersected with the definition's approval modes. */
+  modes?: ToolApprovalMode[];
+  /** `false` withholds automatic execution; `true` changes nothing. */
+  safeForAutoExecution?: boolean;
+}
+
+/** The override fields that decide access; from the file they only narrow. */
+export const TOOL_ACCESS_FIELDS: readonly (keyof ToolFileFilter)[] = [
+  'enabled', 'environment', 'roles', 'modes', 'safeForAutoExecution',
+];
 
 /** The shape of `~/.reactor/tools.yaml`. */
 export interface ToolOverridesFile {
@@ -68,6 +94,11 @@ export interface ToolConfigLoadResult {
   exists: boolean;
   overrides: ToolOverridesFile;
   warnings: string[];
+  /**
+   * True when the file could not be read or parsed as a whole (as opposed to a
+   * field that was ignored). The caller keeps its last good file layer.
+   */
+  failed?: boolean;
 }
 
 /** The fields an override is allowed to carry (allow-listed on purpose). */
@@ -149,7 +180,10 @@ export function sanitiseToolOverride(
   }
 
   if (source.modes !== undefined) {
-    if (Array.isArray(source.modes) && source.modes.every((m) => typeof m === 'string' && VALID_MODES.includes(m))) {
+    if (Array.isArray(source.modes) && source.modes.length === 0) {
+      // An empty list would mean "no approval mode"; it is never stored or applied.
+      // Leaving the field unset keeps the definition's own modes.
+    } else if (Array.isArray(source.modes) && source.modes.every((m) => typeof m === 'string' && VALID_MODES.includes(m))) {
       override.modes = source.modes as ToolApprovalMode[];
     } else {
       warnings.push(`${label}: "modes" must be an array drawn from ${VALID_MODES.join(', ')} — ignored.`);
@@ -192,20 +226,20 @@ function sanitiseOverrideMap(
 export function parseToolOverridesYaml(
   text: string,
   sourceLabel = 'tools.yaml',
-): { overrides: ToolOverridesFile; warnings: string[] } {
+): { overrides: ToolOverridesFile; warnings: string[]; failed?: boolean } {
   const warnings: string[] = [];
   let raw: unknown;
   try {
     raw = yaml.load(text);
   } catch (error: any) {
-    warnings.push(`${sourceLabel}: could not be parsed (${error?.message || error}) — no overrides applied.`);
-    return { overrides: { tools: {}, macros: {} }, warnings };
+    warnings.push(`${sourceLabel}: could not be parsed (${error?.message || error}).`);
+    return { overrides: { tools: {}, macros: {} }, warnings, failed: true };
   }
 
   if (raw === null || raw === undefined) return { overrides: { tools: {}, macros: {} }, warnings };
   if (typeof raw !== 'object' || Array.isArray(raw)) {
-    warnings.push(`${sourceLabel}: expected a mapping at the top level — no overrides applied.`);
-    return { overrides: { tools: {}, macros: {} }, warnings };
+    warnings.push(`${sourceLabel}: expected a mapping at the top level.`);
+    return { overrides: { tools: {}, macros: {} }, warnings, failed: true };
   }
 
   const source = raw as Record<string, unknown>;
@@ -245,13 +279,14 @@ export function loadToolOverridesFile(filePath: string = toolConfigPath()): Tool
     }
     const text = fs.readFileSync(filePath, 'utf8');
     const parsed = parseToolOverridesYaml(text, path.basename(filePath));
-    return { path: filePath, exists: true, overrides: parsed.overrides, warnings: parsed.warnings };
+    return { path: filePath, exists: true, overrides: parsed.overrides, warnings: parsed.warnings, ...(parsed.failed ? { failed: true } : {}) };
   } catch (error: any) {
     return {
       path: filePath,
       exists: false,
       overrides: { tools: {}, macros: {} },
-      warnings: [`Could not read tool configuration file ${filePath}: ${error?.message || error}`],
+      warnings: [`Could not read the tool configuration file: ${error?.message || error}`],
+      failed: true,
     };
   }
 }
@@ -296,7 +331,60 @@ export function resolveToolOverride(
 ): ToolOverride | undefined {
   const fileEntry = kind === 'tool' ? fileOverrides?.tools?.[name] : fileOverrides?.macros?.[name];
   const databaseEntry = databaseOverrides?.[databaseOverrideKey(kind, name)];
+  const fromFile = mergeToolOverrides(fileOverrides?.defaults, fileEntry);
+  // Descriptive fields: the database wins over the file. Access fields: the
+  // database replaces the definition's values, and the file only filters.
+  const descriptive: ToolOverride | undefined = fromFile ? { ...fromFile } : undefined;
+  if (descriptive) for (const field of TOOL_ACCESS_FIELDS) delete (descriptive as any)[field];
+  const merged: ToolOverride = mergeToolOverrides(descriptive, databaseEntry) || {};
+  const filter = fileFilterOf(fromFile);
+  if (filter) merged.fileFilter = filter;
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
+/**
+ * The merged override as the administrator's view shows it: file defaults, then
+ * the file entry, then the database entry, field by field.
+ */
+export function resolveToolOverrideForView(
+  name: string,
+  kind: 'tool' | 'macro',
+  fileOverrides?: ToolOverridesFile | null,
+  databaseOverrides?: Record<string, ToolOverride> | null,
+): ToolOverride | undefined {
+  const fileEntry = kind === 'tool' ? fileOverrides?.tools?.[name] : fileOverrides?.macros?.[name];
+  const databaseEntry = databaseOverrides?.[databaseOverrideKey(kind, name)];
   return mergeToolOverrides(fileOverrides?.defaults, fileEntry, databaseEntry);
+}
+
+/** The access fields a file override sets, as a filter (undefined when none). */
+function fileFilterOf(fromFile: ToolOverride | undefined): ToolFileFilter | undefined {
+  if (!fromFile) return undefined;
+  const filter: ToolFileFilter = {};
+  if (fromFile.enabled === false) filter.enabled = false;
+  if (fromFile.safeForAutoExecution === false) filter.safeForAutoExecution = false;
+  if (fromFile.environment !== undefined) {
+    filter.environment = normaliseToolEnvironment(fromFile.environment, DEFAULT_TOOL_ENVIRONMENT);
+  }
+  const roles = Array.isArray(fromFile.roles)
+    ? fromFile.roles.filter((role) => typeof role === 'string' && role.trim().length > 0)
+    : [];
+  // An empty roles list in the file changes nothing.
+  if (roles.length > 0) filter.roles = roles;
+  if (Array.isArray(fromFile.modes) && fromFile.modes.length > 0) filter.modes = [...fromFile.modes];
+  return Object.keys(filter).length > 0 ? filter : undefined;
+}
+
+/**
+ * The definition's approval modes after a file filter: the intersection.
+ * `undefined` modes mean every mode. Returns `null` when no mode is left: the
+ * definition is then turned off, so an empty list is never produced.
+ */
+function filteredModes(current: ToolApprovalMode[] | undefined, filter: ToolApprovalMode[] | undefined): ToolApprovalMode[] | undefined | null {
+  if (!filter) return current;
+  const base: readonly string[] = Array.isArray(current) && current.length > 0 ? current : VALID_MODES;
+  const left = base.filter((mode) => (filter as string[]).includes(mode)) as ToolApprovalMode[];
+  return left.length > 0 ? left : null;
 }
 
 /** Apply an override to a tool definition, returning a new object. */
@@ -324,7 +412,29 @@ export function applyToolOverride(
     };
   }
 
-  return next;
+  return applyFileFilter(next, override.fileFilter, true);
+}
+
+/**
+ * Applies the file layer's filter to a definition that already carries the
+ * database layer. Fields that belong to the definition alone are narrowed here:
+ * `enabled` and `safeForAutoExecution` are "and", modes are the intersection.
+ * Environment and roles can be inherited from the owning macro, so they are
+ * narrowed where tool and macro meet (`effectiveToolAccess`); the filter is kept
+ * on the definition for that.
+ */
+function applyFileFilter<T extends Record<string, any>>(definition: T, filter: ToolFileFilter | undefined, isTool: boolean): T {
+  if (!filter) return definition;
+  const next: any = definition;
+  if (filter.enabled === false) next.enabled = false;
+  if (isTool) {
+    if (filter.safeForAutoExecution === false) next.safeForAutoExecution = false;
+    const modes = filteredModes(next.modes, filter.modes);
+    if (modes === null) next.enabled = false;
+    else if (modes !== undefined) next.modes = [...modes];
+  }
+  next.fileFilter = { ...filter };
+  return next as T;
 }
 
 /** Apply an override to a macro definition, returning a new object. */
@@ -345,7 +455,7 @@ export function applyMacroOverride<TMacro>(
   if (override.icon !== undefined) next.icon = override.icon;
   if (override.alias !== undefined) next.alias = override.alias;
 
-  return next as MacroComponentDefinition<TMacro>;
+  return applyFileFilter(next, override.fileFilter, false) as MacroComponentDefinition<TMacro>;
 }
 
 /** True when the override carries at least one allow-listed field. */

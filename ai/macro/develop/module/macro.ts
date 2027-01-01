@@ -5,6 +5,7 @@ import Reactory from '@reactorynet/reactory-core';
 import { Macro, MacroComponentDefinition, ChatState, MacroToolDefinition } from "@reactory/server-modules/reactory-reactor/ai/openai/types/chat";
 import ReactoryClientModel from "@reactory/server-modules/reactory-core/models/ReactoryClient";
 import logger from "@reactory/server-core/logging";
+import { assertOutsideWorkflowTree } from "../../fs/workflowTreeGuard";
 
 const {
   APPLICATION_ROOT = 'src',
@@ -23,17 +24,33 @@ const getClientConfigsDir = () =>
 /**
  * Ensures a directory exists, creating it recursively if needed.
  */
-const ensureDir = (dir: string) => {
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+const ensureDir = (dir: string): string => {
+  // Created exactly at the resolved path that was judged.
+  const target = assertOutsideWorkflowTree(dir, 'create the directory');
+  if (!fs.existsSync(target)) fs.mkdirSync(target, { recursive: true });
+  return target;
+};
+
+/** An application key names one folder: letters, digits, `.`, `_` and `-`, not starting with `.`. */
+const APP_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/** The folder for an application key under `base`; throws for a key that is not a plain name. */
+const appFolder = (base: string, key: unknown): string => {
+  if (typeof key !== 'string' || !APP_KEY_PATTERN.test(key)) {
+    throw new Error('The application key must be 1 to 64 letters, digits, ".", "_" or "-", starting with a letter or digit.');
+  }
+  return path.join(base, key);
 };
 
 /**
  * Writes a YAML file to disk.
  */
 const writeYaml = (filePath: string, data: unknown) => {
-  ensureDir(path.dirname(filePath));
+  // Written exactly at the resolved path that was judged.
+  const target = assertOutsideWorkflowTree(filePath, 'write');
+  ensureDir(path.dirname(target));
   const yamlContent = yaml.dump(data, { lineWidth: 120, noRefs: true, sortKeys: false });
-  fs.writeFileSync(filePath, yamlContent, 'utf8');
+  fs.writeFileSync(target, yamlContent, 'utf8');
 };
 
 /**
@@ -42,9 +59,9 @@ const writeYaml = (filePath: string, data: unknown) => {
  */
 const getUserWorkingDir = (context: Reactory.Server.IReactoryContext): string => {
   const home = process.env.APP_DATA_ROOT || '/tmp';
-  const workingDir = path.join(home, 'profiles', context.user.id, '.reactory', 'apps');
-  ensureDir(workingDir);
-  return workingDir;
+  const userFolder = String(context?.user?.id || context?.user?._id || '').replace(/[^A-Za-z0-9_-]/g, '');
+  if (!userFolder) throw new Error('A signed-in user is required.');
+  return ensureDir(path.join(home, 'profiles', userFolder, '.reactory', 'apps'));
 };
 
 /**
@@ -111,6 +128,16 @@ const CreateApplication: Macro<any, CreateApplicationParams> = async (
     };
   }
 
+  // The key names folders as well as the client: check it before anything is created.
+  if (typeof key !== 'string' || !APP_KEY_PATTERN.test(key)) {
+    return {
+      success: false,
+      error: 'The application key must be 1 to 64 letters, digits, ".", "_" or "-", starting with a letter or digit.',
+      tool: 'createApplication',
+      params,
+    };
+  }
+
   try {
     // Check if it already exists in the database
     const existing = await ReactoryClientModel.findOne({ key });
@@ -158,14 +185,14 @@ const CreateApplication: Macro<any, CreateApplicationParams> = async (
     const yamlData = toYamlConfig(newConfig);
 
     if (saveTo === 'personal' || saveTo === 'both') {
-      const personalDir = path.join(getUserWorkingDir(context), key);
+      const personalDir = appFolder(getUserWorkingDir(context), key);
       const personalPath = path.join(personalDir, 'config.yaml');
       writeYaml(personalPath, yamlData);
       filesWritten.push(personalPath);
     }
 
     if (saveTo === 'provision' || saveTo === 'both') {
-      const provisionDir = path.join(getClientConfigsDir(), key);
+      const provisionDir = appFolder(getClientConfigsDir(), key);
       const provisionPath = path.join(provisionDir, 'config.yaml');
       writeYaml(provisionPath, yamlData);
       filesWritten.push(provisionPath);
@@ -427,7 +454,7 @@ const UpdateApplicationThemes: Macro<any, UpdateApplicationThemesParams> = async
 
     const filesWritten: string[] = [];
     if (saveTo === 'yaml' || saveTo === 'both') {
-      const configDir = path.join(getClientConfigsDir(), key);
+      const configDir = appFolder(getClientConfigsDir(), key);
       if (fs.existsSync(configDir)) {
         const themePath = path.join(configDir, 'themes.yaml');
         writeYaml(themePath, themes);
@@ -521,7 +548,7 @@ const UpdateApplicationRoutes: Macro<any, UpdateApplicationRoutesParams> = async
 
     const filesWritten: string[] = [];
     if (saveTo === 'yaml' || saveTo === 'both') {
-      const configDir = path.join(getClientConfigsDir(), key);
+      const configDir = appFolder(getClientConfigsDir(), key);
       if (fs.existsSync(configDir)) {
         const routesPath = path.join(configDir, 'routes.yaml');
         writeYaml(routesPath, routes);
@@ -734,7 +761,7 @@ const UpdateApplicationSettings: Macro<any, UpdateApplicationSettingsParams> = a
 
     const filesWritten: string[] = [];
     if (saveTo === 'yaml' || saveTo === 'both') {
-      const configDir = path.join(getClientConfigsDir(), key);
+      const configDir = appFolder(getClientConfigsDir(), key);
       if (fs.existsSync(configDir)) {
         const settingsPath = path.join(configDir, 'settings.yaml');
         writeYaml(settingsPath, settings);
@@ -816,7 +843,7 @@ const UpdateApplicationAuth: Macro<any, UpdateApplicationAuthParams> = async (
 
     const filesWritten: string[] = [];
     if (saveTo === 'yaml' || saveTo === 'both') {
-      const configDir = path.join(getClientConfigsDir(), key);
+      const configDir = appFolder(getClientConfigsDir(), key);
       if (fs.existsSync(configDir)) {
         const authPath = path.join(configDir, 'authentication/auth-config.yaml');
         writeYaml(authPath, auth_config);
@@ -904,7 +931,7 @@ const UpdateApplicationPlugins: Macro<any, UpdateApplicationPluginsParams> = asy
 
     const filesWritten: string[] = [];
     if (saveTo === 'yaml' || saveTo === 'both') {
-      const configDir = path.join(getClientConfigsDir(), key);
+      const configDir = appFolder(getClientConfigsDir(), key);
       if (fs.existsSync(configDir)) {
         const pluginsPath = path.join(configDir, 'plugins.yaml');
         writeYaml(pluginsPath, plugins);
@@ -994,7 +1021,7 @@ const UpdateApplicationMenus: Macro<any, UpdateApplicationMenusParams> = async (
 
     const filesWritten: string[] = [];
     if (saveTo === 'yaml' || saveTo === 'both') {
-      const configDir = path.join(getClientConfigsDir(), key);
+      const configDir = appFolder(getClientConfigsDir(), key);
       if (fs.existsSync(configDir)) {
         const menusPath = path.join(configDir, 'menus.yaml');
         writeYaml(menusPath, menus);
@@ -1058,6 +1085,9 @@ const ExportApplication: Macro<any, ExportApplicationParams> = async (
   if (!key) {
     return { success: false, error: 'Missing required parameter: key', tool: 'exportApplication', params };
   }
+  if (typeof key !== 'string' || !APP_KEY_PATTERN.test(key)) {
+    return { success: false, error: 'The application key must be 1 to 64 letters, digits, ".", "_" or "-", starting with a letter or digit.', tool: 'exportApplication', params };
+  }
 
   try {
     const client = await ReactoryClientModel.findOne({ key }).lean();
@@ -1065,11 +1095,9 @@ const ExportApplication: Macro<any, ExportApplicationParams> = async (
       return { success: false, error: `Application "${key}" not found.`, tool: 'exportApplication', params };
     }
 
-    const targetDir = saveTo === 'provision'
-      ? path.join(getClientConfigsDir(), key)
-      : path.join(getUserWorkingDir(context), key);
-
-    ensureDir(targetDir);
+    const targetDir = ensureDir(saveTo === 'provision'
+      ? appFolder(getClientConfigsDir(), key)
+      : appFolder(getUserWorkingDir(context), key));
 
     const filesWritten: string[] = [];
     const clientData = client as any;

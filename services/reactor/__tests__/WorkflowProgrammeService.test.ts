@@ -66,9 +66,14 @@ const tickOptions = (now = new Date()): any => ({
   verificationIntervalMs: 5 * 60_000,
 });
 
+/** Roles in the test client come from a client membership, as on a server. */
+const withMembership = (user: any, clientId: string) => (user && !user.memberships && Array.isArray(user.roles) && user.roles.length > 0
+  ? { ...user, memberships: [{ clientId, roles: [...user.roles], enabled: true }] }
+  : user);
+
 const buildContext = (user: any): any => ({
-  user,
-  partner: { key: 'tenant-a' },
+  user: withMembership(user, 'tenant-a-id'),
+  partner: { _id: 'tenant-a-id', key: 'tenant-a' },
   log: jest.fn(),
   hasRole: (role: string) => (user?.roles || []).includes(role),
   getService: (id: string) => {
@@ -87,6 +92,8 @@ beforeEach(() => {
   store = new InMemoryProgrammeStore();
   communicator = { send: jest.fn(async () => ({ success: true })) };
   workflowService = {
+    getWorkflows: jest.fn(async (filter: any) => ({ workflows: [{ nameSpace: filter.nameSpace, name: filter.name, version: filter.version }] })),
+    getRegisteredWorkflowPermissions: jest.fn(async () => ['VIEW', 'EXECUTE']),
     startWorkflow: jest.fn(async () => ({ id: 'child-1' })),
     cancelWorkflowInstance: jest.fn(async () => ({ success: true })),
     getWorkflowHistory: jest.fn(async () => ({ instances: [] })),
@@ -99,7 +106,7 @@ beforeEach(() => {
   service.store = store;
   // Rebuild is exercised separately; default to "no owner context" so dispatch uses
   // the tick's own context (which owns the fake workflow service).
-  service.ownerContextBuilder = jest.fn(async () => undefined);
+  service.ownerContextBuilder = jest.fn(async ({ userId, partnerKey }: any) => ({ ...(service.context as any), partner: { key: partnerKey }, user: { _id: userId, email: 'owner@example.com', roles: ['USER'] } })) as any;
   service.ghVerifier = jest.fn(async () => ({ kind: 'skipped' })) as any;
 
   mockTaskSave.mockClear();
@@ -107,6 +114,7 @@ beforeEach(() => {
 });
 
 const baseProgramme = (overrides: Record<string, any> = {}): any => ({
+  partnerKey: 'tenant-a',
   programmeId: PROGRAMME_ID,
   name: 'Reactor hardening',
   state: 'active',

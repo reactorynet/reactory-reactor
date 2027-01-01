@@ -5,6 +5,7 @@ import { InsertSnippetProps, InsertSnippetResult } from '../types';
 import { MacroErrorCode } from '../../errors';
 import { ChatState, Macro, MacroComponentDefinition } from '@reactory/server-modules/reactory-reactor/ai/openai/types/chat';
 import logger from '@reactory/server-core/logging';
+import { guardWritePath } from '../workflowTreeGuard';
 
 const execFileAsync = promisify(execFile);
 
@@ -197,7 +198,12 @@ export const InsertSnippet: Macro<InsertSnippetResult, InsertSnippetProps> = asy
     }
 
     const startLine = rawStart;
-    targetPath = path.trim();
+    // The path edited is exactly the resolved path that was judged.
+    const guarded = guardWritePath(path.trim(), 'edit');
+    if (guarded.ok === false) {
+      return fail(guarded.reason, MacroErrorCode.IO_PERMISSION_DENIED, 'validation', false);
+    }
+    targetPath = guarded.path;
     const fileExisted = existsSync(targetPath);
 
     if (!fileExisted) {

@@ -96,6 +96,11 @@ describe("ReactorConversationService - two calls to one tool in one batch", () =
     // results are distinguishable *by content*, not just by key. If the dispatcher
     // wrote one result twice, the content assertion fails.
     service.macroService = {
+      // The access decision is exercised in MacroAccessPaths.unit.test.ts; here it
+      // grants, and runs whatever `getMacro` currently returns.
+      authorizeMacroRun(name: string) {
+        return { allowed: true, roles: ['USER'], component: (this as any).getMacro(name) };
+      },
       getMacro: jest.fn((name: string) => async (args: any) => {
         macroInvocations.push({ name, args });
         return {

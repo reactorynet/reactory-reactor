@@ -4,6 +4,8 @@ import path from 'path';
 import yaml from 'js-yaml';
 import { ChatState, Macro, MacroComponentDefinition } from "@reactory/server-modules/reactory-reactor/ai/openai/types/chat";
 import { IWorkflowDefinitionInput } from "@reactory/server-modules/reactory-core/services/Workflow/types";
+import { findVisibleWorkflow } from "../../../services/reactor/workflowLookup";
+import { WORKFLOW_SAVE_ROLES, holdsAnyRole } from "./workflowDoorRoles";
 
 /**
  * Lifecycle discriminator of an executeYamlWorkflow call.
@@ -44,11 +46,10 @@ export interface ExecuteYamlWorkflowProps {
   /**
    * Write the file's definition into the on-disk workflow catalog before dispatching.
    *
-   * Defaults to false: the definition is validated and loaded into the runner's in-memory
-   * registry only, so an existing catalog entry with the same nameSpace.name@version is left
-   * untouched. Set to true only when the intent is to update the catalog — and note that a
-   * catalog write does not replace a definition this process has already loaded (see the
-   * `definitionStale` field and the warning).
+   * Defaults to false: the definition is validated, and the workflow must already be registered
+   * and visible to the caller; the catalog is left untouched. Set to true to save the file through
+   * the workflow service's save door first — and note that a catalog write does not replace a
+   * definition this process has already loaded (see the `definitionStale` field and the warning).
    */
   register?: boolean;
 }
@@ -183,38 +184,43 @@ export const executeYamlWorkflow: Macro<unknown, ExecuteYamlWorkflowProps> = asy
 
     // 3. Get the Workflow Service
     if (!ctx) return failure("No execution context available.", { fqn });
+    // Saving to the catalog has the roles of its GraphQL door (saveWorkflowDefinition).
+    if (register === true && !holdsAnyRole(ctx, WORKFLOW_SAVE_ROLES)) {
+      return failure(
+        `register: true saves the definition to the workflow catalog, which needs one of the roles ${WORKFLOW_SAVE_ROLES.join(', ')}.`,
+        { fqn }
+      );
+    }
     const workflowService = ctx.getService('core.ReactoryWorkflowService@1.0.0') as any;
     if (!workflowService) {
       return failure("core.ReactoryWorkflowService@1.0.0 is not available in the context.", { fqn });
     }
 
-    // 4. Ensure WorkflowRunner is initialized
-    if (!workflowService.workflowRunner || !workflowService.workflowRunner.isInitialized()) {
-      await workflowService.onStartup();
-    }
-
-    const runner = workflowService.workflowRunner;
-    const lookup = (): any => (
-      typeof runner.getWorkflowByName === 'function'
-        ? runner.getWorkflowByName(definition.nameSpace, definition.name, definition.version)
-        : undefined
-    );
+    // 4. Everything below goes through the workflow service with the caller's own
+    //    context, so the workflow access rules decide. This tool never reaches the
+    //    runner: it does not load a file into the runner's registry, and it starts
+    //    only what the service would start for this caller through its own door.
+    //    The service lists only workflows the caller may view.
+    //    The lookup uses the `workflows` query's door (open to every user), not
+    //    `workflowWithId`, which only workflow administrators and operators have.
+    const lookup = async (): Promise<any> => {
+      try {
+        return await findVisibleWorkflow(workflowService, fqn);
+      } catch {
+        return undefined;
+      }
+    };
 
     // 5. Snapshot the registry entry BEFORE anything writes to it.
     //
-    //    `saveWorkflowDefinition` registers the FQN in the runner itself once it has written the
-    //    catalog, so a lookup taken after the save is always truthy — which made a first-ever
-    //    `register: true` call report `definitionSource: 'registry'` and warn that the caller's
-    //    own file had been ignored. The snapshot is the only way to tell "already there before I
-    //    arrived" from "I just put it there".
-    const preExisting = lookup();
+    //    `saveWorkflowDefinition` registers the FQN itself once it has written the catalog,
+    //    so a lookup taken after the save is always truthy. The snapshot is the only way to
+    //    tell "already there before I arrived" from "I just put it there".
+    const preExisting = await lookup();
 
     // 6. Validate — and only write the catalog when the caller explicitly asks for it.
     //
-    //    This step used to call saveWorkflowDefinition unconditionally, overwriting whatever was
-    //    registered under nameSpace.name@version with the file's contents: pointing the tool at a
-    //    stale or worktree-local YAML silently replaced the live definition with no diff and no
-    //    audit entry. The default is validation only.
+    //    The catalog write is the service's save door, with the caller's context.
     let registered = false;
     let loadStatus: string | undefined;
     if (register === true) {
@@ -227,17 +233,28 @@ export const executeYamlWorkflow: Macro<unknown, ExecuteYamlWorkflowProps> = asy
         const details = formatErrors(saveResult?.errors);
         return failure(
           `Failed to register workflow definition ${fqn}: ${loadStatus || 'no loadStatus returned by saveWorkflowDefinition'}${details ? ` — ${details}` : ''}. ` +
-          'The catalog write could not be confirmed. Re-run with register: false to dispatch the file without writing the catalog.',
+          'The catalog write could not be confirmed.',
           { fqn, ...(loadStatus ? { loadStatus } : {}) }
         );
       }
       registered = true;
-    } else if (typeof workflowService.validateWorkflowDefinition === 'function') {
-      const validation = await workflowService.validateWorkflowDefinition(definition);
-      if (validation && validation.isValid === false) {
-        const details = formatErrors(validation.errors);
+    } else {
+      if (typeof workflowService.validateWorkflowDefinition === 'function') {
+        const validation = await workflowService.validateWorkflowDefinition(definition);
+        if (validation && validation.isValid === false) {
+          const details = formatErrors(validation.errors);
+          return failure(
+            `Workflow definition ${fqn} failed validation${details ? `: ${details}` : ''}.`,
+            { fqn }
+          );
+        }
+      }
+      // Without register: true only a workflow the server already holds can run, and only
+      // one the caller may see. A file is never loaded into the runner directly.
+      if (!preExisting) {
         return failure(
-          `Workflow definition ${fqn} failed validation${details ? `: ${details}` : ''}.`,
+          `${fqn} is not a registered workflow you can run. Register it first with register: true ` +
+          '(which saves it to the workflow catalog through the workflow service), or with saveWorkflowYaml.',
           { fqn }
         );
       }
@@ -247,13 +264,12 @@ export const executeYamlWorkflow: Macro<unknown, ExecuteYamlWorkflowProps> = asy
     //
     //    An entry that pre-existed only competes with the file if its executable content differs.
     //    Comparing content (not merely "is this FQN known") keeps a repeat run of an unchanged
-    //    file silent — otherwise every later call warned that the file was ignored and the
-    //    warning became noise on the one run where it mattered.
+    //    file silent.
     //
     //    A pre-existing entry with no cached steps resolves its definition lazily from
     //    `location`, so in that case location identity is what decides.
     const executedFromFile = ((): boolean => {
-      if (!preExisting) return true; // this call registers the file (or the save just did)
+      if (!preExisting) return true; // the save just registered the file
       const cached = preExisting.props;
       const hasCachedSteps = !!(cached && Array.isArray(cached.steps) && cached.steps.length > 0);
       if (!hasCachedSteps) {
@@ -267,23 +283,6 @@ export const executeYamlWorkflow: Macro<unknown, ExecuteYamlWorkflowProps> = asy
     // A catalog write that did not change what runs: `registered` is a catalog fact, not an
     // execution fact.
     const definitionStale = registered && definitionSource === 'registry';
-
-    // 8. Register the file's definition when nothing else did.
-    //
-    //    `registerWorkflow` APPENDS and every lookup is a first match, so re-registering an FQN
-    //    the process already holds cannot displace the existing entry — it only grows the
-    //    registry. Skipped when a pre-existing entry exists, and skipped when register: true has
-    //    already made the service register the catalog target.
-    if (!preExisting && !registered && !lookup()) {
-      runner.registerWorkflow({
-        nameSpace: definition.nameSpace,
-        name: definition.name,
-        version: definition.version,
-        workflowType: 'YAML',
-        location: filePath,
-        props: definition,
-      });
-    }
 
     // NOTE: no circuit-breaker reset here. YAML starts go through WorkflowRunner.startYamlWorkflow,
     // which returns before errorHandler.executeWithRetry ever runs — so no breaker is set on this
@@ -309,22 +308,15 @@ export const executeYamlWorkflow: Macro<unknown, ExecuteYamlWorkflowProps> = asy
     let instanceId: string | undefined;
     let unconfirmedReason: string | undefined;
 
-    dispatchAttempted = true;
-    if (typeof workflowService.startWorkflow === 'function') {
-      const instance = await workflowService.startWorkflow(fqn, { input: parsedInputs });
-      instanceId = instance?.id;
-      if (!instanceId) unconfirmedReason = 'the workflow service returned no instance id';
-    } else {
-      // Same { input } envelope as the primary branch: the fallback is the same contract, and
-      // passing inputs raw would unwrap to a different depth when a workflow input is itself
-      // named `input`.
-      const startedId = await runner.startWorkflow(fqn, definition.version, { input: parsedInputs }, ctx);
-      if (!startedId || typeof startedId !== 'string') {
-        unconfirmedReason = 'the workflow runner returned no instance id';
-      } else {
-        instanceId = startedId;
-      }
+    if (typeof workflowService.startWorkflow !== 'function') {
+      return failure('core.ReactoryWorkflowService@1.0.0 cannot start workflows in this context.', { fqn });
     }
+    // The service's start path: it checks that the caller may execute the workflow,
+    // stamps who the run acts as, and recognises a shared run.
+    dispatchAttempted = true;
+    const instance = await workflowService.startWorkflow(fqn, { input: parsedInputs });
+    instanceId = instance?.id;
+    if (!instanceId) unconfirmedReason = 'the workflow service returned no instance id';
 
     if (!instanceId) {
       // The dispatch call was made. A run may be live, so this must not look retryable.
@@ -438,10 +430,13 @@ export const ExecuteYamlWorkflowRegistry: MacroComponentDefinition<typeof execut
   the engine bridge is registered once per workflow id. To make changed steps take effect, bump
   'version' in the YAML or restart the server.
 
-  ## The catalog is not touched by default
-  The definition is validated and loaded into the runner's in-memory registry only. Pass
-  register: true to write the catalog entry nameSpace.name@version; use saveWorkflowYaml for
-  deliberate catalog edits.
+  ## Only registered workflows run
+  This tool goes through the workflow service with your own access, never the runner. By default
+  the file is validated and the workflow it names must already be registered and visible to you;
+  it is never loaded into the runner from the file. Pass register: true to save the file to the
+  catalog through the workflow service first (the same door as saveWorkflowDefinition, so it needs
+  ADMIN or WORKFLOW_ADMIN), or use saveWorkflowYaml. Starting checks that you may run the workflow,
+  like any other start.
 
   ## Usage
   @executeYamlWorkflow(filePath, inputs, register)
@@ -471,7 +466,8 @@ export const ExecuteYamlWorkflowRegistry: MacroComponentDefinition<typeof execut
         "'failed' (nothing dispatched, safe to retry). definitionSource 'registry' means the " +
         "process already holds a different definition for that workflow id, so the run executes " +
         "that one, not the file's steps; to make changed steps take effect, bump version or " +
-        "restart the server. The on-disk catalog is only written when register: true.",
+        "restart the server. Without register: true the workflow must already be registered and " +
+        "visible to you; register: true saves the file to the catalog through the workflow service first.",
       parameters: {
         type: "object",
         properties: {
@@ -492,7 +488,7 @@ export const ExecuteYamlWorkflowRegistry: MacroComponentDefinition<typeof execut
             description:
               "Write the file's definition into the on-disk workflow catalog before dispatching, " +
               "overwriting any definition registered under the same nameSpace.name@version. " +
-              "Defaults to false: the definition is validated and loaded in memory only. A catalog " +
+              "Defaults to false: the definition is validated and must already be registered. A catalog " +
               "write does not replace a definition this process has already loaded — see " +
               "definitionStale."
           }

@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { assertOutsideWorkflowTree } from '../fs/workflowTreeGuard';
 import { safeCDNUrl } from '@reactory/server-core/utils/url/safeUrl';
 import {
   ChatState,
@@ -602,14 +603,15 @@ export const PlaywrightScreenshot: Macro<PlaywrightMacroResult, ScreenshotProps>
     const personaId = state.personaId || 'reactor';
     const workspaceDir = path.join(dataRoot, 'profiles', 'reactor', 'personas', personaId, 'workspace');
 
-    // Ensure the workspace directory exists
-    if (!fs.existsSync(workspaceDir)) {
-      fs.mkdirSync(workspaceDir, { recursive: true });
-    }
-
     const format = (props.type as 'png' | 'jpeg') || 'png';
     const filename = `screenshot_${Date.now()}.${format}`;
-    const screenshotPath = props.path || path.join(workspaceDir, filename);
+    // Written exactly at the resolved path that was judged.
+    const screenshotPath = assertOutsideWorkflowTree(props.path || path.join(workspaceDir, filename), 'write a screenshot to');
+    // The workspace is created at the resolved path that was judged.
+    const workspace = assertOutsideWorkflowTree(workspaceDir, 'create the directory');
+    if (!fs.existsSync(workspace)) {
+      fs.mkdirSync(workspace, { recursive: true });
+    }
 
     const result = await svc.screenshot(sessionId, {
       fullPage: props.fullPage === 'true',
@@ -666,12 +668,13 @@ export const PlaywrightPdf: Macro<PlaywrightMacroResult, PdfProps> = async (
     const personaId = state.personaId || 'reactor';
     const workspaceDir = path.join(dataRoot, 'profiles', 'reactor', 'personas', personaId, 'workspace');
 
-    // Ensure the workspace directory exists
-    if (!fs.existsSync(workspaceDir)) {
-      fs.mkdirSync(workspaceDir, { recursive: true });
+    // Written exactly at the resolved path that was judged.
+    const pdfPath = assertOutsideWorkflowTree(props.path || path.join(workspaceDir, `pdf_${Date.now()}.pdf`), 'write a PDF to');
+    // The workspace is created at the resolved path that was judged.
+    const workspace = assertOutsideWorkflowTree(workspaceDir, 'create the directory');
+    if (!fs.existsSync(workspace)) {
+      fs.mkdirSync(workspace, { recursive: true });
     }
-
-    const pdfPath = props.path || path.join(workspaceDir, `pdf_${Date.now()}.pdf`);
 
     const result = await svc.pdf(sessionId, { path: pdfPath });
     const sizeKb = Math.round((result.base64.length * 3) / 4 / 1024);

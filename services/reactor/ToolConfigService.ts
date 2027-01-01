@@ -15,6 +15,7 @@ import {
   hasOverrideFields,
   loadToolOverridesFile,
   resolveToolOverride,
+  resolveToolOverrideForView,
   sanitiseToolOverride,
   toolConfigPath,
 } from '../../ai/tools/tool-config';
@@ -83,6 +84,15 @@ const DATABASE_COLLECTION = 'reactor_tool_configurations';
 /** How long a YAML stat result is reused before the file is checked again. */
 const YAML_STAT_TTL_MS = 2000;
 
+/** How often the database layer is re-read, so a change saved on one server reaches every server. */
+export const DATABASE_REFRESH_MS = 15_000;
+/** How long the first run decision in a process waits for the first database read. */
+export const FIRST_READ_WAIT_MS = 5_000;
+/** At most this many warnings are kept for the administrator's view. */
+export const MAX_WARNINGS = 50;
+/** A database read that has not settled after this long has failed; the next interval tries again. */
+export const DATABASE_READ_TIMEOUT_MS = 10_000;
+
 /**
  * `ToolConfigService` — owns the effective tool configuration.
  *
@@ -91,12 +101,19 @@ const YAML_STAT_TTL_MS = 2000;
  *
  *   code definition  <  ~/.reactor/tools.yaml  <  database
  *
+ * The database layer replaces a definition's values; the file layer only
+ * narrows the result (`resolveToolOverride`, `effectiveToolAccess`).
+ *
  * A snapshot is held in memory so the (synchronous) registry read paths —
  * `PersonaLoaderService.resolveTools`, session collection — can apply overrides
- * without awaiting. `refresh()` reloads the snapshot: on startup, before an
- * admin mutation, and whenever the YAML file's mtime changes (checked behind a
- * short TTL so a read path does not stat the filesystem per tool). An admin
- * mutation also repopulates the persona loader's registries.
+ * without awaiting. Each layer keeps its last good state: a database read that
+ * fails, or a file that cannot be read or parsed, leaves the previous layer in
+ * force and records a warning for administrators. The database layer is re-read
+ * by an interval timer started with the service; the file is re-read when its
+ * mtime changes (checked behind a short TTL). Run decisions need one successful
+ * database read in the process: the first decision waits for it, bounded
+ * (`whenReadable`), and is refused if it fails. An admin mutation refreshes the
+ * snapshot and repopulates the persona loader's registries.
  */
 @service({
   id: 'reactor.ToolConfigService@1.0.0',
@@ -117,12 +134,21 @@ class ToolConfigService implements Reactory.Service.IReactoryService {
   private fileOverrides: ToolOverridesFile = { tools: {}, macros: {} };
   private databaseOverrides: Record<string, ToolOverride> = {};
   private databaseDegraded = false;
+  /** True once the database layer has been read successfully in this process. */
+  private databaseReadOk = false;
+  private databaseRead?: Promise<boolean>;
+  /** Each read is numbered when it starts; a result older than the one applied is dropped. */
+  private readSequence = 0;
+  private appliedSequence = 0;
+  private refreshTimer?: ReturnType<typeof setInterval>;
   private databaseDegradedReason?: string;
+  private fileWarnings: string[] = [];
+  private fileLoadError?: string;
+  private databaseWarnings: string[] = [];
   private yamlPath: string = toolConfigPath();
   private yamlExists = false;
   private yamlMtimeMs: number | undefined;
   private lastYamlStatAt = 0;
-  private warnings: string[] = [];
   private loadedAt?: Date;
   private loaded = false;
 
@@ -143,6 +169,7 @@ class ToolConfigService implements Reactory.Service.IReactoryService {
   }
 
   async onStartup(): Promise<void> {
+    this.startRefreshTimer();
     try {
       await this.dropLegacyNameIndex();
       await this.refresh();
@@ -153,7 +180,6 @@ class ToolConfigService implements Reactory.Service.IReactoryService {
       );
     } catch (error: any) {
       // Never block startup over tool configuration.
-      this.warnings.push(`ToolConfigService startup refresh failed: ${error?.message || error}`);
       this.context?.warn?.(`ToolConfigService startup refresh failed: ${error?.message || error}`, null, 'reactor.ToolConfigService');
     }
   }
@@ -186,29 +212,102 @@ class ToolConfigService implements Reactory.Service.IReactoryService {
   /** Reload both layers into the in-memory snapshot. */
   async refresh(): Promise<void> {
     this.loadFileLayer();
-    const { overrides, ok } = await this.readDatabaseOverrides();
-    if (ok) {
-      this.databaseOverrides = overrides;
-      this.databaseDegraded = false;
-      this.databaseDegradedReason = undefined;
-    } else {
-      // Keep the last known good snapshot. Replacing it with {} would silently
-      // drop every database kill switch and role narrowing until the next
-      // successful refresh.
-      this.databaseDegraded = true;
-      this.databaseDegradedReason = 'database read failed — last known good overrides retained';
-    }
+    // A read of its own, started now: a read already in flight may have begun
+    // before a write this refresh follows.
+    await this.refreshDatabase({ own: true });
     this.loaded = true;
     this.loadedAt = new Date();
   }
 
-  /** Load the YAML layer (sync; records warnings). */
+  /**
+   * Re-reads the database layer every `DATABASE_REFRESH_MS`. The timer does not
+   * hold the process open. Started once, with the service.
+   */
+  startRefreshTimer(): void {
+    if (this.refreshTimer) return;
+    this.refreshTimer = setInterval(() => {
+      this.refreshDatabase().catch(() => undefined);
+    }, DATABASE_REFRESH_MS);
+    (this.refreshTimer as any)?.unref?.();
+  }
+
+  /** Stops the refresh timer (tests, shutdown). */
+  stopRefreshTimer(): void {
+    if (this.refreshTimer) clearInterval(this.refreshTimer);
+    this.refreshTimer = undefined;
+  }
+
+  /**
+   * Reads the database layer once; concurrent callers share the read. A failed
+   * read keeps the last good layer and is logged. Resolves to whether it succeeded.
+   */
+  refreshDatabase(options: { own?: boolean } = {}): Promise<boolean> {
+    if (this.databaseRead && !options.own) return this.databaseRead;
+    const sequence = ++this.readSequence;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<{ overrides: Record<string, ToolOverride>; ok: boolean; warnings: string[] }>((resolve) => {
+      timer = setTimeout(() => {
+        this.context?.error?.(
+          `ToolConfigService: the database read did not settle within ${DATABASE_READ_TIMEOUT_MS} ms; the last good overrides stay in force and the next interval reads again.`,
+          null, 'reactor.ToolConfigService',
+        );
+        resolve({ overrides: {}, ok: false, warnings: [] });
+      }, DATABASE_READ_TIMEOUT_MS);
+      (timer as any)?.unref?.();
+    });
+    const read = Promise.race([this.readDatabaseOverrides(), timeout])
+      .then(({ overrides, ok, warnings }) => {
+        // A read that started before the one already applied is older: drop it.
+        if (sequence < this.appliedSequence) return ok;
+        if (ok) {
+          this.appliedSequence = sequence;
+          this.databaseOverrides = overrides;
+          this.databaseWarnings = warnings.slice(0, MAX_WARNINGS);
+          this.databaseDegraded = false;
+          this.databaseDegradedReason = undefined;
+          this.databaseReadOk = true;
+        } else {
+          // Keep the last known good snapshot. Replacing it with {} would silently
+          // drop every database kill switch and role narrowing until the next
+          // successful refresh.
+          this.databaseDegraded = true;
+          this.databaseDegradedReason = 'database read failed — last known good overrides retained';
+        }
+        return ok;
+      })
+      .catch(() => false)
+      .finally(() => {
+        if (timer) clearTimeout(timer);
+        if (this.databaseRead === read) this.databaseRead = undefined;
+      });
+    if (!this.databaseRead) this.databaseRead = read;
+    return read;
+  }
+
+
+  /** Load the YAML layer (sync). A file that cannot be read or parsed keeps the last good layer. */
   private loadFileLayer(): void {
     this.yamlPath = toolConfigPath();
     const result = loadToolOverridesFile(this.yamlPath);
-    this.fileOverrides = result.overrides;
     this.yamlExists = result.exists;
-    this.warnings = result.warnings || [];
+    if (result.failed) {
+      const message = (result.warnings || [])[0] || 'the tool configuration file could not be read';
+      if (message !== this.fileLoadError) {
+        this.context?.warn?.(`ToolConfigService: ${message} The last good file layer stays in force.`, null, 'reactor.ToolConfigService');
+      }
+      this.fileLoadError = message;
+    } else {
+      this.fileOverrides = result.overrides;
+      this.fileLoadError = undefined;
+      const warnings = (result.warnings || []).slice(0, MAX_WARNINGS);
+      if (warnings.join('\n') !== this.fileWarnings.join('\n') && warnings.length > 0) {
+        this.context?.warn?.(
+          `ToolConfigService: the tool configuration file has ${warnings.length} warning(s); those fields are ignored: ${warnings.join('; ')}`,
+          null, 'reactor.ToolConfigService',
+        );
+      }
+      this.fileWarnings = warnings;
+    }
     try {
       this.yamlMtimeMs = result.exists ? fs.statSync(this.yamlPath).mtimeMs : undefined;
     } catch {
@@ -241,23 +340,66 @@ class ToolConfigService implements Reactory.Service.IReactoryService {
     }
   }
 
-  private async readDatabaseOverrides(): Promise<{ overrides: Record<string, ToolOverride>; ok: boolean }> {
+  /**
+   * Whether the configuration can be relied on for a run decision: the database
+   * layer has been read successfully in this process. After that the last good
+   * state of each layer is used; a later failed read refuses nothing.
+   */
+  isReadable(): boolean {
+    this.ensureRefreshing();
+    this.refreshFileIfChanged();
+    return this.databaseReadOk;
+  }
+
+  /**
+   * Starts the refresh timer, and a first database read, on the instance that is
+   * actually used. The server may run `onStartup` on another instance than the
+   * one later calls resolve, so the instance that answers starts itself.
+   */
+  private ensureRefreshing(): void {
+    this.startRefreshTimer();
+    if (!this.databaseReadOk && !this.databaseRead) this.refreshDatabase().catch(() => undefined);
+  }
+
+  /**
+   * For the first run decision in a process: waits, at most `timeoutMs`, for a
+   * database read when none has succeeded yet. Resolves to `isReadable()`.
+   */
+  async whenReadable(timeoutMs: number = FIRST_READ_WAIT_MS): Promise<boolean> {
+    this.startRefreshTimer();
+    if (this.databaseReadOk) return true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), timeoutMs);
+      (timer as any)?.unref?.();
+    });
+    try {
+      await Promise.race([this.refreshDatabase(), timeout]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    return this.databaseReadOk;
+  }
+
+  private async readDatabaseOverrides(): Promise<{ overrides: Record<string, ToolOverride>; ok: boolean; warnings: string[] }> {
     const result: Record<string, ToolOverride> = {};
+    const warnings: string[] = [];
     try {
       const docs: any[] = await (ToolConfigurationModel as any).find({}).lean();
       for (const doc of docs || []) {
         if (!doc?.name) continue;
-        const { override, warnings } = sanitiseToolOverride(doc, `database.${doc.name}`);
-        for (const warning of warnings) this.warnings.push(warning);
+        // The record's own fields are not override fields.
+        const { _id, __v, name, kind: _kind, createdAt, updatedAt, updatedBy, ...fields } = doc;
+        const { override, warnings: entryWarnings } = sanitiseToolOverride(fields, `database.${doc.name}`);
+        warnings.push(...entryWarnings);
         const kind: 'tool' | 'macro' = doc.kind === 'macro' ? 'macro' : 'tool';
         if (hasOverrideFields(override)) result[databaseOverrideKey(kind, doc.name)] = override;
       }
-      return { overrides: result, ok: true };
+      return { overrides: result, ok: true, warnings };
     } catch (error: any) {
       const message = `ToolConfigService: could not read database overrides: ${error?.message || error}`;
-      this.warnings.push(message);
       this.context?.error?.(message, { error }, 'reactor.ToolConfigService');
-      return { overrides: {}, ok: false };
+      return { overrides: {}, ok: false, warnings };
     }
   }
 
@@ -274,6 +416,7 @@ class ToolConfigService implements Reactory.Service.IReactoryService {
 
   /** The merged override for a tool or macro name (file defaults → file entry → database). */
   getOverride(name: string, kind: 'tool' | 'macro' = 'tool'): ToolOverride | undefined {
+    this.ensureRefreshing();
     this.refreshFileIfChanged();
     return resolveToolOverride(name, kind, this.fileOverrides, this.databaseOverrides);
   }
@@ -333,15 +476,30 @@ class ToolConfigService implements Reactory.Service.IReactoryService {
       ...(this.databaseDegradedReason ? { databaseDegradedReason: this.databaseDegradedReason } : {}),
       runtimeEnvironment: getRuntimeEnvironment(),
       loadedAt: this.loadedAt,
-      warnings: [...this.warnings],
+      warnings: [
+        ...(this.fileLoadError ? [`${this.fileLoadError} The last good file layer stays in force.`] : []),
+        ...this.fileWarnings,
+        ...(this.databaseDegradedReason ? [this.databaseDegradedReason] : []),
+        ...this.databaseWarnings,
+      ].slice(0, MAX_WARNINGS),
     };
   }
 
   // ─── Admin view ──────────────────────────────────────────────────────
 
+  /**
+   * The persona loader, with its registries filled. The instance a call resolves
+   * may not be the one whose `onStartup` filled them, so empty registries are
+   * filled here.
+   */
   private personaLoader(): any {
     try {
-      return this.context?.getService?.('reactor.PersonaLoaderService@1.0.0') as PersonaLoaderService | undefined;
+      const loader: any = this.context?.getService?.('reactor.PersonaLoaderService@1.0.0') as PersonaLoaderService | undefined;
+      if (loader && typeof loader.getRegisteredTools === 'function' && typeof loader.populateRegistries === 'function'
+        && loader.getRegisteredTools().size === 0) {
+        loader.populateRegistries();
+      }
+      return loader;
     } catch {
       return undefined;
     }
@@ -354,7 +512,7 @@ class ToolConfigService implements Reactory.Service.IReactoryService {
     macroName?: string,
   ): IToolConfigurationView {
     this.refreshFileIfChanged();
-    const merged = resolveToolOverride(name, kind, this.fileOverrides, this.databaseOverrides) || {};
+    const merged = resolveToolOverrideForView(name, kind, this.fileOverrides, this.databaseOverrides) || {};
     const fileEntry = kind === 'tool' ? this.fileOverrides.tools?.[name] : this.fileOverrides.macros?.[name];
     const dbEntry = this.databaseOverrides[databaseOverrideKey(kind, name)];
 

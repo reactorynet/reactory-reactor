@@ -250,7 +250,8 @@ describe('playwright chat macros against a provisioned browser', () => {
       state,
     );
     expect(screenshot.success).toBe(true);
-    expect((screenshot.data as Record<string, unknown>).path).toBe(shotPath);
+    // The tool writes, and reports, the resolved real path (macOS links /var to /private/var).
+    expect((screenshot.data as Record<string, unknown>).path).toBe(fs.realpathSync(shotPath));
     expect(fs.existsSync(shotPath)).toBe(true);
     expect(isPng(shotPath)).toBe(true);
 

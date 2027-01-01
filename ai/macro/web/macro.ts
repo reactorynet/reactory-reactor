@@ -5,6 +5,8 @@ import path from 'path';
 import os from 'os';
 import { createHash } from 'crypto';
 import { promises as fs } from 'fs';
+import { confineToFolder } from '../fs/workflowTreeGuard';
+import { decideMacroRun } from '../../../services/reactor/macroAccess';
 import logger from '@reactory/server-core/logging';
 import Reactory from '@reactorynet/reactory-core';
 import { StreamingMode } from "@reactory/server-modules/reactory-reactor/services/reactor/types/streaming.types";
@@ -203,8 +205,12 @@ const writeCacheFile = async (
 ): Promise<CachedFile> => {
   const webDir = path.join(cacheRoot, 'web');
   await fs.mkdir(webDir, { recursive: true });
-  const filename = `${prefix}-${Date.now()}-${shortHash(content)}.${ext}`;
-  const filePath = path.join(webDir, filename);
+  const filename = `${prefix}-${Date.now()}-${shortHash(content)}.${ext}`.replace(/[^A-Za-z0-9._-]/g, '_');
+  // Open to the HTTP tool roles: written only inside the session's cache folder,
+  // judged on the real path, and exactly at that path.
+  const confined = confineToFolder(path.join(webDir, filename), webDir, 'cache a response to');
+  if (confined.ok === false) throw new Error(confined.reason);
+  const filePath = confined.path;
   await fs.writeFile(filePath, content, 'utf-8');
   const stats = await fs.stat(filePath);
   return { path: filePath, size: stats.size };
@@ -351,6 +357,22 @@ export const HttpMacro: Macro<HttpMacroResult, HttpMacroProps> = async (
     return {
       success: false,
       error: authorisation.error,
+      tool: 'http',
+      params: props
+    };
+  }
+  // The verb's own tool (get, post, ...) and its configuration decide too, so a
+  // verb an administrator disabled or narrowed is not reached through http or fetch.
+  const verbDecision = decideMacroRun(
+    [GetMacroRegistry, PostMacroRegistry, PutMacroRegistry, DeleteMacroRegistry, PatchMacroRegistry] as any[],
+    String(verb).toLowerCase(),
+    (state as any)?.context || context,
+    { kind: 'tool' },
+  );
+  if (verbDecision.allowed === false) {
+    return {
+      success: false,
+      error: verbDecision.message,
       tool: 'http',
       params: props
     };

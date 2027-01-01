@@ -1333,7 +1333,8 @@ class SystemGraphManager implements ISystemGraphManager {
     };
   }
 
-  async getCatalogJobStatus(jobId: string): Promise<ReactorCatalogJobStatus> {
+  /** A catalog job's status, or `null` when the caller may not read that run or it does not exist. */
+  async getCatalogJobStatus(jobId: string): Promise<ReactorCatalogJobStatus | null> {
     if (this.projectService && typeof this.projectService.getCatalogJobStatus === 'function') {
       return this.projectService.getCatalogJobStatus(jobId);
     }
@@ -1343,11 +1344,8 @@ class SystemGraphManager implements ISystemGraphManager {
     if (projectSvc && typeof projectSvc.getCatalogJobStatus === 'function') {
       return projectSvc.getCatalogJobStatus(jobId);
     }
-    return {
-      jobId,
-      status: 'COMPLETE',
-      message: 'Job status retrieved',
-    };
+    // Without the project service no run can be read, so nothing is found.
+    return null;
   }
   
   onStartup(): Promise<void> {

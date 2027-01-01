@@ -2,22 +2,22 @@ import { service } from "@reactory/server-core/application/decorators/service";
 import { MacroComponentDefinition, Macro, MacroFunctions, ChatState } from "@reactory/server-modules/reactory-reactor/ai/openai/types/chat";
 import { 
  MacroRegistry as DefaultMacroRegistry, 
- executeMacro, 
- processMacroInstructionSet, 
- getMacro 
 } from "@reactory/server-modules/reactory-reactor/ai/macro/index";
 import Reactory from "@reactorynet/reactory-core";
 import AIPersonaProvider from "../AIPersonaProvider";
 import ToolResultProcessor from "../../../ai/macro/runtime/ToolResultProcessor";
 import {
-  getRuntimeEnvironment,
-  isToolEnvironmentAllowed,
-  resolveEffectiveToolEnvironment,
-} from "../../../ai/tool-environment";
-import {
-  evaluateToolPolicy,
-  toolPolicyFromContext,
-} from "../sessionToolPolicy";
+  MacroAccessDecision,
+  MacroAccessGrant,
+  MacroLookupKind,
+  authorizeMacroRun,
+  decideMacroRun,
+  mayRunMacroDefinition,
+  MacroAccessOptions,
+  UNREADABLE_TOOL_CONFIG,
+  resolveToolConfig,
+  toolConfigReady,
+} from "../macroAccess";
 
 @service({
   id: "reactor.ReactorMacroService@1.0.0",
@@ -78,6 +78,49 @@ class ReactorMacroService implements Reactory.Service.IReactoryService {
     }
   }
 
+  /** The caller a decision is made for: the chat state's context, else this service's. */
+  private callerContext(state?: ChatState | null): Reactory.Server.IReactoryContext {
+    return ((state as any)?.context || this.context) as Reactory.Server.IReactoryContext;
+  }
+
+  /**
+   * The one decision on running a macro or tool (`../macroAccess.ts`), against
+   * this service's registry and the tool configuration overrides. Throws
+   * `MacroAccessDenied` when the caller may not run it.
+   */
+  authorizeMacroRun<T = unknown>(
+    name: string,
+    context: Reactory.Server.IReactoryContext,
+    kind: MacroLookupKind = 'macro',
+  ): MacroAccessGrant<T> {
+    return authorizeMacroRun<T>(this.macroRegistry, name, context, this.decisionOptions(context, kind));
+  }
+
+  /** `authorizeMacroRun` without throwing. */
+  decideMacroRun<T = unknown>(
+    name: string,
+    context: Reactory.Server.IReactoryContext,
+    kind: MacroLookupKind = 'macro',
+  ): MacroAccessDecision<T> {
+    return decideMacroRun<T>(this.macroRegistry, name, context, this.decisionOptions(context, kind));
+  }
+
+  /** Lets the first run in a process wait, bounded, for the tool configuration's first read. */
+  async whenToolConfigReady(): Promise<void> {
+    await toolConfigReady(this.context);
+  }
+
+  /**
+   * The tool configuration for a decision: this service's own registry first
+   * (the configuration is server-wide), else the caller's. A lookup that fails
+   * makes the decision refuse.
+   */
+  private decisionOptions(context: Reactory.Server.IReactoryContext, kind: MacroLookupKind): MacroAccessOptions {
+    const own = resolveToolConfig(this.context);
+    if (own.ok === false) return { kind, toolConfig: UNREADABLE_TOOL_CONFIG };
+    return own.config ? { kind, toolConfig: own.config } : { kind };
+  }
+
   listMacros(): MacroComponentDefinition<unknown>[] {
     // return only macros that the user has access to
     if (!this.macroRegistry || this.macroRegistry.length === 0) {
@@ -86,24 +129,16 @@ class ReactorMacroService implements Reactory.Service.IReactoryService {
     }
 
     const toolConfig = this.toolConfigService();
-    const filtered = this.macroRegistry
-      .map((macro) => (toolConfig ? toolConfig.getEffectiveMacro(macro) : macro))
-      .filter((macro) => {
-        if ((macro as any).enabled === false) return false;
-        if (!isToolEnvironmentAllowed(resolveEffectiveToolEnvironment(undefined, macro as any))) return false;
-        if (macro.roles && macro.roles.length > 0) {
-          return this.context.hasAnyRole(macro.roles);
-        }
-        return true; // No roles defined, so accessible to all
-      });
-
-    return filtered;
+    return this.macroRegistry
+      .filter((macro) => mayRunMacroDefinition(macro, this.context, { toolConfig: this.decisionOptions(this.context, 'macro').toolConfig }))
+      .map((macro) => (toolConfig ? toolConfig.getEffectiveMacro(macro) : macro));
   }
 
   /**
    * Returns all macros in the registry without role-based filtering.
    * Used by internal services (e.g. PersonaLoaderService) that need
    * the full registry to resolve persona tool/macro references at startup.
+   * Nothing returned here may be run without `authorizeMacroRun`.
    */
   listAllMacros(): MacroComponentDefinition<unknown>[] {
     return [...this.macroRegistry];
@@ -116,6 +151,7 @@ class ReactorMacroService implements Reactory.Service.IReactoryService {
       return [];
     }
 
+    await this.whenToolConfigReady();
   
     // load the persona from using AIPersonaProvider service
     const personaProvider =  this.context.getService<AIPersonaProvider>("reactor.AIPersonaProvider@1.0.0");
@@ -128,118 +164,64 @@ class ReactorMacroService implements Reactory.Service.IReactoryService {
       this.context.error(`Persona with id ${personaId} not found`, { personaId }, "ReactorMacroService.listMacrosForPersona");
       return [];
     }
-    // use the persona macros to assign the persona to the macro    
+    // The persona names the macros it uses; the caller must also be allowed to run each one.
     const toolConfig = this.toolConfigService();
-    const registry = this.macroRegistry.map((macro) => (toolConfig ? toolConfig.getEffectiveMacro(macro) : macro));
-    const filtered = registry.filter(macro => {
-      if ((macro as any).enabled === false) return false;
-      if (!isToolEnvironmentAllowed(resolveEffectiveToolEnvironment(undefined, macro as any))) return false;            
-      // check if the persona has access to the macro
-      let allowed = false;
-      persona.macros?.forEach((personaMacro) => {
-        if (
-          macro.nameSpace === personaMacro.nameSpace &&
-          macro.name === personaMacro.name && 
-          macro.version === personaMacro.version) {
-            // check if the macro has roles defined
-          if (macro.roles && macro.roles.length > 0) {
-            allowed = this.context.hasAnyRole(macro.roles);
-          } else {
-            allowed = true; // No roles defined, so accessible to all
-          }
-        }        
-      });
-      return allowed;
-    });
-
-    return filtered;
+    return this.macroRegistry
+      .filter((macro) => (persona.macros || []).some((personaMacro) =>
+        macro.nameSpace === personaMacro.nameSpace &&
+        macro.name === personaMacro.name &&
+        macro.version === personaMacro.version))
+      .filter((macro) => mayRunMacroDefinition(macro, this.context, { toolConfig: this.decisionOptions(this.context, 'macro').toolConfig }))
+      .map((macro) => (toolConfig ? toolConfig.getEffectiveMacro(macro) : macro));
   }
 
-  getMacro<T = unknown>(name: string): Macro<T> | undefined {
-    const rawMacro = this.macroRegistry.find(m => m.name === name);
-    if (!rawMacro) {
-      this.context.error(`Macro ${name} not found in registry`, { name }, "ReactorMacroService.getMacro");
+  /**
+   * The function of a macro the caller may run, or `undefined` (and a logged
+   * reason) when the decision refuses: unknown, disabled, wrong environment, no
+   * declared roles, or a role the caller does not hold.
+   */
+  getMacro<T = unknown>(name: string, context?: Reactory.Server.IReactoryContext): Macro<T> | undefined {
+    const decision = this.decideMacroRun<T>(name, context || this.context, 'macro');
+    if (decision.allowed === false) {
+      this.context.error(`Macro ${name} refused: ${decision.message}`, { name, reason: decision.reason }, "ReactorMacroService.getMacro");
       return undefined;
     }
-
-    const toolConfig = this.toolConfigService();
-    const macroDef: any = toolConfig ? toolConfig.getEffectiveMacro(rawMacro) : rawMacro;
-
-    if (macroDef.enabled === false) {
-      this.context.error(`Macro ${name} is disabled`, { name }, "ReactorMacroService.getMacro");
-      return undefined;
-    }
-
-    if (macroDef.roles && macroDef.roles.length > 0) { 
-      const hasAccess = this.context.hasAnyRole(macroDef.roles);
-      if (!hasAccess) {
-        this.context.error(`Access denied for macro ${name}`, { roles: macroDef.roles }, "ReactorMacroService.getMacro");
-        return undefined;
-      }
-    }
-
-    return macroDef?.component as unknown as Macro<T>;
+    return decision.component;
   }
 
-  getMacroFromTool(toolName: string): Macro<T> | undefined {
-    const macroDef = this.macroRegistry.find(m => m.tools?.some(tool => tool.function?.name === toolName));
-    return macroDef?.component as unknown as Macro<T>;
+  /** As `getMacro`, looking the name up as a tool function name first. */
+  getMacroFromTool<T = unknown>(toolName: string, context?: Reactory.Server.IReactoryContext): Macro<T> | undefined {
+    const decision = this.decideMacroRun<T>(toolName, context || this.context, 'tool');
+    if (decision.allowed === false) {
+      this.context.error(`Tool ${toolName} refused: ${decision.message}`, { toolName, reason: decision.reason }, "ReactorMacroService.getMacroFromTool");
+      return undefined;
+    }
+    return decision.component;
   }
 
   async executeTool<T = unknown>(toolName: string, params: any, state: ChatState): Promise<any> { 
-    // Execution guard: resolve the effective configuration from the registry (not
-    // from the caller's session) so an override is enforced and a stale session
-    // cannot run a tool that is disabled or not available in this environment.
-    const rawMacro = this.macroRegistry.find(m => m.tools?.some(tool => tool.function?.name === toolName));
-    const rawTool = rawMacro?.tools?.find((tool) => tool.function?.name === toolName);
-    const toolConfig = this.toolConfigService();
-    const effectiveTool: any = rawTool && toolConfig ? toolConfig.getEffectiveTool(rawTool) : rawTool;
-    const effectiveMacro: any = rawMacro && toolConfig ? toolConfig.getEffectiveMacro(rawMacro) : rawMacro;
+    // The decision is made against this service's registry and configuration,
+    // never the caller's session, for the caller whose context the chat state
+    // carries. MCP `tools/call` and the provider tool loops reach this method
+    // with a tool name from the caller, so the call path decides, not the listing.
+    const executionContext = this.callerContext(state);
+    await this.whenToolConfigReady();
+    const grant = this.authorizeMacroRun<T>(toolName, executionContext, 'tool');
 
-    // Environment, enabled AND role — the same policy used when a session's tools
-    // are collected. MCP `tools/call` and the provider loops reach this method
-    // directly with a tool name from the caller, so filtering the *listing* by
-    // role (toolsList) is not enough: the call path must enforce it too.
-    const executionContext = (state as any)?.context || this.context;
-    const policy = toolPolicyFromContext(executionContext, {
-      macros: effectiveMacro ? [effectiveMacro] : [],
-    });
-    const verdict = evaluateToolPolicy(effectiveTool || ({} as any), policy);
-    if (!verdict.allowed) {
-      if (verdict.reason === 'disabled') {
-        throw new Error(`Tool ${toolName} is disabled.`);
-      }
-      if (verdict.reason === 'role') {
-        throw new Error(`User does not have permission to use tool ${toolName}.`);
-      }
-      const environment = resolveEffectiveToolEnvironment(effectiveTool, effectiveMacro);
-      throw new Error(`Tool ${toolName} is only available in ${environment}; this server runs as ${getRuntimeEnvironment()}.`);
-    }
-
-    // Use the macro registry in this service
-    const macro = this.getMacroFromTool(toolName);
-    if (macro && typeof macro === "function") {
-      // Bug fix: forward this service's own execution context both as the
-      // Macro signature's optional 3rd `context` param AND as a fallback on
-      // `state.context`. Role-gated macros (e.g. the `shell` macro's
-      // `secureShell`/`hasAnyRole` check) read `state.context`, not the 3rd
-      // param, so without the state fallback here a caller whose ChatState
-      // predates this fix (or omits context for any other reason) would
-      // still fail closed with a false 'Unauthorized' even though this
-      // service already holds a perfectly valid context via DI.
-      const stateWithContext: ChatState = state?.context ? state : { ...state, context: this.context };
-      const rawResult = await macro(params, stateWithContext, this.context) as T;
-      const processed = ToolResultProcessor.process(
-        toolName,
-        params,
-        rawResult,
-        stateWithContext,
-        this.context
-      );
-      return processed.result;
-    } else {
-      throw new Error(`Tool ${toolName} not found`);
-    }
+    // Forward this service's own execution context both as the Macro signature's
+    // optional 3rd `context` param AND as a fallback on `state.context`: macros
+    // that check roles themselves (the `shell` macro's `secureShell`) read
+    // `state.context`.
+    const stateWithContext: ChatState = state?.context ? state : { ...state, context: this.context };
+    const rawResult = await grant.component(params, stateWithContext, this.context) as T;
+    const processed = ToolResultProcessor.process(
+      toolName,
+      params,
+      rawResult,
+      stateWithContext,
+      this.context
+    );
+    return processed.result;
   }
  
   async executeMacro<T = unknown>(macro: string, state: ChatState): Promise<any> {
@@ -249,12 +231,9 @@ class ReactorMacroService implements Reactory.Service.IReactoryService {
     if (!match) throw new Error(`Invalid macro format: ${macro}`);
     const [_macro, ...params] = match.slice(1);
     const splitParams = params[0].split(',');
-    const macroToExecute = this.getMacro<T>(_macro);
-    if (macroToExecute && typeof macroToExecute === "function") {
-      return await macroToExecute([...splitParams], state) as T;
-    } else {
-      throw new Error(`Macro ${_macro} not found`);
-    }
+    await this.whenToolConfigReady();
+    const grant = this.authorizeMacroRun<T>(_macro, this.callerContext(state), 'macro');
+    return await grant.component([...splitParams] as any, state) as T;
   }
 
   async processMacroInstructionSet(macros: string[], state: ChatState): Promise<any> {

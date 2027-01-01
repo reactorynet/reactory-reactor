@@ -60,7 +60,7 @@ macros:
     expect(warnings.length).toBeGreaterThan(0);
   });
 
-  it('merges file defaults < file entry < database (database wins)', () => {
+  it('merges file defaults < file entry; the database replaces, the file filters', () => {
     const file = {
       defaults: { roles: ['DEFAULT'] },
       tools: { shell: { environment: ToolEnvironment.LOCAL, roles: ['FILE'] } },
@@ -69,8 +69,8 @@ macros:
     const db = { [databaseOverrideKey('tool', 'shell')]: { roles: ['DB'] } };
 
     const merged = resolveToolOverride('shell', 'tool', file as any, db);
-    expect(merged?.environment).toBe(ToolEnvironment.LOCAL); // from file entry
-    expect(merged?.roles).toEqual(['DB']); // database wins
+    expect(merged?.roles).toEqual(['DB']); // the database replaces the definition's roles
+    expect(merged?.fileFilter).toEqual({ environment: ToolEnvironment.LOCAL, roles: ['FILE'] }); // the file entry, over its defaults, filters
   });
 
   it('keeps tool and macro overrides distinct when they share a name', () => {

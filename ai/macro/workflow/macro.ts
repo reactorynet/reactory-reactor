@@ -1,6 +1,8 @@
 import Reactory from "@reactorynet/reactory-core";
 import { readFileSync } from "fs";
 import { ChatState, Macro } from "@reactory/server-modules/reactory-reactor/ai/openai/types/chat";
+import { decideMacroRun } from "../../../services/reactor/macroAccess";
+import { decideServiceMethodCall, isCallableServiceMethod, mayResolveService } from "./serviceRegisterPolicy";
 import {
   ServiceRegisterProps,
   RunWorkflowProps,
@@ -94,13 +96,35 @@ function interpolateParams(params: Record<string, unknown>, ctx: Record<string, 
 // ── Workflow execution engine ───────────────────────
 
 /**
- * Resolves the macro function for a given macro name from the state context.
- * We import lazily to avoid circular dependency with the macro index.
+ * The function a step runs, decided by the one macro decision
+ * (`services/reactor/macroAccess.ts`) for the caller in the chat state: through
+ * `reactor.ReactorMacroService@1.0.0` (which also holds the macros other modules
+ * contribute) when it is available, else against the built-in registry. A step
+ * names a macro or a tool; a name with no definition, or one the caller may not
+ * run, is refused with the reason.
  */
-async function resolveMacro(macroName: string): Promise<Macro<unknown> | null> {
+async function resolveMacro(
+  macroName: string,
+  state: ChatState,
+): Promise<{ macro: Macro<unknown> | null; error?: string }> {
+  const context: any = state?.context;
+  let macroService: any;
+  try {
+    macroService = context?.getService?.('reactor.ReactorMacroService@1.0.0');
+  } catch {
+    macroService = undefined;
+  }
+  if (macroService && typeof macroService.decideMacroRun === 'function') {
+    let decision = macroService.decideMacroRun(macroName, context, 'macro');
+    if (decision.allowed === false && decision.reason === 'not_found') {
+      decision = macroService.decideMacroRun(macroName, context, 'tool');
+    }
+    return decision.allowed === true ? { macro: decision.component } : { macro: null, error: decision.message };
+  }
   // Lazy import to avoid circular dependency between workflow/macro.ts and ../index.ts
-  const { getMacro } = await import('../index');
-  return getMacro(macroName) ?? null;
+  const { MacroRegistry } = await import('../index');
+  const decision = decideMacroRun(MacroRegistry, macroName, context, { kind: 'macro' });
+  return decision.allowed === true ? { macro: decision.component } : { macro: null, error: decision.message };
 }
 
 /**
@@ -124,12 +148,12 @@ async function executeStep(
   }
 
   try {
-    const macro = await resolveMacro(step.macro);
+    const { macro, error } = await resolveMacro(step.macro, state);
     if (!macro) {
       return {
         stepId: step.id,
         success: false,
-        error: `Macro "${step.macro}" not found in MacroRegistry`,
+        error: error || `Macro "${step.macro}" is not registered on this server.`,
       };
     }
 
@@ -238,7 +262,7 @@ export const ServiceRegister: Macro<string | object | object[], ServiceRegisterP
     }
   }
 
-  const { action, name, nameSpace, version, props: serviceProps = null, func = null, funcParams, format = 'string' } = props;
+  const { action, name, nameSpace, version, func = null, funcParams, format = 'string' } = props;
 
   if(action) {
     switch(action) {
@@ -254,10 +278,35 @@ export const ServiceRegister: Macro<string | object | object[], ServiceRegisterP
       }
       case 'get': { 
         if (name && nameSpace && version) {
-          const service = state.context?.getService<any>(`${nameSpace}.${name}@${version}`, serviceProps);
+          const serviceId = `${nameSpace}.${name}@${version}`;
+          // Only what the caller could reach through the service's own door
+          // (`serviceRegisterPolicy.ts`): allow-listed methods by their door's
+          // roles, anything else for administrators only, and the workflow,
+          // access, keychain and archive services only through the allow-list.
+          const decision = func
+            ? decideServiceMethodCall(serviceId, String(func), state.context)
+            : (mayResolveService(serviceId, state.context)
+              ? { allowed: true }
+              : { allowed: false, reason: `You may not use ${serviceId} through svc.` });
+          if (!decision.allowed) {
+            return {
+              success: false,
+              error: (decision as any).reason,
+              instructions: `## Service Call Refused\n\n${(decision as any).reason}`,
+            };
+          }
+          // No service properties from the caller: the service is built as its own door builds it.
+          const service = state.context?.getService<any>(serviceId);
           if(service) {
             if(func && funcParams) { 
-              const result = await service[func](...funcParams);
+              if (!isCallableServiceMethod(service, String(func))) {
+                return {
+                  success: false,
+                  error: `${serviceId} has no method ${func}`,
+                  instructions: `## Method Not Found\n\n**${serviceId}** has no method **${func}**.`,
+                };
+              }
+              const result = await service[func](...(Array.isArray(funcParams) ? funcParams : [funcParams]));
               return {
                 success: true,
                 data: result,
@@ -414,10 +463,6 @@ export const ServiceRegisterComponentDefinition: Reactory.IReactoryComponentDefi
           version: {
             type: "string",
             description: "The service version"
-          },
-          props: {
-            type: "object",
-            description: "Service properties"
           },
           func: {
             type: "string",

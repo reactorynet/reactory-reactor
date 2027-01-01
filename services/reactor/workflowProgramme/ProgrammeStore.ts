@@ -72,6 +72,8 @@ export interface IProgrammeQuery {
    * hidden behind everyone else's.
    */
   ownerUserId?: string;
+  /** Client scope: only programmes of this client. */
+  partnerKey?: string;
 }
 
 export interface IProgrammeStore {
@@ -131,6 +133,7 @@ export class MongoProgrammeStore implements IProgrammeStore {
     }
     if (query.dispatchId) filter['packages.dispatchId'] = query.dispatchId;
     if (query.ownerUserId) filter.ownerUserId = query.ownerUserId;
+    if (query.partnerKey) filter.partnerKey = query.partnerKey;
     return WorkflowProgrammeModel.find(filter as any)
       .sort({ createdAt: 1 })
       .limit(Math.max(1, limit))

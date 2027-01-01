@@ -4,6 +4,7 @@ import { ChatState, Macro, MacroComponentDefinition } from '@reactory/server-mod
 import logger from '@reactory/server-core/logging';
 import { MacroErrorCode } from '../../errors';
 import { summarisePayload } from '../payloadSummary';
+import { guardWritePath } from '../workflowTreeGuard';
 
 export interface SafeEditFileProps {
   /** The file path to edit */
@@ -78,7 +79,18 @@ export const SafeEditFile: Macro<SafeEditFileResult, SafeEditFileProps> = async 
   }
 
   try {
-    const resolvedPath = targetPath.trim();
+    // The path edited is exactly the resolved path that was judged.
+    const guarded = guardWritePath(typeof targetPath === 'string' ? targetPath.trim() : targetPath, 'edit');
+    if (guarded.ok === false) {
+      return {
+        success: false,
+        error: guarded.reason,
+        errorCode: MacroErrorCode.IO_PERMISSION_DENIED,
+        tool: 'safeEditFile',
+        params: resultParams
+      };
+    }
+    const resolvedPath = guarded.path;
     if (!existsSync(resolvedPath)) {
       return {
         success: false,
@@ -128,7 +140,18 @@ export const SafeEditFile: Macro<SafeEditFileResult, SafeEditFileProps> = async 
     }
 
     // 3. Write final content to a temporary file (bypassing open process locks on original file)
-    const tempPath = `${resolvedPath}.tmp-${Date.now()}`;
+    // The temporary file is judged like the target.
+    const guardedTemp = guardWritePath(`${resolvedPath}.tmp-${Date.now()}`, 'edit');
+    if (guardedTemp.ok === false) {
+      return {
+        success: false,
+        error: guardedTemp.reason,
+        errorCode: MacroErrorCode.IO_PERMISSION_DENIED,
+        tool: 'safeEditFile',
+        params: resultParams
+      };
+    }
+    const tempPath = guardedTemp.path;
     await fs.writeFile(tempPath, content, 'utf8');
 
     // 4. Verify temp file was written correctly

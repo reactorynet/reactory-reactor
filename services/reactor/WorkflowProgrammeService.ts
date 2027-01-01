@@ -12,7 +12,22 @@ import WorkflowProgrammeModel, {
   PackageState,
   ProgrammeState,
 } from '../../models/WorkflowProgramme';
-import { hasAdministrativeRole, isSystemIdentity } from './identity';
+import { InsufficientPermissions } from '@reactory/server-core/exceptions';
+import { administersClient, callerClientKey, inRecordClient, isSystemIdentity, mayTickEveryProgramme } from './identity';
+
+/** Another client's programme is answered exactly as a missing one. */
+function notFound(programme: { programmeId?: string } | null | undefined): { ok: false; code: 'not_found'; error: string } {
+  return { ok: false, code: 'not_found', error: `No programme "${programme?.programmeId}".` };
+}
+
+/** A tick the caller may not ask for. Thrown, so a workflow run that asked shows the error. */
+export class ProgrammeTickRefused extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ProgrammeTickRefused';
+  }
+}
+import { findVisibleWorkflow } from './workflowLookup';
 import {
   defaultProgrammeStore,
   IProgrammeQuery,
@@ -56,6 +71,63 @@ import {
  * Pause/abort are document state only: pause does not touch in-flight children,
  * and both require a real person (the owner or an admin), never the system user.
  */
+
+/**
+ * Thrown when a lookup cannot tell whether a dispatch created a child. The
+ * package is then left as it is: re-arming could start a second child.
+ */
+export class ChildLookupUnknown extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ChildLookupUnknown';
+  }
+}
+
+/**
+ * Thrown by `startChild` when the start made no child: it failed before it
+ * reached the workflow service (the owner's context could not be built, the
+ * service was unavailable), or the workflow service refused it. Such a start is
+ * an attempt: the package is retried up to `maxAttempts`, then fails with the error.
+ */
+export class ChildStartNotAttempted extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ChildStartNotAttempted';
+  }
+}
+
+/**
+ * Whether a start failed before the engine created an instance, by what the
+ * server's errors carry:
+ *
+ *  - the access check: `InsufficientPermissions` (code `USER-401`), and a start
+ *    answered as if the workflow were not registered (a plain `Error`, by its
+ *    message);
+ *  - a user-owned workflow that may not start (`UserWorkflowStartError`, for
+ *    example when its client has user-owned workflows turned off);
+ *  - an identity that cannot be resolved (`WorkflowIdentityError`);
+ *  - a runner whose host is not initialised, and a YAML definition that does not
+ *    parse (plain `Error`s, by their exact messages).
+ *
+ * Any other error may have come after the engine started a run, and is treated
+ * as such.
+ */
+export function isStartRefusal(error: any): boolean {
+  if (!error) return false;
+  if (error instanceof InsufficientPermissions) return true;
+  const name = String(error?.name || '');
+  const className = String(error?.constructor?.name || '');
+  const code = String(error?.code || '');
+  const message = String(error?.message || '');
+  return code === 'USER-401'
+    || className === 'InsufficientPermissions'
+    || name === 'UserWorkflowStartError' || className === 'UserWorkflowStartError'
+    || name === 'WorkflowIdentityError' || className === 'WorkflowIdentityError'
+    || /^Access denied: execute on /.test(message)
+    || /^Workflow not registered: /.test(message)
+    || message === 'Workflow host not initialized'
+    || /^YAML workflow \S+ could not be parsed from /.test(message);
+}
 
 /** The durable tick. One instance per minute; see the schedule file. */
 export const PROGRAMME_RECONCILER_WORKFLOW_ID = 'reactor.WorkflowProgrammeReconciler@1.0.0';
@@ -337,13 +409,9 @@ export interface IReportPackageOutcomeInput {
 export interface IReconcileInput {
   programmeId?: string;
   limit?: number;
-  /** A `dispatching` package older than this with no child is re-armed. */
-  staleMs?: number;
-  leaseMs?: number;
   maxDispatchesPerTick?: number;
   maxVerificationsPerTick?: number;
   verificationIntervalMs?: number;
-  now?: Date | string;
 }
 
 export interface IProgrammeTickResult {
@@ -514,8 +582,10 @@ interface IAuthorisationResult {
 /**
  * `lifeCycle` stays at the decorator default (`instance`) so the service is built
  * with the context that resolves it. That is what lets the tick hold the
- * reconciler instance's identity while child dispatch is deliberately performed
- * under the PROGRAMME OWNER's rebuilt context (see `dispatchContext`).
+ * reconciler instance's identity while everything the reconciler does to a child
+ * (start it, look it up, read its status, cancel it) is performed under the
+ * PROGRAMME OWNER's rebuilt context (see `ownerContext`), never the tick's: under
+ * the run rule the owner, who started the child, may read and control it.
  */
 @service({
   id: 'reactor.WorkflowProgrammeService@1.0.0',
@@ -537,6 +607,13 @@ class WorkflowProgrammeService {
   /** Persistence. Tests assign an in-memory implementation. */
   store: IProgrammeStore = defaultProgrammeStore;
 
+  /** The reconciler's clock. Tests assign a fixed one; callers cannot set it. */
+  clock?: () => Date;
+
+  private now(): Date {
+    return typeof this.clock === 'function' ? this.clock() : new Date();
+  }
+
   /** `gh` runner. Tests assign a fake so the adapter body runs for real. */
   ghExec: (file: string, args: string[], options?: any) => Promise<{ stdout?: any; stderr?: any }> =
     defaultGhExec as any;
@@ -549,9 +626,25 @@ class WorkflowProgrammeService {
     dispatchId: string,
     programme: IWorkflowProgramme,
     pkg?: Pick<IProgrammePackage, 'childWorkflowId' | 'dispatchedAt'>,
+    asContext?: Reactory.Server.IReactoryContext,
   ): Promise<{ id?: string; instanceId?: string; status?: any; data?: any } | undefined> {
-    const workflowService = this.getWorkflowService();
-    if (!workflowService || typeof workflowService.getWorkflowHistory !== 'function') return undefined;
+    // Read as the programme's owner, who started the child: under the run rule a
+    // run's starter may read it, the reconciler's own identity may not. A person
+    // aborting the programme passes their own context. When the owner's context
+    // cannot be built this throws, so a failed lookup is never taken for "no
+    // child" (which would re-arm the package and start a second one).
+    let lookupContext = asContext;
+    if (!lookupContext) {
+      try {
+        lookupContext = await this.ownerContext(programme);
+      } catch (error: any) {
+        throw new ChildLookupUnknown(error?.message || String(error));
+      }
+    }
+    const workflowService = this.getServiceFrom(lookupContext, WORKFLOW_SERVICE_ID);
+    if (!workflowService || typeof workflowService.getWorkflowHistory !== 'function') {
+      throw new ChildLookupUnknown(`${WORKFLOW_SERVICE_ID} is not available to the programme's owner`);
+    }
 
     // The DISPATCH may have used a package-level override (see `startChild`), so
     // recovery must search the same definition the child was started under.
@@ -569,6 +662,9 @@ class WorkflowProgrammeService {
     const filter: Record<string, any> = { workflowDefinitionId: childWorkflowId };
     const dispatchedAt = pkg?.dispatchedAt ? new Date(pkg.dispatchedAt).getTime() : NaN;
     if (Number.isFinite(dispatchedAt)) {
+      if (dispatchedAt > this.now().getTime() + HISTORY_SKEW_MS) {
+        throw new ChildLookupUnknown(`dispatch ${dispatchId} is dated after the reconciler's clock`);
+      }
       filter.createdAfter = new Date(dispatchedAt - HISTORY_SKEW_MS);
     }
 
@@ -586,20 +682,73 @@ class WorkflowProgrammeService {
       if (match) return match;
       // A short page is the last page; paginating past it would burn queries per tick.
       if (instances.length < HISTORY_PAGE_SIZE) break;
+      if (page === HISTORY_MAX_PAGES) {
+        throw new ChildLookupUnknown(`the owner's runs of ${childWorkflowId} fill more pages than one lookup reads`);
+      }
     }
+    // "No child" only when the owner's runs can be listed at all. A run of this
+    // programme that the owner can read by id but that their list does not show
+    // means the list is not working (for example a store that cannot limit a
+    // list to the runs a person started): that is "cannot tell", and the caller
+    // must not re-arm.
+    await this.assertOwnerRunsListable(workflowService, programme);
     return undefined;
   }
 
-  /** Starts one child. Overridable in tests. */
+  /**
+   * "No child" needs proof that the owner's runs can be listed: a child this
+   * programme already has must be readable by id and found in that list.
+   * Otherwise the lookup cannot tell, and throws `ChildLookupUnknown`.
+   */
+  private async assertOwnerRunsListable(workflowService: any, programme: IWorkflowProgramme): Promise<void> {
+    const known = (programme?.packages || [])
+      .map((pkg) => sanitiseOptionalString((pkg as any)?.childInstanceId))
+      .filter((id): id is string => !!id);
+    if (known.length === 0) {
+      throw new ChildLookupUnknown(`programme ${programme.programmeId} has no child yet to confirm that its owner's runs can be listed`);
+    }
+    if (typeof workflowService?.getWorkflowHistoryById !== 'function') {
+      throw new ChildLookupUnknown('the owner\'s runs cannot be read by id');
+    }
+    const probeId = known[0];
+    const byId = await workflowService.getWorkflowHistoryById(probeId);
+    if (!byId) {
+      throw new ChildLookupUnknown(`child ${probeId} of programme ${programme.programmeId} cannot be read by its owner`);
+    }
+    const definitionId = sanitiseOptionalString((byId as any).workflowDefinitionId);
+    for (let page = 1; page <= HISTORY_MAX_PAGES; page += 1) {
+      const listed: any = await workflowService.getWorkflowHistory(
+        definitionId ? { workflowDefinitionId: definitionId } : {},
+        { page, limit: HISTORY_PAGE_SIZE, sortField: 'createTime', sortOrder: 'desc' },
+      );
+      const instances: any[] = listed?.instances || [];
+      if (instances.some((item) => String(item?.id || item?.instanceId || '') === probeId)) return;
+      if (instances.length < HISTORY_PAGE_SIZE) break;
+    }
+    throw new ChildLookupUnknown(
+      `the runs of programme ${programme.programmeId} cannot be listed for its owner, so a missing child cannot be told from one that exists`,
+    );
+  }
+
+  /**
+   * Starts one child, as the programme's owner, through the workflow service's
+   * start path: the service refuses a workflow the owner may not execute, stamps
+   * who the run acts as, and recognises a shared run. Overridable in tests.
+   */
   async startChild(
     programme: IWorkflowProgramme,
     pkg: IProgrammePackage,
     dispatchId: string,
   ): Promise<any> {
-    const context = await this.dispatchContext(programme);
+    let context: Reactory.Server.IReactoryContext;
+    try {
+      context = await this.ownerContext(programme);
+    } catch (error: any) {
+      throw new ChildStartNotAttempted(error?.message || String(error));
+    }
     const workflowService = this.getServiceFrom(context, WORKFLOW_SERVICE_ID);
     if (!workflowService || typeof workflowService.startWorkflow !== 'function') {
-      throw new Error(`${WORKFLOW_SERVICE_ID} is unavailable`);
+      throw new ChildStartNotAttempted(`${WORKFLOW_SERVICE_ID} is unavailable`);
     }
     const input: Record<string, any> = {
       ...(programme.childInputDefaults || {}),
@@ -609,10 +758,17 @@ class WorkflowProgrammeService {
       programmeId: programme.programmeId,
       packageId: pkg.id,
     };
-    return workflowService.startWorkflow(
-      pkg.childWorkflowId || programme.childWorkflowId || DEFAULT_CHILD_WORKFLOW_ID,
-      { input },
-    );
+    try {
+      return await workflowService.startWorkflow(
+        pkg.childWorkflowId || programme.childWorkflowId || DEFAULT_CHILD_WORKFLOW_ID,
+        { input },
+      );
+    } catch (error: any) {
+      if (isStartRefusal(error)) {
+        throw new ChildStartNotAttempted(`the start made no child: ${error?.message || String(error)}`);
+      }
+      throw error;
+    }
   }
 
   /**
@@ -622,8 +778,15 @@ class WorkflowProgrammeService {
    * dead": without it, a healthy 12-hour `core.ProcessAITicket` run was escalated as
    * "gone silent" at 45/90/135 minutes and failed at ~180 while still working.
    */
-  async childStatusLookup(instanceId: string): Promise<{ status?: any; statusLabel?: string } | undefined> {
-    const workflowService = this.getWorkflowService();
+  async childStatusLookup(
+    instanceId: string,
+    programme?: IWorkflowProgramme,
+  ): Promise<{ status?: any; statusLabel?: string } | undefined> {
+    // As the owner (see `findChildByDispatchId`); a failure to build that
+    // context throws, and the caller treats a throw as "cannot tell".
+    const workflowService = programme
+      ? this.getServiceFrom(await this.ownerContext(programme), WORKFLOW_SERVICE_ID)
+      : this.getWorkflowService();
     if (!workflowService || typeof workflowService.getWorkflowHistoryById !== 'function') return undefined;
     const item: any = await workflowService.getWorkflowHistoryById(instanceId);
     return item || undefined;
@@ -660,22 +823,22 @@ class WorkflowProgrammeService {
   }
 
   /**
-   * Rebuilds the PROGRAMME OWNER's context for a dispatch, so the child workflow
-   * (and every chat session / task it creates) belongs to the person who created
-   * the programme rather than to the reconciler's system identity.
-   *
-   * Falls back to the current context when no owner email is recorded — the tick
-   * must still dispatch, and the child's own identity checks remain in force.
+   * Rebuilds the PROGRAMME OWNER's context from their user id and client key, so
+   * the child workflow (and every chat session / task it creates) belongs to the
+   * person who created the programme rather than to the reconciler's identity.
+   * `createWorkflowContext` throws when the user or the client cannot be resolved;
+   * that is a failure here too (see `ownerContext`). Overridable in tests.
    */
   async ownerContextBuilder(identity: {
-    userEmail?: string;
+    userId: string;
     partnerKey?: string;
   }): Promise<Reactory.Server.IReactoryContext | undefined> {
-    if (!identity?.userEmail) return undefined;
+    if (!identity?.userId) return undefined;
     const { createWorkflowContext } = await import(
       '@reactory/server-modules/reactory-core/workflow/YamlFlow/execution/YamlFlowRuntime'
     );
-    return createWorkflowContext(identity);
+    if (!identity?.partnerKey) return undefined;
+    return createWorkflowContext({ userId: identity.userId, partnerKey: identity.partnerKey });
   }
 
   constructor(_props?: Reactory.Service.IReactoryServiceProps, context?: Reactory.Server.IReactoryContext) {
@@ -738,6 +901,10 @@ class WorkflowProgrammeService {
       };
     }
 
+    if (!callerClientKey(this.context)) {
+      return { created: false, code: 'no_client', error: 'A programme belongs to a client: act in one to create it.' };
+    }
+
     const name = sanitiseOptionalString(input?.name);
     if (!name) return { created: false, code: 'invalid_name', error: '`name` is required.' };
 
@@ -759,6 +926,21 @@ class WorkflowProgrammeService {
       return { created: false, code: 'invalid_packages', error: errors.join('; '), errors };
     }
 
+    // The child workflow id comes from the caller, so it is not trusted: the
+    // caller (who becomes the owner) must be allowed to start it, as the workflow
+    // service decides. Each dispatch is checked again, as the owner, by the
+    // service's start path.
+    const childWorkflowId = sanitiseOptionalString(input?.childWorkflowId) || DEFAULT_CHILD_WORKFLOW_ID;
+    if (!(await this.callerMayExecute(childWorkflowId))) {
+      return {
+        created: false,
+        code: 'child_workflow_not_permitted',
+        error:
+          `You may not start ${childWorkflowId}, or no such workflow is registered. A programme can start ` +
+          'only a workflow its owner may run, named as nameSpace.name@version.',
+      };
+    }
+
     if (await this.store.findByProgrammeId(programmeId)) {
       return {
         created: false,
@@ -776,7 +958,7 @@ class WorkflowProgrammeService {
       ownerUserId: user._id,
       ownerEmail: String(user.email || ''),
       partnerKey: (this.context as any)?.partner?.key,
-      childWorkflowId: sanitiseOptionalString(input?.childWorkflowId) || DEFAULT_CHILD_WORKFLOW_ID,
+      childWorkflowId,
       childInputDefaults: input?.childInputDefaults,
       slaMinutes: clampNumber(input?.slaMinutes, 1, 24 * 60, DEFAULT_SLA_MINUTES),
       maxAttempts: clampNumber(input?.maxAttempts, 1, 20, DEFAULT_MAX_ATTEMPTS),
@@ -803,10 +985,34 @@ class WorkflowProgrammeService {
     return { created: true, programme: toProgrammeView(doc) };
   }
 
+  /**
+   * Whether the caller may start `workflowId` (the `execute` permission), asked of
+   * the workflow service with the caller's own context. An unknown id, one the
+   * caller cannot see and one they may only view are refused alike. Only a full
+   * `nameSpace.name@version` id is looked up. Overridable in tests.
+   */
+  async callerMayExecute(workflowId: string): Promise<boolean> {
+    if (!/^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+@[A-Za-z0-9_.-]+$/.test(String(workflowId || ''))) return false;
+    const workflowService = this.getWorkflowService();
+    if (!workflowService || typeof workflowService.getRegisteredWorkflowPermissions !== 'function') {
+      return false;
+    }
+    try {
+      // Through the `workflows` query's door (open to USER), not `workflowWithId`.
+      const entry = await findVisibleWorkflow(workflowService, workflowId);
+      if (!entry) return false;
+      const permissions = await workflowService.getRegisteredWorkflowPermissions(entry);
+      return Array.isArray(permissions) && permissions.some((p: unknown) => String(p).toUpperCase() === 'EXECUTE');
+    } catch {
+      return false;
+    }
+  }
+
   /** Read one programme. Owners and admins only; the system identity may read. */
   async getProgramme(input: { programmeId: string }): Promise<any> {
     const programmeId = sanitiseOptionalString(input?.programmeId);
     if (!programmeId) return { found: false, code: 'invalid_programme_id', error: '`programmeId` is required.' };
+    if (!this.callerKnown()) return { found: false, code: 'no_identity', error: 'A signed-in user is required to read a programme.' };
     const doc = await this.store.findByProgrammeId(programmeId);
     if (!doc) return { found: false, code: 'not_found', error: `No programme "${programmeId}".` };
     const auth = this.authoriseRead(doc);
@@ -818,11 +1024,15 @@ class WorkflowProgrammeService {
   async listProgrammes(input: { state?: ProgrammeState; limit?: number } = {}): Promise<any> {
     const state = sanitiseOptionalString(input?.state) as ProgrammeState | undefined;
     const user: any = (this.context as any)?.user;
-    const isAdmin = hasAdministrativeRole(this.context);
+    const isAdmin = administersClient(this.context);
     const limit = clampNumber(input?.limit, 1, 200, 25);
 
     const query: IProgrammeQuery = {};
     if (state) query.state = state;
+    // Only programmes of the client the caller acts in.
+    const clientKey = callerClientKey(this.context);
+    if (!clientKey) return { programmes: [], total: 0, code: 'no_client' };
+    query.partnerKey = clientKey;
     if (!isAdmin) {
       if (!user?._id) return { programmes: [], total: 0, code: 'no_identity' };
       // Filtered IN THE QUERY (the model indexes { ownerUserId, state }): slicing a
@@ -843,6 +1053,7 @@ class WorkflowProgrammeService {
   async pause(input: IProgrammeControlInput): Promise<IControlResult> {
     const programmeId = sanitiseOptionalString(input?.programmeId);
     if (!programmeId) return { paused: false, code: 'invalid_programme_id', reason: '`programmeId` is required.' };
+    if (!this.callerKnown()) return { paused: false, code: 'no_identity', reason: 'A signed-in user is required to control a programme.' };
     const doc = await this.store.findByProgrammeId(programmeId);
     if (!doc) return { paused: false, code: 'not_found', reason: `No programme "${programmeId}".` };
 
@@ -884,6 +1095,7 @@ class WorkflowProgrammeService {
   async resume(input: IProgrammeControlInput): Promise<IControlResult> {
     const programmeId = sanitiseOptionalString(input?.programmeId);
     if (!programmeId) return { resumed: false, code: 'invalid_programme_id', reason: '`programmeId` is required.' };
+    if (!this.callerKnown()) return { resumed: false, code: 'no_identity', reason: 'A signed-in user is required to control a programme.' };
     const doc = await this.store.findByProgrammeId(programmeId);
     if (!doc) return { resumed: false, code: 'not_found', reason: `No programme "${programmeId}".` };
 
@@ -919,6 +1131,7 @@ class WorkflowProgrammeService {
   async abort(input: IProgrammeControlInput): Promise<IControlResult> {
     const programmeId = sanitiseOptionalString(input?.programmeId);
     if (!programmeId) return { aborted: false, code: 'invalid_programme_id', reason: '`programmeId` is required.' };
+    if (!this.callerKnown()) return { aborted: false, code: 'no_identity', reason: 'A signed-in user is required to control a programme.' };
     const doc = await this.store.findByProgrammeId(programmeId);
     if (!doc) return { aborted: false, code: 'not_found', reason: `No programme "${programmeId}".` };
 
@@ -966,7 +1179,8 @@ class WorkflowProgrammeService {
       let instanceId = pkg.childInstanceId;
       if (!instanceId && pkg.state === 'dispatching' && pkg.dispatchId) {
         try {
-          const child = await this.findChildByDispatchId(pkg.dispatchId, aborted, pkg);
+          // As the person aborting, who may read the run (the owner, or an administrator).
+          const child = await this.findChildByDispatchId(pkg.dispatchId, aborted, pkg, this.context);
           instanceId = sanitiseOptionalString((child as any)?.id || (child as any)?.instanceId);
         } catch (lookupError: any) {
           cancelError = `child lookup failed: ${lookupError?.message || String(lookupError)}`;
@@ -1036,6 +1250,14 @@ class WorkflowProgrammeService {
     if (!doc) return { reported: false, reason: `No package owns dispatch id "${dispatchId}".` };
 
     const programme = asPlain(doc);
+    // The child reports as the owner it runs as; the system account may report too.
+    const reporter: any = (this.context as any)?.user;
+    const ownerReports = !!reporter?._id
+      && String(reporter._id) === String((programme as any).ownerUserId)
+      && inRecordClient(this.context, (programme as any).partnerKey);
+    if (!ownerReports && !(reporter && isSystemIdentity(reporter))) {
+      return { reported: false, reason: `No package owns dispatch id "${dispatchId}".` };
+    }
     const pkg = (programme.packages || []).find((entry) => entry.dispatchId === dispatchId);
     if (!pkg) return { reported: false, reason: `No package owns dispatch id "${dispatchId}".` };
     if (isTerminalPackageState(pkg.state)) {
@@ -1134,6 +1356,7 @@ class WorkflowProgrammeService {
     const doc = (await this.store.findMany({ dispatchId }, 1))[0];
     if (!doc) return { found: false, reason: `No package owns dispatch id "${dispatchId}".` };
     const programme = asPlain(doc);
+    if (!this.authoriseRead(programme).ok) return { found: false, reason: `No package owns dispatch id "${dispatchId}".` };
     const pkg = (programme.packages || []).find((entry) => entry.dispatchId === dispatchId);
     if (!pkg) return { found: false, reason: `No package owns dispatch id "${dispatchId}".` };
     return {
@@ -1172,14 +1395,16 @@ class WorkflowProgrammeService {
    * guard.
    */
   async reconcile(input: IReconcileInput = {}): Promise<IReconcileResult> {
-    const now = input?.now ? new Date(input.now) : new Date();
+    // The clock, the stale window and the lease are the server's own, never a
+    // caller's: they are what keeps a second child from starting.
+    const now = this.now();
     const limit = clampNumber(input?.limit, 1, 200, 25);
     const programmeId = sanitiseOptionalString(input?.programmeId);
 
     const options: ITickOptions = {
       now,
-      staleMs: clampNumber(input?.staleMs, 1_000, 24 * 60 * 60_000, DEFAULT_DISPATCH_STALE_MS),
-      leaseMs: clampNumber(input?.leaseMs, 1_000, 10 * 60_000, DEFAULT_LEASE_MS),
+      staleMs: DEFAULT_DISPATCH_STALE_MS,
+      leaseMs: DEFAULT_LEASE_MS,
       maxDispatchesPerTick: clampNumber(input?.maxDispatchesPerTick, 1, 50, DEFAULT_MAX_DISPATCHES_PER_TICK),
       maxVerificationsPerTick: clampNumber(input?.maxVerificationsPerTick, 0, 50, DEFAULT_MAX_VERIFICATIONS_PER_TICK),
       verificationIntervalMs: clampNumber(
@@ -1189,6 +1414,23 @@ class WorkflowProgrammeService {
         DEFAULT_VERIFICATION_INTERVAL_MS,
       ),
     };
+
+    // The reconciler's schedule runs as the server's system context and ticks
+    // every programme; so may a holder of a platform role. Anyone else may tick
+    // only one programme they may control. A refusal is an error, so the
+    // workflow run that asked for the tick shows it.
+    if (!mayTickEveryProgramme(this.context)) {
+      if (!programmeId) {
+        throw new ProgrammeTickRefused(
+          'Only the server\'s system context or a platform role may tick every programme; name one you own or administer. ' +
+          'The reconciler\'s schedule runs as the server\'s system context, or as the account SYSTEM_USER_EMAIL names.',
+        );
+      }
+      if (!this.callerKnown()) throw new ProgrammeTickRefused('A signed-in user is required to tick a programme.');
+      const target = await this.store.findByProgrammeId(programmeId);
+      const auth = target ? this.authoriseControl(target as any) : { ok: false, error: `No programme "${programmeId}".` };
+      if (!auth.ok) throw new ProgrammeTickRefused(auth.error || `No programme "${programmeId}".`);
+    }
 
     const query: IProgrammeQuery = programmeId
       ? { programmeId }
@@ -1398,9 +1640,48 @@ class WorkflowProgrammeService {
         continue;
       }
 
+      // A start that made no child (it never reached the workflow service, or the
+      // service refused it) is an attempt: re-arm until `maxAttempts`, then fail
+      // the package with the error.
+      if ((pkg as any).startNotAttempted === true) {
+        const tried = Number(pkg.attempt || 0);
+        if (tried >= Number(programme.maxAttempts || DEFAULT_MAX_ATTEMPTS)) {
+          await this.store.transitionPackage({
+            programmeId: programme.programmeId,
+            packageId: pkg.id,
+            expect: { state: 'dispatching', dispatchId: pkg.dispatchId },
+            set: {
+              state: 'failed',
+              completedAt: options.now,
+              lastProgressAt: options.now,
+              lastError: `${pkg.lastError || 'the child could not be started'} (after ${tried} dispatch attempt(s))`,
+              outcomeSource: 'reconciler',
+            },
+          });
+          continue;
+        }
+        await rearm(
+          pkg,
+          { state: 'dispatching', dispatchId: pkg.dispatchId },
+          { state: 'ready', lastProgressAt: options.now },
+          ['dispatchId', 'dispatchedAt', 'childInstanceId', 'startNotAttempted'],
+        );
+        continue;
+      }
+
       // The package's OWN child workflow id is what dispatch used (and recorded),
-      // so the lookup must use the same one.
-      const child = await this.findChildByDispatchId(pkg.dispatchId, programme, pkg);
+      // so the lookup must use the same one. When the lookup cannot tell whether a
+      // child exists, the package is left as it is: no re-arm, no second start.
+      let child: any;
+      try {
+        child = await this.findChildByDispatchId(pkg.dispatchId, programme, pkg);
+      } catch (error: any) {
+        if (!(error instanceof ChildLookupUnknown)) throw error;
+        await this.store.updatePackage(programme.programmeId, pkg.id, {
+          lastError: `cannot tell whether dispatch ${pkg.dispatchId} created a child (${error.message}); not re-armed`,
+        });
+        continue;
+      }
       if (child) {
         const instanceId = sanitiseOptionalString((child as any).id || (child as any).instanceId);
         const moved = await this.store.transitionPackage({
@@ -1605,7 +1886,7 @@ class WorkflowProgrammeService {
         let child: { status?: any; statusLabel?: string } | undefined;
         let lookupError: string | undefined;
         try {
-          child = await this.childStatusLookup(pkg.childInstanceId);
+          child = await this.childStatusLookup(pkg.childInstanceId, programme);
         } catch (error: any) {
           lookupError = error?.message || String(error);
         }
@@ -1810,7 +2091,7 @@ class WorkflowProgrammeService {
         });
 
         if (!adopted) {
-          const cancel = await this.cancelChild(instanceId);
+          const cancel = await this.cancelChild(instanceId, programme);
           const reason =
             `child ${instanceId} was started but could not be adopted (the package or ` +
             'programme moved while the start was in flight)' +
@@ -1843,7 +2124,10 @@ class WorkflowProgrammeService {
         const message = error?.message || String(error);
         await this.store.updatePackage(programme.programmeId, pkg.id, {
           lastError: `dispatch failed: ${message}`,
-        });
+          // A start that never reached the workflow service made no child, so the
+          // next recovery may re-arm it without a lookup.
+          ...(error instanceof ChildStartNotAttempted ? { startNotAttempted: true } : {}),
+        } as any);
         this.log('error', 'programme package dispatch failed; recovery deferred to the next tick', {
           programmeId: programme.programmeId,
           packageId: pkg.id,
@@ -2144,23 +2428,38 @@ class WorkflowProgrammeService {
     return new Date(candidates.length ? Math.max(...candidates) : Date.now());
   }
 
-  /** Rebuild the owner's context for a dispatch, falling back to the tick's own. */
-  private async dispatchContext(programme: IWorkflowProgramme): Promise<Reactory.Server.IReactoryContext> {
-    const ownerEmail = String(programme.ownerEmail || '').trim();
-    if (!ownerEmail) return this.context;
-    try {
-      const rebuilt = await this.ownerContextBuilder({
-        userEmail: ownerEmail,
-        partnerKey: programme.partnerKey,
-      });
-      if (rebuilt) return rebuilt;
-    } catch (error: any) {
-      this.log('warn', 'could not rebuild the programme owner context; dispatching as the tick identity', {
-        programmeId: programme.programmeId,
-        error: error?.message,
-      });
+  /**
+   * The context a programme acts in: its owner's, and nobody else's. Throws when
+   * the programme records no owner, when the owner's context cannot be built, or
+   * when what comes back is not the owner (or is the system account). There is no
+   * fallback to the reconciler's own context: a programme acts with exactly the
+   * access its owner has.
+   */
+  private async ownerContext(programme: IWorkflowProgramme): Promise<Reactory.Server.IReactoryContext> {
+    const ownerUserId = String((programme as any)?.ownerUserId || '').trim();
+    if (!ownerUserId) {
+      throw new Error(`programme ${programme?.programmeId} records no owner, so it cannot act`);
     }
-    return this.context;
+    const partnerKey = String(programme?.partnerKey || '').trim();
+    if (!partnerKey) {
+      throw new Error(`programme ${programme?.programmeId} records no client, so it cannot act`);
+    }
+    const context = await this.ownerContextBuilder({ userId: ownerUserId, partnerKey });
+    const user: any = (context as any)?.user;
+    const actualId = String(user?._id || user?.id || '').trim();
+    const actualClient = String((context as any)?.partner?.key || '').trim();
+    if (!context || actualId !== ownerUserId || actualClient !== partnerKey) {
+      throw new Error(`could not act as the owner of programme ${programme.programmeId}`);
+    }
+    if (isSystemIdentity(user)) {
+      throw new Error(`programme ${programme.programmeId} cannot act as the system account`);
+    }
+    return context as Reactory.Server.IReactoryContext;
+  }
+
+  /** Whether the caller is a signed-in user. Asked before a lookup, so the answer does not depend on what exists. */
+  private callerKnown(): boolean {
+    return !!(this.context as any)?.user?._id;
   }
 
   private authoriseRead(programme: IWorkflowProgramme): IAuthorisationResult {
@@ -2176,8 +2475,11 @@ class WorkflowProgrammeService {
     if (!user?._id) {
       return { ok: false, code: 'no_identity', error: 'A signed-in user is required to read a programme.' };
     }
-    if (hasAdministrativeRole(this.context)) return { ok: true };
+    // Owners and administrators act only in the programme's own client; another
+    // client's programme is answered as a missing one.
+    if (!inRecordClient(this.context, (programme as any).partnerKey)) return notFound(programme);
     if (String((programme as any).ownerUserId) === String(user._id)) return { ok: true };
+    if (administersClient(this.context)) return { ok: true };
     return { ok: false, code: 'not_authorised', error: 'This programme belongs to another user.' };
   }
 
@@ -2199,8 +2501,9 @@ class WorkflowProgrammeService {
         error: 'The system account cannot pause or abort a programme: the audit trail must name a person.',
       };
     }
+    if (!inRecordClient(this.context, (programme as any).partnerKey)) return notFound(programme);
     if (String((programme as any).ownerUserId) === String(user._id)) return { ok: true, user };
-    if (hasAdministrativeRole(this.context)) return { ok: true, user };
+    if (administersClient(this.context)) return { ok: true, user };
     return { ok: false, code: 'not_authorised', error: 'Only the programme owner or an administrator may do that.' };
   }
 
@@ -2221,8 +2524,20 @@ class WorkflowProgrammeService {
    * Cancel one child instance. Never throws: a cancel that fails is evidence to
    * record, not an exception that would abandon the remaining packages.
    */
-  private async cancelChild(instanceId: string): Promise<{ cancelled: boolean; error?: string }> {
-    const workflowService = this.getWorkflowService();
+  private async cancelChild(
+    instanceId: string,
+    programme?: IWorkflowProgramme,
+  ): Promise<{ cancelled: boolean; error?: string }> {
+    // The reconciler cancels as the owner who started the child; a person who
+    // aborts a programme cancels as themselves (no programme given).
+    let workflowService: any;
+    try {
+      workflowService = programme
+        ? this.getServiceFrom(await this.ownerContext(programme), WORKFLOW_SERVICE_ID)
+        : this.getWorkflowService();
+    } catch (error: any) {
+      return { cancelled: false, error: error?.message || String(error) };
+    }
     if (!workflowService || typeof workflowService.cancelWorkflowInstance !== 'function') {
       return { cancelled: false, error: `${WORKFLOW_SERVICE_ID} is unavailable` };
     }

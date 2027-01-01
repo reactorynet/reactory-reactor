@@ -1,6 +1,7 @@
 import { MacroComponentDefinition, ChatState } from "@reactory/server-modules/reactory-reactor/ai/openai/types/chat";
 import fs from 'fs';
 import path from 'path';
+import { confineToFolder } from '../../../macro/fs/workflowTreeGuard';
 
 export type CreateLearningPathParams = {
   subject: string;
@@ -84,7 +85,7 @@ const CreateLearningPathMacro = async (
     };
   }
 
-  if (!level) {
+  if (!level || !['beginner', 'intermediate', 'advanced'].includes(String(level))) {
     return {
       success: false,
       error: "Learning level is required (beginner, intermediate, or advanced).",
@@ -135,10 +136,14 @@ const CreateLearningPathMacro = async (
 
     // Save to file if requested
     if (saveToFile) {
-      const pathFileName = `${learningPath.id}.json`;
-      const pathFilePath = path.join(learningPathsDir, pathFileName);
+      const pathFileName = `${String(learningPath.id).replace(/[^A-Za-z0-9._-]/g, '-')}.json`;
+      // This tool is open to USER: it writes only inside the learning paths folder,
+      // judged on the real path, and writes exactly that path.
+      const confined = confineToFolder(path.join(learningPathsDir, pathFileName), learningPathsDir, 'save the learning path to');
+      const pathFilePath = confined.ok === true ? confined.path : undefined;
       
       try {
+        if (!pathFilePath) throw new Error((confined as any).reason);
         fs.writeFileSync(pathFilePath, JSON.stringify(learningPath, null, 2));
         context.debug("Learning path saved to file", { pathFilePath }, "CreateLearningPathMacro");
       } catch (error) {

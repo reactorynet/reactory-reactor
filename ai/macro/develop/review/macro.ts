@@ -3,18 +3,24 @@ import os from 'os';
 import { promises as fs, readFileSync, existsSync, statSync } from 'fs';
 import git from '../git';
 import { ChatState, Macro, MacroComponentDefinition } from '@reactory/server-modules/reactory-reactor/ai/openai/types/chat';
-import { 
-  FileMacros, 
-  RemoveDirectory, 
-  ReadFile as fileIn,
-  ListDirectory as dirIn, 
-  WriteFile as fileOut } from '../../fs/macro';
+import { FileMacros } from '../../fs/macro';
 import { getAIResponse, createPrompt, extractResponse } from '@reactory/server-modules/reactory-reactor/ai/openai/chat/questions/factory';
 import { template } from 'lodash';
 import { CodeReviewFileProps, CodeReviewProps, CodeReviewFileMacroResult, CodeReviewMacroResult } from './types';
 import { Default as DefaultReviewSpecification } from './specifications';
 import { strongRandom } from 'utils';
 import logger from '@reactory/server-core/logging';
+import { decideMacroRun } from '../../../../services/reactor/macroAccess';
+
+/**
+ * Runs one of the file macros on the caller's behalf, only if the caller may run
+ * it themselves (services/reactor/macroAccess.ts).
+ */
+const runFileMacro = async (name: string, props: any, state: ChatState): Promise<any> => {
+  const innerDecision = decideMacroRun(FileMacros, name, state?.context, { kind: 'macro' });
+  if (innerDecision.allowed === false) throw new Error(innerDecision.message);
+  return innerDecision.component(props, state);
+};
 
 /**
  * Checks if a path is directory
@@ -103,26 +109,20 @@ export const CodeReviewFile: Macro<CodeReviewFileMacroResult, CodeReviewFileProp
   // Registry names are camelCase ('readFile', not 'ReadFile'). This looked up
   // 'ReadFile', never matched, and returned "No file input macro found" for
   // every call — CodeReviewFile could not review anything.
-  const fileIn = FileMacros.find(macro => macro.name === 'readFile');
-
-  if (!fileIn) {
+  // The inner macro runs only if the caller may run it too (services/reactor/macroAccess.ts).
+  const fileInDecision = decideMacroRun(FileMacros, 'readFile', state?.context, { kind: 'macro' });
+  if (fileInDecision.allowed === false) {
     return {
       success: false,
-      error: 'No file input macro found',
+      error: fileInDecision.message,
       tool: 'codeReviewFile',
       params: props,
-      metadata: {
-        executionTime: Date.now() - startTime,
-        timestamp: new Date(),
-        user: state.user?.id,
-        path: $path,
-        target
-      }
-    };
+    } as any;
   }
 
+
   try {
-    const fileContents = await fileIn.component({ path: $path }, state);
+    const fileContents = await fileInDecision.component({ path: $path } as any, state);
     const fileStats = await fs.stat($path);
     
     const prompt = createPrompt(
@@ -241,11 +241,11 @@ Successfully completed code review for: **${pathModule.basename($path)}**
       // imported FileMacros registry rather than state.macros: writing the
       // review out is this macro's own dependency, not something the caller
       // needs to have registered on the chat state.
-      const fileOut = FileMacros.find(macro => macro.name === 'writeFile');
-      if (!fileOut) {
+      const fileOutDecision = decideMacroRun(FileMacros, 'writeFile', state?.context, { kind: 'macro' });
+      if (fileOutDecision.allowed === false) {
         return {
           success: false,
-          error: 'No file output macro found',
+          error: fileOutDecision.message,
           tool: 'codeReviewFile',
           params: props,
           metadata: {
@@ -258,7 +258,7 @@ Successfully completed code review for: **${pathModule.basename($path)}**
         };
       }
 
-      await fileOut.component({ path: targetPath, content: review, mode: 'overwrite' }, state);
+      await fileOutDecision.component({ path: targetPath, content: review, mode: 'overwrite' } as any, state);
       writtenToFile = true;
 
       // Store in chat state for AI reference
@@ -464,7 +464,8 @@ export const CodeReview: Macro<string, CodeReviewProps> = async (
   // structured result now; this used to JSON.parse() its return value, which
   // threw `"[object Object]" is not valid JSON` on every call since the macro
   // stopped returning a JSON string.
-  const listing = await dirIn(
+  const listing: any = await runFileMacro(
+    'listDirectory',
     { path: $path, recursive: true, pattern: '*', format: 'json' },
     state
   );
@@ -511,7 +512,10 @@ export const CodeReview: Macro<string, CodeReviewProps> = async (
       if (size > 0 && file.d !== true) {
         if (size < 100000) {
           const filePath = pathModule.join($path, file.n);
-          const fileResult = await CodeReviewFile({ path: filePath, specs }, state);
+          // Each file review is decided like any other run of CodeReviewFile.
+          const reviewDecision = decideMacroRun([CodeReviewFileComponentRegister as any], 'CodeReviewFile', state?.context, { kind: 'macro' });
+          if (reviewDecision.allowed === false) throw new Error(reviewDecision.message);
+          const fileResult: any = await reviewDecision.component({ path: filePath, specs } as any, state);
           // CodeReviewFile resolves a structured result; interpolating it
           // directly wrote "[object Object]" into the accumulated review for
           // every file in the directory.
@@ -553,7 +557,7 @@ export const CodeReview: Macro<string, CodeReviewProps> = async (
   // we return the final message & overwite the review file with the updated review
   if(target === 'inline') return finalMessage.content;
   if(target === 'file') { 
-    await fileOut({ path: pathModule.join($path, 'reactor_code_review.md'), content: finalMessage.content }, state);
+    await runFileMacro('writeFile', { path: pathModule.join($path, 'reactor_code_review.md'), content: finalMessage.content }, state);
   }
   return finalMessage.content;
 }

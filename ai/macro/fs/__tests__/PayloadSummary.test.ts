@@ -182,7 +182,8 @@ describe('writeFile does not echo the content it was given', () => {
     expect(stored.length).toBeLessThan(2000);
 
     // Still useful: the path survives, so a later reader knows what was written.
-    expect((state.vars as any).lastWriteFile.path).toBe(filePath);
+    // The tool writes, and reports, the resolved real path.
+    expect((state.vars as any).lastWriteFile.path).toBe(require("fs").realpathSync(filePath));
     expect(stored).toContain('omitted from this result');
   });
 });

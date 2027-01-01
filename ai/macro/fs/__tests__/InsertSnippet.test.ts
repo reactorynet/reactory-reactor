@@ -782,7 +782,8 @@ describe('InsertSnippet', () => {
 
       const stored = (localState.vars as any).lastInsertSnippet;
       expect(stored).toBeDefined();
-      expect(stored.path).toBe(filePath);
+      // The tool edits, and reports, the resolved real path.
+      expect(stored.path).toBe(require("fs").realpathSync(filePath));
       expect(stored.mode).toBe('insert');
       expect(stored.startLine).toBe(2);
       expect(stored.endLine).toBe(1); // startLine - 1 in INSERT mode
