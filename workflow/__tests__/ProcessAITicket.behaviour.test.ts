@@ -3336,6 +3336,24 @@ describe('core.ProcessAITicket programme outcome reporting', () => {
     expect(reported.error).toContain('3 cycle(s)');
   });
 
+  it('reports a PARKED run as blocked, with its pull request url and no failure verdict', () => {
+    // The park (blocked_needs_human: pull request open, waiting for a human merge) is
+    // the window in which a package whose PR had already merged was settled failed.
+    expect(outcome({ ...base, RUN_STATUS: 'blocked', PR_URL: PR_URL, PR_STATE: 'OPEN' })).toMatchObject({
+      status: 'blocked',
+      prUrl: PR_URL,
+    });
+    expect(outcome({ ...base, RUN_STATUS: 'blocked', PR_URL: PR_URL, PR_STATE: 'OPEN' }).error).toContain(
+      'parked awaiting a human merge',
+    );
+    // Already merged while the run was still waking: still a park, and the url goes
+    // with it so the reconciler can read the merge.
+    expect(outcome({ ...base, RUN_STATUS: 'blocked', PR_URL: PR_URL, PR_STATE: 'MERGED' })).toMatchObject({
+      status: 'blocked',
+      prUrl: PR_URL,
+    });
+  });
+
   it('reports failure for a run that never reached a verdict', () => {
     const reported = outcome({
       RUN_STATUS: 'pending',
@@ -3750,6 +3768,210 @@ describe('ProcessAITicket signed-commit pipeline (PROCESS-001)', () => {
         expect(readEvidence(dir, 'publish-readiness.json').commitVerification).toBe('not_checked');
       } finally {
         removeDir(dir);
+      }
+    });
+  });
+
+  // ── What the publish path does NOT get to assume ──────────────────────────
+  // REACTORY-302016408/20261231/2928106541. An unsigned commit was published and
+  // the local branch was then rewritten (the engineer-commit guard resets it and
+  // the pipeline re-commits, signed) without anything noticing: publish-readiness
+  // said state 'ok' / committed 'true' while origin still pointed at the
+  // superseded commit, and `git push` exits 0 without moving a ref when the local
+  // branch is behind. Two assertions close that hole: the commit step asserts the
+  // signature it just made, and the push reads the remote ref back.
+  describe('publish-path assertions (commit signature, remote ref)', () => {
+    /** A bare origin plus a clone that has one commit of work on its own branch. */
+    const publishedClone = (): { dir: string; origin: string; tip: string } => {
+      const origin = tempDir('pa-assert-origin-');
+      sh('git init -q --bare -b master .', origin);
+      const dir = tempDir('pa-assert-clone-');
+      sh('git init -q -b master .', dir);
+      sh('git config user.email test@example.com', dir);
+      sh('git config user.name Test', dir);
+      sh('git config commit.gpgsign false', dir);
+      fs.writeFileSync(path.join(dir, 'README.md'), '# fixture\n', 'utf8');
+      sh('git add -A && git commit -qm base', dir);
+      sh('git remote add origin ' + origin, dir);
+      sh('git checkout -q -b feature/test', dir);
+      fs.writeFileSync(path.join(dir, 'work.ts'), 'export const v = 1;\n', 'utf8');
+      sh('git add -A && git commit -qm "AI engineering run: REF-1"', dir);
+      sh('git push -q --set-upstream origin feature/test', dir);
+      return { dir, origin, tip: sh('git rev-parse HEAD', dir) };
+    };
+
+    const remoteTipOf = (dir: string): string =>
+      sh('git ls-remote origin refs/heads/feature/test', dir).split(/\s+/)[0];
+
+    it('the commit step reports the signature it made, and asserts nothing when signing is off', () => {
+      const dir = repoWithWork();
+      try {
+        // Work for the commit step to pick up.
+        fs.writeFileSync(path.join(dir, 'src', 'modules', 'fixture', 'index.ts'), 'export const value = 3;\n', 'utf8');
+
+        const commit = runJson(scriptOf('commitChanges'), { WT: dir, REF: 'REF-1' }, dir);
+        expect(commit.committed).toBe(true);
+
+        // This fixture has commit.gpgsign false: there is no signature to verify, so
+        // the verdict is null (not false) and publication is unaffected.
+        expect(commit.signature).toBe('N');
+        expect(commit.verifiable).toBeNull();
+        expect(commit.verification.signed).toBe(false);
+        expect(commit.verification.committerEmail).toBe('test@example.com');
+
+        // A null verdict must NOT block: an unsigned repository publishes as before.
+        const readiness = runScript(
+          scriptOf('readPublishReadiness'),
+          { WT: dir, BRANCH: 'feature/test', COMMIT: JSON.stringify(commit) },
+          dir,
+        );
+        expect(readiness).toBe('ok');
+        expect(readEvidence(dir, 'publish-readiness.json').state).toBe('ok');
+      } finally {
+        removeDir(dir);
+      }
+    });
+
+    it('blocks publication on a commit the commit step could not verify, even with no artefact', () => {
+      const dir = repoWithWork();
+      try {
+        // No commit-verification.json: the verdict travels WITH the commit report, so
+        // the gate cannot depend on a second file existing.
+        expect(String(fs.existsSync(path.join(dir, '.ai-agent', 'commit-verification.json')))).toBe('false');
+
+        const readiness = runScript(
+          scriptOf('readPublishReadiness'),
+          {
+            WT: dir,
+            BRANCH: 'feature/test',
+            COMMIT: JSON.stringify({
+              committed: true,
+              sha: 'eb8133e86f0bf5c085bc7c189ff29e6135e5d99a',
+              signature: 'N',
+              verifiable: false,
+              error: 'commit eb8133e86f0b reports %G? = N (committer werner.weber@gmail.com, key owner werner.weber@gmail.com, user.signingkey 80122073B1B4AC0BBA0ED0A12EF5C0384E482D15)',
+            }),
+          },
+          dir,
+        );
+
+        expect(readiness).toBe('blocked');
+        const evidence = readEvidence(dir, 'publish-readiness.json');
+        expect(evidence.state).toBe('blocked');
+        expect(String(evidence.detail)).toContain('eb8133e86f0b');
+        expect(String(evidence.detail)).toContain('%G? = N');
+        expect(String(evidence.detail)).toContain('Nothing was pushed');
+      } finally {
+        removeDir(dir);
+      }
+    });
+
+    it('reports the ref it published, so a success names the commit that landed', () => {
+      const { dir, origin } = publishedClone();
+      try {
+        // The branch is already on origin at HEAD: the push is a no-op and the
+        // read-back must still agree, because that agreement is what "published" means.
+        const pushed = runJson(scriptOf('pushBranch'), { WT: dir, BRANCH: 'feature/test' }, dir);
+        expect(pushed.ok).toBe(true);
+        expect(pushed.pushed).toBe(true);
+        expect(pushed.head).toBe(sh('git rev-parse HEAD', dir));
+        expect(pushed.remoteTip).toBe(pushed.head);
+        expect(pushed.remoteTip).toBe(remoteTipOf(dir));
+      } finally {
+        removeDir(dir);
+        removeDir(origin);
+      }
+    });
+
+    it('does not call a push the remote did not keep a publication', () => {
+      const { dir, origin } = publishedClone();
+      try {
+        // A remote that accepts the push and does not keep it (a mirror, a protection
+        // layer, a concurrent writer). `git push` exits 0 and reports success - only
+        // reading the ref back shows that origin is still at the old commit, which is
+        // the state that left the pull request pinned to an unsigned commit while the
+        // publish path reported 'ok'.
+        const base = sh('git rev-parse master', dir);
+        fs.writeFileSync(
+          path.join(origin, 'hooks', 'post-receive'),
+          '#!/bin/sh\ngit update-ref refs/heads/feature/test ' + base + '\n',
+          { mode: 0o755 },
+        );
+        fs.chmodSync(path.join(origin, 'hooks', 'post-receive'), 0o755);
+
+        // A new commit, so there is something to push and the hook has an effect.
+        fs.writeFileSync(path.join(dir, 'work.ts'), 'export const v = 2;\n', 'utf8');
+        sh('git add -A && git commit -qm "AI engineering run: REF-1 (more work)"', dir);
+        const head = sh('git rev-parse HEAD', dir);
+
+        const push = runJson(scriptOf('pushBranch'), { WT: dir, BRANCH: 'feature/test' }, dir);
+
+        expect(push.ok).toBe(false);
+        expect(push.pushed).toBe(false);
+        expect(push.mode).toBe('origin-behind');
+        expect(String(push.error)).toContain('is NOT published');
+        expect(String(push.error)).toContain('origin is BEHIND this branch');
+        expect(push.head).toBe(head);
+        expect(push.remoteTip).toBe(base);
+      } finally {
+        removeDir(dir);
+        removeDir(origin);
+      }
+    });
+
+    it('refuses a rewritten branch whose push git rejected, and names the rewrite', () => {
+      const { dir, origin, tip } = publishedClone();
+      try {
+        // The incident's push: the local history was rewritten (a signed re-commit
+        // replacing the published one), so origin's tip is not an ancestor of HEAD.
+        // git rejects the non-fast-forward push; the step must never report that as
+        // published, and the re-publish repair path is the one that may force it.
+        const base = sh('git rev-parse master', dir);
+        sh('git reset -q --soft ' + base, dir);
+        sh('git commit -qm "AI engineering run: REF-1 (rewritten)"', dir);
+
+        const push = runJson(scriptOf('pushBranch'), { WT: dir, BRANCH: 'feature/test' }, dir);
+
+        expect(push.ok).toBe(false);
+        expect(push.pushed).toBeUndefined();
+        expect(String(push.error)).toContain('git push failed');
+        expect(String(push.error)).toContain('non-fast-forward');
+        // The remote still holds the superseded commit.
+        expect(remoteTipOf(dir)).toBe(tip);
+      } finally {
+        removeDir(dir);
+        removeDir(origin);
+      }
+    });
+
+    it('the re-publish confirms the rewrite actually landed on the remote', () => {
+      const { dir, origin, tip } = publishedClone();
+      try {
+        const base = sh('git rev-parse master', dir);
+        // The incident's exact shape: an unverifiable published tip is REPLACED by a
+        // rewrite (soft reset to the base, re-commit), then published with a lease
+        // bound to the tip the observation saw.
+        sh('git reset -q --soft ' + base, dir);
+        sh('git commit -qm "AI engineering run: REF-1 (rewritten)"', dir);
+        const head = sh('git rev-parse HEAD', dir);
+        expect(head).not.toBe(tip);
+
+        const push = runJson(
+          scriptOf('republishPush'),
+          { WT: dir, BRANCH: 'feature/test', OBSERVED_TIP: tip, REPAIR_BASE: base },
+          dir,
+        );
+
+        expect(push.ok).toBe(true);
+        expect(push.mode).toBe('repair-rewrite');
+        // remoteTip is the tip the observation saw; remoteTipAfter is the ref read
+        // BACK after the push, which is the only evidence the rewrite landed.
+        expect(push.remoteTip).toBe(tip);
+        expect(push.remoteTipAfter).toBe(head);
+        expect(remoteTipOf(dir)).toBe(head);
+      } finally {
+        removeDir(dir);
+        removeDir(origin);
       }
     });
   });

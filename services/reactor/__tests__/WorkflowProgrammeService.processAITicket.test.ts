@@ -534,6 +534,41 @@ describe('ProcessAITicket reporting bridge (1.4.8)', () => {
     expect(packageNow().outcomeSource).toBe('gh');
   });
 
+  it('reports a PARKED run as blocked with its pull request, and the package succeeds once the merge is verified', async () => {
+    // REACTORY-302016408, end to end: the run parked with the pull request open
+    // (runStatus 'blocked', prState OPEN — a human merged it moments earlier). The
+    // child reports 'blocked' + the url, the reconciler keeps the package alive and
+    // reads the merge from GitHub instead of settling a terminal failure.
+    const dispatchId = await dispatchPackage();
+    const prUrl = 'https://github.com/reactorynet/reactory-reactor/pull/301';
+
+    const params = resolveFallthroughParams(shipped, dispatchId, {
+      runStatus: 'blocked',
+      prUrl,
+      prState: 'OPEN',
+      reference: 'REF-1',
+      verdict: 'approved',
+      cycles: '2',
+    });
+
+    expect(params.status).toBe('blocked');
+    expect(params.prUrl).toBe(prUrl);
+    expect(params.error).toMatch(/parked awaiting a human merge/);
+
+    const reported: any = await service.reportPackageOutcome(params);
+    expect(reported.reported).toBe(true);
+    expect(reported.awaitingVerification).toBe(true);
+    expect(packageNow().state).toBe('running');
+    expect(store.packageTransitions.map((entry) => entry.state)).not.toContain('failed');
+
+    service.ghVerifier = jest.fn(async () => ({ kind: 'merged', mergedSha: 'c494be34', prUrl })) as any;
+    await service.reconcile({ programmeId: PROGRAMME_ID, now: new Date(T0.getTime() + minutes(6)) });
+
+    expect(packageNow().state).toBe('succeeded');
+    expect(packageNow().mergedSha).toBe('c494be34');
+    expect(packageNow().outcomeSource).toBe('gh');
+  });
+
   it('reports an ERROR, never a success, for a run that halted', async () => {
     const dispatchId = await dispatchPackage();
 

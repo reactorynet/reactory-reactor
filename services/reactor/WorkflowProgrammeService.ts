@@ -7,6 +7,7 @@ import { promisify } from 'util';
 import { service } from '@reactory/server-core/application/decorators/service';
 import WorkflowProgrammeModel, {
   IProgrammePackage,
+  IProgrammeRearm,
   IWorkflowProgramme,
   IWorkflowProgrammeDocument,
   PackageState,
@@ -90,6 +91,18 @@ export const DEFAULT_MAX_VERIFICATIONS_PER_TICK = 3;
 /** Minimum gap between two `gh` verifications of the same package. */
 export const DEFAULT_VERIFICATION_INTERVAL_MS = 5 * 60_000;
 
+/**
+ * `gh` verifications that may find a pull request still OPEN before a package whose
+ * child did NOT claim success is failed.
+ *
+ * Twelve at the default 5-minute interval is about an hour — the same envelope as
+ * the child's own merge poll (20 x 3 min), so the reconciler never gives up on a
+ * parked pull request before the run that produced it would have. A pull request
+ * merged after that is not lost: `rearmPackage` revives the package with the merge
+ * SHA (and the revive is audited).
+ */
+export const DEFAULT_MAX_MERGE_VERIFICATIONS = 12;
+
 /** Instances per history page when looking a child up by dispatch id. */
 export const HISTORY_PAGE_SIZE = 200;
 
@@ -147,12 +160,35 @@ export function clampNumber(value: any, min: number, max: number, fallback: numb
   return Math.min(max, Math.max(min, number));
 }
 
-/** Map a child-reported status onto the three values the reconciler understands. */
-export function normaliseChildStatus(raw: any): 'completed' | 'failed' | 'running' | undefined {
+/**
+ * Map a child-reported status onto the values the reconciler understands.
+ *
+ * `blocked` is its own verdict, not a synonym for `failed`: a run that PARKED with
+ * a pull request open is waiting for a human merge, and calling that a failure is
+ * how a package whose PR had just been merged was settled `failed` 31 seconds after
+ * the merge (REACTORY-302016408). A `blocked` verdict only becomes a failed package
+ * when the pull request is proven unmerged.
+ */
+export function normaliseChildStatus(
+  raw: any,
+): 'completed' | 'blocked' | 'failed' | 'running' | undefined {
   const text = String(raw == null ? '' : raw).trim().toLowerCase().replace(/[\s_-]+/g, '_');
   if (!text) return undefined;
   if (['completed', 'complete', 'done', 'finished', 'success', 'succeeded', 'merged'].includes(text)) {
     return 'completed';
+  }
+  if (
+    [
+      'blocked',
+      'block',
+      'blocked_needs_human',
+      'needs_human',
+      'parked',
+      'awaiting_human',
+      'waiting_for_human',
+    ].includes(text)
+  ) {
+    return 'blocked';
   }
   if (['failed', 'fail', 'error', 'errored', 'broken', 'aborted', 'cancelled'].includes(text)) {
     return 'failed';
@@ -161,6 +197,26 @@ export function normaliseChildStatus(raw: any): 'completed' | 'failed' | 'runnin
     return 'running';
   }
   return undefined;
+}
+
+/**
+ * The `status` values that mean 'the child CLAIMED the work is done'.
+ *
+ * For these, an open pull request is the expected state: the review and the merge
+ * belong to a human, so the read is unbounded and only resets the SLA window. Any
+ * other status (a park, a failure) is a verdict the pull request can contradict, and
+ * those reads are counted against `mergeVerificationBound`.
+ */
+export const SUCCESS_CLAIM_STATUSES = ['awaiting_merge', 'completed', 'merged'];
+
+/** How many `gh` verifications may find an OPEN pull request before the package fails. */
+export function mergeVerificationBound(programme: Pick<IWorkflowProgramme, 'maxAttempts'> | undefined): number {
+  const configured = Number(programme?.maxAttempts || 0);
+  // `maxAttempts` is the programme's own "how many chances" number. When an
+  // operator raised it above the default, the merge budget follows; it never
+  // drops below the default, because a pull request legitimately waits for a
+  // human longer than a dispatch retry does.
+  return Math.max(DEFAULT_MAX_MERGE_VERIFICATIONS, Number.isFinite(configured) ? configured : 0);
 }
 
 export type DependencyVerdict = 'satisfied' | 'waiting' | 'blocked';
@@ -354,6 +410,8 @@ export interface IProgrammeTickResult {
   adopted: number;
   redispatched: number;
   blocked: number;
+  /** Packages that were `blocked` on a dependency that later succeeded, and are runnable again. */
+  reopened: number;
   dispatched: number;
   verified: number;
   stalled: number;
@@ -367,6 +425,8 @@ export interface IReconcileResult {
   programmes: number;
   dispatched: number;
   adopted: number;
+  /** Packages re-opened because the dependency that blocked them stopped blocking. */
+  reopened: number;
   verified: number;
   stalled: number;
   settled: number;
@@ -425,6 +485,43 @@ export interface IReportPackageOutcomeResult {
   packageId?: string;
   state?: PackageState;
   awaitingVerification?: boolean;
+}
+
+/**
+ * Revive a package a terminal verdict had closed, because a pull request was merged
+ * after that verdict.
+ *
+ * The verdict was not wrong about the evidence it had; it was overtaken by a merge
+ * nobody had read yet. Rebuilding the whole programme to correct one package also
+ * throws away every other package's work, so the revive is a first-class operation
+ * with an audit entry rather than a manual database edit.
+ */
+export interface IRearmPackageInput {
+  programmeId: string;
+  packageId: string;
+  /** The merge commit, when the operator already has it. */
+  mergedSha?: string;
+  /** The pull request url, when the package does not carry one. */
+  prUrl?: string;
+  reason?: string;
+}
+
+export interface IRearmPackageResult {
+  rearmed: boolean;
+  reason?: string;
+  code?: string;
+  programmeId?: string;
+  packageId?: string;
+  /** The package state after the revive (`succeeded`). */
+  state?: PackageState;
+  /** The programme state after the revive. */
+  programmeState?: ProgrammeState;
+  mergedSha?: string;
+  /** `operator` when the SHA was supplied, `gh` when it was verified with GitHub. */
+  evidence?: 'operator' | 'gh';
+  /** Dependents that were `blocked` on this package and are runnable (or waiting) again. */
+  reopened?: string[];
+  audit?: IProgrammeRearm;
 }
 
 type GhVerdict =
@@ -1038,15 +1135,13 @@ class WorkflowProgrammeService {
     const programme = asPlain(doc);
     const pkg = (programme.packages || []).find((entry) => entry.dispatchId === dispatchId);
     if (!pkg) return { reported: false, reason: `No package owns dispatch id "${dispatchId}".` };
-    if (isTerminalPackageState(pkg.state)) {
-      return {
-        reported: false,
-        reason: `Package "${pkg.id}" is already ${pkg.state}.`,
-        programmeId: programme.programmeId,
-        packageId: pkg.id,
-        state: pkg.state,
-      };
-    }
+    const terminalRefusal = () => ({
+      reported: false,
+      reason: `Package "${pkg.id}" is already ${pkg.state}.`,
+      programmeId: programme.programmeId,
+      packageId: pkg.id,
+      state: pkg.state,
+    });
 
     const now = new Date();
     const status = normaliseChildStatus(input?.status);
@@ -1054,6 +1149,16 @@ class WorkflowProgrammeService {
     const mergedSha = sanitiseOptionalString(input?.mergedSha);
     const error = sanitiseOptionalString(input?.error);
     const notes = sanitiseOptionalString(input?.notes);
+
+    // A package the reconciler already failed can still be CORRECTED by the run that
+    // owns it — but only with the one piece of evidence that would have changed the
+    // verdict: the merge commit. A report about a different pull request is refused.
+    const reviving = isTerminalPackageState(pkg.state);
+    if (reviving) {
+      const samePullRequest = !pkg.prUrl || !prUrl || pkg.prUrl === prUrl;
+      const canRevive = pkg.state === 'failed' && !!mergedSha && samePullRequest;
+      if (!canRevive) return terminalRefusal();
+    }
 
     const set: Record<string, any> = { lastProgressAt: now, outcomeSource: 'push' };
     if (status) set.status = status;
@@ -1064,12 +1169,7 @@ class WorkflowProgrammeService {
 
     let awaitingVerification = false;
     let packageFailed = false;
-    if (status === 'failed') {
-      set.state = 'failed';
-      set.completedAt = now;
-      packageFailed = true;
-      if (!error) set.lastError = 'child reported failure';
-    } else if (status === 'completed') {
+    if (status === 'completed') {
       if (mergedSha || !prUrl) {
         // Definitive: a merge SHA, or nothing to merge (e.g. a documentation package).
         set.state = 'succeeded';
@@ -1080,13 +1180,40 @@ class WorkflowProgrammeService {
         set.status = 'awaiting_merge';
         awaitingVerification = true;
       }
+    } else if (status === 'failed' || status === 'blocked') {
+      const effectivePrUrl = prUrl || sanitiseOptionalString(pkg.prUrl);
+      if (effectivePrUrl && !mergedSha) {
+        // The child did NOT claim success, but a pull request exists. Settling this
+        // `failed` is what wedged whole programmes: the run parked with its pull
+        // request open, a human merged it while the run was waking, and the programme
+        // recorded a terminal failure 31 seconds after the merge.
+        //
+        // So the verdict is NOT taken from this push. `failed` is terminal and blocks
+        // every dependent, so the package stays `running` and the tick's `gh` verifier
+        // decides: merged → `succeeded`, closed → `failed`, still open for its whole
+        // budget (see `mergeVerificationBound`) → `failed`.
+        set.mergeVerifications = 0;
+        awaitingVerification = true;
+      } else {
+        set.state = 'failed';
+        set.completedAt = now;
+        packageFailed = true;
+        if (!error) set.lastError = status === 'blocked' ? 'child reported blocked' : 'child reported failure';
+      }
     }
+
+    // On a revive the stale failure text is exactly the verdict being overridden, so
+    // it goes with it (unless this report brought its own).
+    const unset = reviving && !error ? ['lastError', 'lastVerificationError'] : ['lastVerificationError'];
 
     const updated = await this.store.transitionPackage({
       programmeId: programme.programmeId,
       packageId: pkg.id,
-      expect: { states: ['dispatching', 'running'] },
+      // A revive is the ONE transition out of a terminal state, and it is admitted
+      // only for the exact case checked above.
+      expect: { states: reviving ? ['failed'] : ['dispatching', 'running'] },
       set,
+      unset,
     });
 
     if (!updated) {
@@ -1111,11 +1238,22 @@ class WorkflowProgrammeService {
         'failed',
       );
     }
+    if (reviving) {
+      // A terminal verdict was overridden by evidence. Say so loudly: the programme's
+      // log is the only other place this is visible besides the package itself.
+      this.log('warn', 'failed package revived by a late merge report', {
+        programmeId: programme.programmeId,
+        packageId: pkg.id,
+        mergedSha,
+        verifiedAt: now,
+      });
+    }
     this.log('info', 'package outcome reported by child', {
       programmeId: programme.programmeId,
       packageId: pkg.id,
       state: updatedPackage?.state,
       status: updatedPackage?.status,
+      awaitingVerification,
     });
 
     return {
@@ -1152,6 +1290,240 @@ class WorkflowProgrammeService {
         prUrl: pkg.prUrl,
         mergedSha: pkg.mergedSha,
       },
+    };
+  }
+
+  /**
+   * Revive a package a terminal verdict closed, because its pull request was merged
+   * after that verdict.
+   *
+   * ── Why this exists ─────────────────────────────────────────────────────────
+   *
+   * `failed` is terminal on purpose: an engineering failure needs a human, and a
+   * programme that silently re-ran failed work would hide it. But when the failure
+   * was a MERGE RACE — the run parked with its pull request open, a human merged it,
+   * and the programme read the park before the merge — the only recovery used to be
+   * aborting the programme and re-creating it with the dependency dropped, which
+   * throws away every other package's work.
+   *
+   * This is the narrow correction: one named package, with the merge commit as the
+   * evidence, audited on the programme (`rearms`). Afterwards the programme is active
+   * again and the dependents it had blocked on this package are re-opened.
+   *
+   * ── What it refuses ─────────────────────────────────────────────────────────
+   *
+   * A live package (it is running; there is nothing to revive), a succeeded one
+   * (nothing to correct), a cancelled one (an abort is a decision, not a race), and a
+   * package with no evidence at all: with no `mergedSha` and no pull request to read,
+   * a revive would be an assertion rather than a correction.
+   */
+  async rearmPackage(input: IRearmPackageInput): Promise<IRearmPackageResult> {
+    const programmeId = sanitiseOptionalString(input?.programmeId);
+    const packageId = sanitiseOptionalString(input?.packageId);
+    if (!programmeId) {
+      return { rearmed: false, code: 'invalid_programme_id', reason: '`programmeId` is required.' };
+    }
+    if (!packageId) {
+      return { rearmed: false, code: 'invalid_package_id', reason: '`packageId` is required.' };
+    }
+
+    const doc = await this.store.findByProgrammeId(programmeId);
+    if (!doc) return { rearmed: false, code: 'not_found', reason: `No programme "${programmeId}".` };
+
+    const auth = this.authoriseControl(doc);
+    if (!auth.ok) return { rearmed: false, code: auth.code, reason: auth.error };
+
+    const programme = asPlain(doc) as IWorkflowProgramme;
+    const pkg = (programme.packages || []).find((entry) => entry.id === packageId);
+    if (!pkg) {
+      return {
+        rearmed: false,
+        code: 'package_not_found',
+        programmeId,
+        packageId,
+        reason: `No package "${packageId}" in programme "${programmeId}".`,
+      };
+    }
+    if (pkg.state === 'succeeded') {
+      return {
+        rearmed: false,
+        code: 'already_succeeded',
+        programmeId,
+        packageId,
+        state: pkg.state,
+        reason: `Package "${packageId}" already succeeded; there is nothing to revive.`,
+      };
+    }
+    if (pkg.state === 'cancelled') {
+      return {
+        rearmed: false,
+        code: 'cancelled',
+        programmeId,
+        packageId,
+        state: pkg.state,
+        reason: `Package "${packageId}" was cancelled by an abort; dispatch it again instead of reviving it.`,
+      };
+    }
+    if (!['failed', 'blocked'].includes(pkg.state)) {
+      return {
+        rearmed: false,
+        code: 'not_terminal',
+        programmeId,
+        packageId,
+        state: pkg.state,
+        reason: `Package "${packageId}" is ${pkg.state}; only a failed or blocked package can be revived.`,
+      };
+    }
+
+    const now = new Date();
+    let mergedSha = sanitiseOptionalString(input?.mergedSha);
+    const prUrl = sanitiseOptionalString(input?.prUrl) || sanitiseOptionalString(pkg.prUrl);
+    let evidence: 'operator' | 'gh' = 'operator';
+
+    if (!mergedSha) {
+      // No SHA from the operator: ask GitHub. That requires the pull request.
+      if (!prUrl) {
+        return {
+          rearmed: false,
+          code: 'no_merge_evidence',
+          programmeId,
+          packageId,
+          state: pkg.state,
+          reason:
+            'Pass `mergedSha`, or revive a package that carries a `prUrl` so the merge can be read from GitHub. ' +
+            'A revive without evidence would be an assertion, not a correction.',
+        };
+      }
+      const verdict = await this.ghVerifier({ ...pkg, prUrl } as IProgrammePackage, programme);
+      if (verdict.kind !== 'merged' || !verdict.mergedSha) {
+        const detail =
+          verdict.kind === 'error' ? `gh could not read it: ${verdict.error}` : `the pull request is ${verdict.kind}`;
+        return {
+          rearmed: false,
+          code: 'not_merged',
+          programmeId,
+          packageId,
+          state: pkg.state,
+          reason: `Refusing to revive "${packageId}": ${detail}.`,
+        };
+      }
+      mergedSha = verdict.mergedSha;
+      evidence = 'gh';
+    }
+
+    const revived = await this.store.transitionPackage({
+      programmeId,
+      packageId,
+      // The precondition IS the terminal verdict being corrected: if the package has
+      // moved since it was read, the revive does not silently apply to something else.
+      expect: { states: ['failed', 'blocked'] },
+      set: {
+        state: 'succeeded',
+        mergedSha,
+        ...(prUrl ? { prUrl } : {}),
+        verifiedAt: now,
+        completedAt: now,
+        lastProgressAt: now,
+        outcomeSource: 'operator',
+        status: 'merged',
+      },
+      unset: ['lastError', 'lastVerificationError'],
+    });
+    if (!revived) {
+      return {
+        rearmed: false,
+        code: 'raced',
+        programmeId,
+        packageId,
+        reason: 'The package moved while the revive was being applied; re-read and retry.',
+      };
+    }
+
+    const user: any = (this.context as any)?.user || {};
+    const audit: IProgrammeRearm = {
+      at: now,
+      packageId,
+      fromState: pkg.state,
+      fromProgrammeState: programme.state,
+      byUserId: String(user._id || ''),
+      byEmail: sanitiseOptionalString(user.email),
+      reason: sanitiseOptionalString(input?.reason),
+      mergedSha,
+      prUrl,
+      evidence,
+    };
+
+    // A programme that already settled is reopened: the package it settled on is now
+    // a success, so its verdict is no longer true, and the tick must be able to run
+    // it again. `abortedAt`/`abortReason` are KEPT — the abort happened, and the
+    // audit entry says a person deliberately reopened the programme afterwards.
+    const terminalProgramme = ['failed', 'completed', 'aborted'].includes(programme.state);
+    if (terminalProgramme) {
+      await this.store.transitionProgramme({
+        programmeId,
+        expectStates: [programme.state],
+        set: { state: 'active', lastProgressAt: now },
+        // The terminal notification is deduped per event; a new settle must be able
+        // to notify again, so the dedupe goes with the verdict it announced.
+        unset: ['completedAt', 'notifiedAt', 'notifiedEvent', 'notificationChannel', 'notificationError'],
+      });
+    }
+
+    const existing = Array.isArray(programme.rearms) ? programme.rearms : [];
+    await this.store.updateProgramme(programmeId, { rearms: [...existing, audit], lastProgressAt: now });
+
+    // Re-open the dependents that were blocked ON THIS PACKAGE in the same call, so
+    // the person who revived it sees what became runnable again. A chain re-opens in
+    // one pass: the map is updated as each package moves.
+    const reopened: string[] = [];
+    const byId = new Map<string, Pick<IProgrammePackage, 'id' | 'state'>>(
+      (programme.packages || []).map((entry) => [entry.id, entry]),
+    );
+    byId.set(packageId, { ...pkg, state: 'succeeded' } as Pick<IProgrammePackage, 'id' | 'state'>);
+    for (const dependent of programme.packages || []) {
+      if (dependent.state !== 'blocked') continue;
+      const verdict = dependencyVerdict(dependent, byId);
+      if (verdict === 'blocked') continue;
+      const nextState: PackageState = verdict === 'satisfied' ? 'ready' : 'pending';
+      const moved = await this.store.transitionPackage({
+        programmeId,
+        packageId: dependent.id,
+        expect: { state: 'blocked' },
+        set: {
+          state: nextState,
+          lastProgressAt: now,
+          outcomeSource: 'reconciler',
+          lastError: `re-opened: package "${packageId}" was revived`,
+        },
+        unset: ['completedAt'],
+      });
+      if (moved) {
+        reopened.push(dependent.id);
+        byId.set(dependent.id, { ...dependent, state: nextState } as Pick<IProgrammePackage, 'id' | 'state'>);
+      }
+    }
+
+    const after = asPlain((await this.store.findByProgrammeId(programmeId)) as any) as IWorkflowProgramme;
+    this.log('warn', 'programme package revived', {
+      programmeId,
+      packageId,
+      fromState: pkg.state,
+      mergedSha,
+      evidence,
+      by: audit.byUserId,
+      reopened,
+    });
+
+    return {
+      rearmed: true,
+      programmeId,
+      packageId,
+      state: 'succeeded',
+      programmeState: (after?.state || programme.state) as ProgrammeState,
+      mergedSha,
+      evidence,
+      reopened,
+      audit,
     };
   }
 
@@ -1211,6 +1583,7 @@ class WorkflowProgrammeService {
           adopted: 0,
           redispatched: 0,
           blocked: 0,
+          reopened: 0,
           dispatched: 0,
           verified: 0,
           stalled: 0,
@@ -1238,6 +1611,7 @@ class WorkflowProgrammeService {
       programmes: ticks.length,
       dispatched: ticks.reduce((sum, tick) => sum + tick.dispatched, 0),
       adopted: ticks.reduce((sum, tick) => sum + tick.adopted, 0),
+      reopened: ticks.reduce((sum, tick) => sum + tick.reopened, 0),
       verified: ticks.reduce((sum, tick) => sum + tick.verified, 0),
       stalled: ticks.reduce((sum, tick) => sum + tick.stalled, 0),
       settled: ticks.filter((tick) => !!tick.settled).length,
@@ -1270,6 +1644,7 @@ class WorkflowProgrammeService {
       adopted: 0,
       redispatched: 0,
       blocked: 0,
+      reopened: 0,
       dispatched: 0,
       verified: 0,
       stalled: 0,
@@ -1305,13 +1680,25 @@ class WorkflowProgrammeService {
       programme = (await this.store.findByProgrammeId(programmeId)) || programme;
 
       // 2. Promote pending packages whose dependencies have landed.
-      result.blocked = await this.promotePackages(programme, options);
+      const promoted = await this.promotePackages(programme, options);
+      result.blocked = promoted.blocked;
+      result.reopened = promoted.reopened;
       programme = (await this.store.findByProgrammeId(programmeId)) || programme;
 
       // 3. Observe running packages: push claims first, `gh` only when needed.
       const observed = await this.observePackages(programme, options);
       result.verified = observed.verified;
       result.stalled = observed.stalled;
+      programme = (await this.store.findByProgrammeId(programmeId)) || programme;
+
+      // 3b. Observation can CHANGE a dependency: a package whose pull request merged
+      // after its failure verdict is revived above, and a package whose verification
+      // budget ran out is failed. Re-run the dependency pass before settling, or a
+      // dependent would be blocked (and the programme settled) on a verdict that no
+      // longer holds.
+      const afterObserve = await this.promotePackages(programme, options);
+      result.blocked += afterObserve.blocked;
+      result.reopened += afterObserve.reopened;
       programme = (await this.store.findByProgrammeId(programmeId)) || programme;
 
       // 4. Settle the programme when nothing can advance further.
@@ -1327,7 +1714,7 @@ class WorkflowProgrammeService {
       const final = await this.store.findByProgrammeId(programmeId);
       result.state = ((final as any)?.state || programme.state) as ProgrammeState;
       const advanced =
-        result.adopted + result.redispatched + result.blocked + result.dispatched + result.verified + result.stalled;
+        result.adopted + result.redispatched + result.blocked + result.reopened + result.dispatched + result.verified + result.stalled;
       result.outcome = result.settled ? 'settled' : advanced > 0 ? 'advanced' : 'idle';
       return result;
     } finally {
@@ -1458,22 +1845,63 @@ class WorkflowProgrammeService {
     return { adopted, redispatched };
   }
 
-  /** Promote `pending` packages to `ready`, or `blocked` when a dependency died. */
-  async promotePackages(programme: IWorkflowProgramme, options: ITickOptions): Promise<number> {
+  /**
+   * Promote `pending` packages to `ready`, or `blocked` when a dependency died.
+   *
+   * Also RE-OPENS a `blocked` package whose dependency verdict has changed. `blocked`
+   * is terminal, but only for the dependency state that caused it: once that
+   * dependency succeeds again (an operator revive, see `rearmPackage`) the verdict
+   * "a dependency did not succeed" is no longer true, and leaving the subtree
+   * terminal-blocked would mean rebuilding the wave to use the revived package.
+   */
+  async promotePackages(
+    programme: IWorkflowProgramme,
+    options: ITickOptions,
+  ): Promise<{ blocked: number; reopened: number }> {
     const packages = programme.packages || [];
-    const byId = new Map(packages.map((pkg) => [pkg.id, pkg]));
+    const byId = new Map<string, Pick<IProgrammePackage, 'id' | 'state'>>(
+      packages.map((pkg) => [pkg.id, pkg]),
+    );
     let blocked = 0;
+    let reopened = 0;
 
     for (const pkg of packages) {
-      if (pkg.state !== 'pending') continue;
       const verdict = dependencyVerdict(pkg, byId);
+
+      if (pkg.state === 'blocked') {
+        // Still blocked by the same dependency: nothing to do, and no write.
+        if (verdict === 'blocked') continue;
+        const nextState: PackageState = verdict === 'satisfied' ? 'ready' : 'pending';
+        const moved = await this.store.transitionPackage({
+          programmeId: programme.programmeId,
+          packageId: pkg.id,
+          expect: { state: 'blocked' },
+          set: {
+            state: nextState,
+            lastProgressAt: options.now,
+            outcomeSource: 'reconciler',
+            lastError: 're-opened: the dependency that blocked this package no longer blocks it',
+          },
+          unset: ['completedAt'],
+        });
+        if (moved) {
+          reopened += 1;
+          // Keep the map current so a chain re-opens in ONE tick rather than one
+          // link per tick.
+          byId.set(pkg.id, { ...pkg, state: nextState } as Pick<IProgrammePackage, 'id' | 'state'>);
+        }
+        continue;
+      }
+
+      if (pkg.state !== 'pending') continue;
       if (verdict === 'satisfied') {
-        await this.store.transitionPackage({
+        const moved = await this.store.transitionPackage({
           programmeId: programme.programmeId,
           packageId: pkg.id,
           expect: { state: 'pending' },
           set: { state: 'ready', lastProgressAt: options.now },
         });
+        if (moved) byId.set(pkg.id, { ...pkg, state: 'ready' } as Pick<IProgrammePackage, 'id' | 'state'>);
       } else if (verdict === 'blocked') {
         const moved = await this.store.transitionPackage({
           programmeId: programme.programmeId,
@@ -1487,20 +1915,28 @@ class WorkflowProgrammeService {
             lastError: 'a dependency did not succeed',
           },
         });
-        if (moved) blocked += 1;
+        if (moved) {
+          blocked += 1;
+          byId.set(pkg.id, { ...pkg, state: 'blocked' } as Pick<IProgrammePackage, 'id' | 'state'>);
+        }
       }
     }
-    return blocked;
+    return { blocked, reopened };
   }
 
   /**
-   * Observe `running` packages.
+   * Observe `running` packages, and dispute a settled failure a merge has overtaken.
    *
    * A child that reported `completed` with a PR but no merge SHA is a CLAIM; it is
    * verified with `gh`, at most once per `verificationIntervalMs` and at most
    * `maxVerificationsPerTick` calls per programme. A `gh` failure is recorded and
    * never treated as a failed package — a transient CLI failure must not block a
    * wave.
+   *
+   * The first pass reads GitHub for `failed` packages that still name a pull request:
+   * a `failed` verdict is only as good as the last read of the pull request, and a
+   * merge that landed afterwards makes it stale (REACTORY-302016408). The check is
+   * bounded by `mergeVerificationBound`, so a genuinely failed package stops asking.
    */
   async observePackages(
     programme: IWorkflowProgramme,
@@ -1509,6 +1945,59 @@ class WorkflowProgrammeService {
     let verified = 0;
     let stalled = 0;
     let ghBudget = options.maxVerificationsPerTick;
+
+    // ── disputed failures: a pull request that merged after the verdict ─────
+    for (const pkg of programme.packages || []) {
+      if (pkg.state !== 'failed') continue;
+      const prUrl = sanitiseOptionalString(pkg.prUrl);
+      if (!prUrl || sanitiseOptionalString(pkg.mergedSha)) continue;
+      if (Number(pkg.mergeVerifications || 0) >= mergeVerificationBound(programme)) continue;
+      const lastVerifiedMs = pkg.verifiedAt ? new Date(pkg.verifiedAt).getTime() : 0;
+      if (lastVerifiedMs && options.now.getTime() - lastVerifiedMs < options.verificationIntervalMs) {
+        continue;
+      }
+      if (ghBudget <= 0) break;
+
+      ghBudget -= 1;
+      const verdict = await this.ghVerifier(pkg, programme);
+      if (verdict.kind === 'merged') {
+        const moved = await this.store.transitionPackage({
+          programmeId: programme.programmeId,
+          packageId: pkg.id,
+          expect: { state: 'failed' },
+          set: {
+            state: 'succeeded',
+            mergedSha: verdict.mergedSha,
+            prUrl: verdict.prUrl || prUrl,
+            verifiedAt: options.now,
+            completedAt: options.now,
+            lastProgressAt: options.now,
+            outcomeSource: 'gh',
+            status: 'merged',
+          },
+          unset: ['lastError', 'lastVerificationError'],
+        });
+        if (moved) {
+          verified += 1;
+          await this.store.updateProgramme(programme.programmeId, { lastProgressAt: options.now });
+          this.log('warn', 'a failed package was revived by a merged pull request', {
+            programmeId: programme.programmeId,
+            packageId: pkg.id,
+            mergedSha: verdict.mergedSha,
+          });
+        }
+        continue;
+      }
+
+      // Not merged (or unreadable). Record the evidence and spend one unit of the
+      // budget: `closed` will never merge, so the failure stands, and a package that
+      // is genuinely failed must not keep shelling out to `gh` forever.
+      await this.store.updatePackage(programme.programmeId, pkg.id, {
+        verifiedAt: options.now,
+        mergeVerifications: Number(pkg.mergeVerifications || 0) + 1,
+        lastVerificationError: verdict.kind === 'error' ? verdict.error : undefined,
+      });
+    }
 
     for (const pkg of programme.packages || []) {
       if (pkg.state !== 'running') continue;
@@ -1570,19 +2059,58 @@ class WorkflowProgrammeService {
             continue;
           }
         } else if (verdict.kind === 'open') {
-          // Evidence of life: reset the SLA window, because a PR awaiting a human
-          // merge is not a silent child.
+          // An open pull request is evidence of life for a package whose child CLAIMED
+          // success: the work is done and nobody has merged it yet, so the SLA window
+          // is reset and the package waits as long as it takes.
+          //
+          // For a package whose child did NOT claim success (a parked or failed run
+          // reported WITH a pull request) it is not evidence of anything: the verdict
+          // is disputed, and what decides is the merge. So the reads are counted, and
+          // when `mergeVerificationBound` is spent without a merge the package fails
+          // with the reason it actually failed for.
+          if (SUCCESS_CLAIM_STATUSES.includes(String(pkg.status || ''))) {
+            await this.store.updatePackage(programme.programmeId, pkg.id, {
+              verifiedAt: options.now,
+              lastProgressAt: options.now,
+              status: 'awaiting_merge',
+            });
+            await this.store.updatePackage(programme.programmeId, pkg.id, {}, ['lastVerificationError']);
+            continue;
+          }
+
+          const verifications = Number(pkg.mergeVerifications || 0) + 1;
+          if (verifications >= mergeVerificationBound(programme)) {
+            const moved = await this.store.transitionPackage({
+              programmeId: programme.programmeId,
+              packageId: pkg.id,
+              expect: { state: 'running' },
+              set: {
+                state: 'failed',
+                verifiedAt: options.now,
+                completedAt: options.now,
+                lastProgressAt: options.now,
+                mergeVerifications: verifications,
+                outcomeSource: 'gh',
+                status: 'open',
+                lastError:
+                  `pull request still open after ${verifications} verification(s); the child reported ` +
+                  `"${pkg.status || 'no status'}" and no merge was ever observed`,
+              },
+              unset: ['lastVerificationError'],
+            });
+            if (moved) {
+              verified += 1;
+              await this.notifyPackage(programme, { ...pkg, state: 'failed' } as IProgrammePackage, 'failed');
+            }
+            continue;
+          }
+
           await this.store.updatePackage(programme.programmeId, pkg.id, {
             verifiedAt: options.now,
             lastProgressAt: options.now,
-            status: pkg.status === 'awaiting_merge' ? 'awaiting_merge' : pkg.status,
+            mergeVerifications: verifications,
           });
-          await this.store.updatePackage(
-            programme.programmeId,
-            pkg.id,
-            {},
-            ['lastVerificationError'],
-          );
+          await this.store.updatePackage(programme.programmeId, pkg.id, {}, ['lastVerificationError']);
           continue;
         } else if (verdict.kind === 'error') {
           // Transient by assumption. Record the evidence and let the SLA decide.

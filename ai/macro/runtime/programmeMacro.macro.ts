@@ -6,6 +6,7 @@ import type {
   IProgrammePackageInput,
   IReconcileInput,
   IReportPackageOutcomeInput,
+  IRearmPackageInput,
 } from '../../../services/reactor/WorkflowProgrammeService';
 
 /**
@@ -54,7 +55,7 @@ import type {
 
 export const PROGRAMME_SERVICE_ID = 'reactor.WorkflowProgrammeService@1.0.0';
 
-/** The eight actions, in the order the ticket defines them. */
+/** The actions, in the order the ticket defines them; `rearm` revives a package. */
 export const PROGRAMME_ACTIONS = [
   'create',
   'get',
@@ -63,6 +64,7 @@ export const PROGRAMME_ACTIONS = [
   'resume',
   'abort',
   'report',
+  'rearm',
   'tick',
 ] as const;
 
@@ -104,12 +106,16 @@ export interface IProgrammeMacroProps {
 
   // ── report (IReportPackageOutcomeInput) ───────────────────────────────────
   dispatchId?: string;
-  /** `completed | failed` — normalised by the service, not here. */
+  /** `completed | blocked | failed` — normalised by the service, not here. */
   status?: string;
   prUrl?: string;
   mergedSha?: string;
   error?: string;
   notes?: string;
+
+  // ── rearm (IRearmPackageInput) ────────────────────────────────────────────
+  /** Package to revive (rearm). Required for rearm. */
+  packageId?: string;
 
   // ── tick (IReconcileInput) ────────────────────────────────────────────────
   staleMs?: number;
@@ -227,6 +233,20 @@ export const ProgrammeMacro: Macro<unknown, IProgrammeMacroProps> = async (
           notes: props.notes,
         } as IReportPackageOutcomeInput);
 
+      // ── rearm (revive a package a terminal verdict closed) ───────────────────
+      // The authorisation (owner or an administrator, never the system account) and
+      // the evidence rule (a merge SHA, or a pull request `gh` can read) are the
+      // service's. The macro passes the arguments through and returns the refusal
+      // verbatim, so the caller sees `code` and `reason` and nothing is invented.
+      case 'rearm':
+        return await service.rearmPackage({
+          programmeId: props.programmeId as string,
+          packageId: props.packageId as string,
+          mergedSha: props.mergedSha,
+          prUrl: props.prUrl,
+          reason: props.reason,
+        } as IRearmPackageInput);
+
       // ── tick ────────────────────────────────────────────────────────────────
       // One reconcile pass. The reconciler already owns a 60s schedule; this is
       // for an operator or an agent that wants the tick NOW, not a second schedule.
@@ -288,6 +308,8 @@ reads and controls programmes; it never runs the decision logic itself.
 - **resume** – continue from actual state; nothing is re-dispatched
 - **abort**  – cancel non-terminal children and leave terminal packages alone
 - **report** – the CHILD → programme push path (\`dispatchId\`, \`status\`, \`prUrl\`, \`mergedSha\`)
+- **rearm**  – revive a \`failed\`/\`blocked\` package whose pull request was merged
+  after the verdict (\`packageId\`, \`mergedSha\` or a \`prUrl\` to read). Audited on the programme.
 - **tick**   – run one reconcile pass now (the reconciler already has a 60s schedule)
 
 ## Children that cannot report
@@ -299,7 +321,7 @@ succeeded.
 
 ## Identity
 Every action runs as the calling user. \`create\` records that user as the owner;
-pause/resume/abort are audited against them and the system account is refused.
+pause/resume/abort/rearm are audited against them and the system account is refused.
 
 ## Results
 The service's result is returned unchanged (\`created\`, \`found\`, \`programmes\`,
@@ -346,12 +368,15 @@ The service's result is returned unchanged (\`created\`, \`found\`, \`programmes
         description:
           'Create, read and control a workflow PROGRAMME: a dependency graph of work packages that the ' +
           'reconciler dispatches and observes without an orchestrating agent. Actions: create, get, list, ' +
-          'pause, resume, abort, report, tick. Every action delegates to ' +
+          'pause, resume, abort, report, rearm, tick. Every action delegates to ' +
           `${PROGRAMME_SERVICE_ID}. Pause stops new dispatch and leaves running children alone; abort ` +
-          'cancels non-terminal children; pause/resume/abort refuse the system account. ' +
+          'cancels non-terminal children; pause/resume/abort/rearm refuse the system account. ' +
           '`report` is the child→programme push path: a child that cannot call it is still observed via ' +
           'the reconciler\'s child status lookup, but a child that ends without reporting is recorded as ' +
-          'failed (child_completed_unreported), never as succeeded.',
+          'failed (child_completed_unreported), never as succeeded. ' +
+          '`rearm` revives a package that a terminal verdict closed because its pull request was merged ' +
+          'afterwards (pass the merge SHA, or a pull request the reconciler can read): it needs the ' +
+          'package id, records who asked on the programme, and re-opens the dependents it had blocked.',
         parameters: {
           type: 'object',
           properties: {
@@ -362,7 +387,8 @@ The service's result is returned unchanged (\`created\`, \`found\`, \`programmes
             },
             programmeId: {
               type: 'string',
-              description: 'Programme id. Required for get/pause/resume/abort; optional for create (minted) and tick.',
+              description:
+                'Programme id. Required for get/pause/resume/abort/rearm; optional for create (minted) and tick.',
             },
             name: { type: 'string', description: 'Programme name (create).' },
             description: { type: 'string', description: 'Free-text description (create).' },
@@ -416,14 +442,22 @@ The service's result is returned unchanged (\`created\`, \`found\`, \`programmes
               type: 'string',
               description: 'The dispatch id threaded into the child (report). Required for report.',
             },
+            packageId: {
+              type: 'string',
+              description: 'Package id to revive (rearm). Required for rearm.',
+            },
             status: {
               type: 'string',
-              description: 'Child-reported status for report: "completed" or "failed".',
+              description:
+                'Child-reported status for report: "completed", "blocked" (parked with the pull ' +
+                'request open — the reconciler verifies the merge) or "failed".',
             },
             prUrl: { type: 'string', description: 'Pull request URL (report).' },
             mergedSha: {
               type: 'string',
-              description: 'Merge commit SHA (report). With this, the package succeeds without a gh call.',
+              description:
+                'Merge commit SHA (report, rearm). With this the package succeeds without a gh call — ' +
+                'and on rearm it is the evidence the revive is recorded against.',
             },
             error: { type: 'string', description: 'Failure text (report).' },
             notes: { type: 'string', description: 'Free-text notes (report).' },

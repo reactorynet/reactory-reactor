@@ -52,7 +52,15 @@ pending ──deps satisfied──► ready ──claim──► dispatching ─
 abort ──► cancelled (from any non-terminal state)
 ```
 
-`blocked`, `succeeded`, `failed`, `cancelled` are terminal.
+`blocked`, `succeeded`, `failed`, `cancelled` are terminal — with two narrow,
+deliberate exceptions:
+
+- a `blocked` package is **re-opened** (`ready`/`pending`) once the dependency that
+  blocked it stops blocking (its dependency was revived, see below);
+- a `failed` package can be **revived** by a person (`rearmPackage`) when its pull
+  request turns out to have been merged after the verdict, and `gh` revives one on its
+  own while the verification budget lasts. Both write `outcomeSource` and the operator
+  revive is audited in the programme's `rearms` array.
 
 ## The three guarantees
 
@@ -99,17 +107,44 @@ Children write their own outcome into the package through
 
 | report | result |
 |---|---|
-| `status: failed` | `failed` |
+| `status: failed`, no `prUrl` | `failed` (terminal, immediately) |
+| `status: blocked` / `failed` **with** a `prUrl` | stays `running` — the tick verifies the merge with `gh` |
 | `status: completed` + `mergedSha` | `succeeded` (push, no external call) |
 | `status: completed`, no PR | `succeeded` (nothing to merge) |
 | `status: completed` + `prUrl`, no `mergedSha` | stays `running`, `awaiting_merge` — the tick verifies |
+| `status: completed` + `mergedSha` for a `failed` package | `succeeded` — a correction, only when the `prUrl` matches |
 
-The tick reads Mongo in the common case. `gh` is consulted only for a package that
-claims success without a merge SHA, at most once per `verificationIntervalMs` (5 min)
-and at most `maxVerificationsPerTick` times per programme per tick. A `gh` failure is
-recorded in `lastVerificationError` and **never** fails a package: a transient CLI
-error must not block a wave. A PR that is `OPEN` counts as evidence of life and
-resets the package's SLA window.
+**The parked-merge race (REACTORY-302016408).** A run that parks with its pull request
+open (`blocked_needs_human`) is *not* a failure: the work is published and a human has
+to merge it. Reporting that park as `failed` settled a terminal failure whose pull
+request had been merged 31 seconds earlier (and, in the other case, 9 minutes earlier) —
+and because `failed` is terminal, `dependencyVerdict` then blocked every dependent, so
+the whole wave had to be rebuilt. Two changes close that window:
+
+1. the child reports `blocked` (with the `prUrl`) for a park, and `failed` only for a
+   run that halted, was rejected, or never published;
+2. a `failed`/`blocked` report that carries a pull request is **not** written to a
+   terminal state. The package stays `running` and `gh` decides.
+
+The budget for that verification is `mergeVerificationBound` — 12 reads at the default
+5-minute interval, about an hour, the same envelope as the child's own merge poll. A
+pull request still open when the budget is spent fails the package with
+`pull request still open after N verification(s)`, and it blocks its dependents exactly
+as any other failure does. A *success* claim (`awaiting_merge`) is not bounded: a
+published pull request may legitimately wait days for a review.
+
+The tick reads Mongo in the common case. `gh` is consulted for a package that names
+a pull request it has not seen merged — a success claim, a park, or a `failed` package
+whose verdict a merge may have overtaken — at most once per `verificationIntervalMs`
+(5 min) and at most `maxVerificationsPerTick` times per programme per tick. A `gh`
+failure is recorded in `lastVerificationError` and **never** fails a package: a
+transient CLI error must not block a wave. A PR that is `OPEN` counts as evidence of
+life and resets the package's SLA window; for a package whose child claimed success it
+simply waits, and for one whose child did not, each read spends the merge budget
+above. A `MERGED` verdict flips the package to `succeeded` with `outcomeSource: 'gh'`,
+`mergedSha` set, and `lastError` cleared — including for a package that had already
+been settled `failed`, which is then `succeeded` and whose dependents are re-opened in
+the same tick.
 
 ## Stalls
 
@@ -211,6 +246,7 @@ step that terminates the instance never runs:
 | success, pull request opened | `programmeOutcomeGate` → `reportProgrammeOutcome` at the end of the run | `completed` + `prUrl` (the tick then verifies the merge with `gh`) |
 | success, nothing to publish | same end gate, no `prUrl` | `completed` with **no** `prUrl` — the legitimate "no merge to wait for" branch |
 | review rejection / exhaustion | same end gate | `failed` + `error` (runStatus, verdict, cycle count, PR state) |
+| **parked with the pull request open** (`blocked_needs_human`) | same end gate | `blocked` + `prUrl` — the tick verifies the merge; the package is never settled `failed` for a park |
 | run produced no work / non-completion | same end gate | `failed` + `error` |
 | no ticket found | same end gate | `failed` + `error` |
 | **publish-readiness blocked** | `publishBlockReportGate` → `reportPublishBlockOutcome`, authored immediately **before** `publishBlockHalt` | `failed` + the `describePublishBlock` detail; the instance then terminates |
@@ -243,6 +279,53 @@ The reconciler's refusal is unchanged: a child that completes without reporting 
 still failed `child_completed_unreported`. Only an actual report can settle a
 package, and `succeeded` still requires a merge SHA, a verified merge, or a completed
 report with no PR to wait for.
+
+## Reviving a package instead of rebuilding the programme
+
+When a package failed although its pull request was merged (the merge race above, or
+any other merge that landed after the verdict), the correction is a revive — not a new
+programme:
+
+```js
+// service: reactor.WorkflowProgrammeService@1.0.0
+await service.rearmPackage({
+  programmeId: 'workspace-git-feature-wp-01-wp-11-60684fe3',
+  packageId: 'wp-01',
+  mergedSha: 'be8fd5f8',              // or omit: gh reads it from the package's prUrl
+  reason: 'PR #294 merged at 14:59:41Z, 9 minutes before the programme settled',
+});
+```
+
+Also reachable as `programme` macro `action: 'rearm'` and as the GraphQL mutation
+`rearmProgrammePackage`.
+
+What a revive does:
+
+- moves the package `failed`/`blocked` → `succeeded` with `mergedSha`,
+  `outcomeSource: 'operator'` (or `'gh'` when the merge was read from GitHub), and
+  clears the stale failure text;
+- re-opens the dependents that were blocked on it (`ready` if their dependencies are
+  now all satisfied, `pending` otherwise) — a chain re-opens in one pass;
+- moves the programme back to `active` when it had already settled, releasing the
+  terminal-notification dedupe so the next settle notifies again. `abortedAt` /
+  `abortReason` are kept: the abort happened, and the audit entry says a person
+  deliberately reopened it;
+- appends an audit entry to the programme's `rearms` array: `at`, `packageId`,
+  `fromState`, `fromProgrammeState`, `byUserId`, `byEmail`, `reason`, `mergedSha`,
+  `prUrl` and `evidence`.
+
+It refuses a live package (`not_terminal`), a succeeded one (`already_succeeded`), a
+cancelled one (`cancelled` — an abort is a decision, not a race), a package with no
+evidence at all (`no_merge_evidence`), a pull request `gh` does not report as merged
+(`not_merged`), a caller who is neither the owner nor an administrator
+(`not_authorised`), and the system account (`system_caller`): the audit trail must
+name a person. The tick never re-enters `aborted` on its own; only an explicit revive
+does.
+
+The same correction is available to the child itself:
+`reportPackageOutcome({ dispatchId, status: 'completed', prUrl, mergedSha })` succeeds a
+`failed` package when the `prUrl` matches, and is still refused otherwise
+(`Package "wp-01" is already failed.`).
 
 ## Provisioning the schedule
 

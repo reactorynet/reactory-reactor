@@ -103,12 +103,12 @@ beforeEach(() => {
 // ── the registration contract ────────────────────────────────────────────────
 
 describe('programme macro registration', () => {
-  it('registers ONE macro named `programme` with the eight actions', () => {
+  it('registers ONE macro named `programme` with the nine actions', () => {
     expect(ProgrammeMacroRegistry.name).toBe('programme');
     expect(ProgrammeMacroRegistry.alias).toBe('programme');
 
     const parameters: any = ProgrammeMacroRegistry.tools![0].function.parameters;
-    // Closed set: adding a ninth action has to be deliberate.
+    // Closed set: adding a tenth action has to be deliberate.
     expect(parameters.properties.action.enum).toEqual([
       'create',
       'get',
@@ -117,13 +117,14 @@ describe('programme macro registration', () => {
       'resume',
       'abort',
       'report',
+      'rearm',
       'tick',
     ]);
     expect(parameters.required).toEqual(['action']);
   });
 
-  it('is the only surface, not one of eight macros', () => {
-    expect([...PROGRAMME_ACTIONS]).toHaveLength(8);
+  it('is the only surface, not one of nine macros', () => {
+    expect([...PROGRAMME_ACTIONS]).toHaveLength(9);
     // `PROGRAMME_ACTIONS` is the single list the tool enum is built from.
     const parameters: any = ProgrammeMacroRegistry.tools![0].function.parameters;
     expect(parameters.properties.action.enum).toEqual([...PROGRAMME_ACTIONS]);
@@ -157,6 +158,7 @@ describe('programme macro delegates 1:1 to the service', () => {
       resume: jest.fn(async () => sentinel),
       abort: jest.fn(async () => sentinel),
       reportPackageOutcome: jest.fn(async () => sentinel),
+      rearmPackage: jest.fn(async () => sentinel),
       reconcile: jest.fn(async () => sentinel),
     };
     context = { user: { _id: ownerId, email: 'owner@example.com' }, getService: () => spy };
@@ -244,6 +246,25 @@ describe('programme macro delegates 1:1 to the service', () => {
     });
   });
 
+  it('rearm → rearmPackage, with the evidence and the reason passed through', async () => {
+    const result = await call({
+      action: 'rearm',
+      programmeId: 'p1',
+      packageId: 'wp-01',
+      mergedSha: 'be8fd5f8',
+      reason: 'PR #294 merged before the programme settled',
+    });
+
+    expect(result).toBe(sentinel);
+    expect(spy.rearmPackage).toHaveBeenCalledWith({
+      programmeId: 'p1',
+      packageId: 'wp-01',
+      mergedSha: 'be8fd5f8',
+      prUrl: undefined,
+      reason: 'PR #294 merged before the programme settled',
+    });
+  });
+
   it('tick → reconcile, with the tick knobs passed through', async () => {
     const result = await call({ action: 'tick', programmeId: 'p1', limit: 3, maxDispatchesPerTick: 1 });
 
@@ -292,6 +313,84 @@ describe('programme macro delegates 1:1 to the service', () => {
 });
 
 // ── behaviour through the real service ───────────────────────────────────────
+
+describe('programme macro rearm (real service)', () => {
+  it('revives a failed package, re-opens its dependents, and records who asked', async () => {
+    store.seed({
+      programmeId: 'wedged',
+      name: 'Wedged wave',
+      state: 'failed',
+      ownerUserId: ownerId,
+      ownerEmail: 'owner@example.com',
+      childWorkflowId: DEFAULT_CHILD_WORKFLOW_ID,
+      slaMinutes: 45,
+      maxAttempts: 3,
+      packages: [
+        { id: 'wp-01', title: 'wp-01', dependsOn: [], state: 'failed', attempt: 1, stallCount: 0, dispatchId: 'd-1' },
+        {
+          id: 'wp-02',
+          title: 'wp-02',
+          dependsOn: ['wp-01'],
+          state: 'blocked',
+          attempt: 0,
+          stallCount: 0,
+          lastError: 'a dependency did not succeed',
+        },
+      ],
+    } as any);
+
+    const result: any = await call({
+      action: 'rearm',
+      programmeId: 'wedged',
+      packageId: 'wp-01',
+      mergedSha: 'be8fd5f8',
+      reason: 'PR #294 merged at 14:59:41Z',
+    });
+
+    expect(result.rearmed).toBe(true);
+    expect(result.reopened).toEqual(['wp-02']);
+
+    const stored = store.snapshot('wedged')!;
+    expect(stored.state).toBe('active');
+    expect(stored.packages.find((entry) => entry.id === 'wp-02')!.state).toBe('ready');
+    // The audit names the person the macro ran as, not an agent id.
+    expect(stored.rearms).toHaveLength(1);
+    expect(stored.rearms![0].byEmail).toBe('owner@example.com');
+    expect(stored.rearms![0].mergedSha).toBe('be8fd5f8');
+  });
+
+  it('returns the service refusal unchanged when someone else asks', async () => {
+    store.seed({
+      programmeId: 'wedged',
+      name: 'Wedged wave',
+      state: 'failed',
+      ownerUserId: ownerId,
+      ownerEmail: 'owner@example.com',
+      childWorkflowId: DEFAULT_CHILD_WORKFLOW_ID,
+      slaMinutes: 45,
+      maxAttempts: 3,
+      packages: [
+        { id: 'wp-01', title: 'wp-01', dependsOn: [], state: 'failed', attempt: 1, stallCount: 0, dispatchId: 'd-1' },
+      ],
+    } as any);
+
+    // The service instance a context resolves is bound to THAT context, so the
+    // stranger's identity is what the service authorises — not the owner's.
+    context = buildContext({ _id: new ObjectId(), email: 'stranger@example.com', roles: ['USER'] });
+    service.context = context;
+    const result: any = await call({
+      action: 'rearm',
+      programmeId: 'wedged',
+      packageId: 'wp-01',
+      mergedSha: 'be8fd5f8',
+    });
+
+    expect(result.rearmed).toBe(false);
+    expect(result.code).toBe('not_authorised');
+    expect(store.snapshot('wedged')!.packages[0].state).toBe('failed');
+  });
+});
+
 
 describe('programme macro behaviour (real service)', () => {
   it('create records the CALLING user as owner and the programme appears in list', async () => {

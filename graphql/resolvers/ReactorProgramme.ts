@@ -4,7 +4,11 @@ import {
   query,
 } from '@reactory/server-core/models/graphql/decorators/resolver';
 import { isSystemIdentity } from '../../services/reactor/identity';
-import type { ICreateProgrammeInput } from '../../services/reactor/WorkflowProgrammeService';
+import type {
+  ICreateProgrammeInput,
+  IRearmPackageInput,
+  IRearmPackageResult,
+} from '../../services/reactor/WorkflowProgrammeService';
 
 /**
  * `ReactorProgramme` — the read + control surface of the programme reconciler
@@ -63,6 +67,14 @@ export interface IProgrammesArgs {
 export interface IProgrammeControlArgs {
   programmeId: string;
   reason?: string;
+}
+
+export interface IProgrammeRearmArgs extends IProgrammeControlArgs {
+  packageId: string;
+  /** The merge commit, when the operator already has it. */
+  mergedSha?: string;
+  /** The pull request url, when the package does not carry one. */
+  prUrl?: string;
 }
 
 /** Resolve the service from the request context; null when unavailable. */
@@ -194,6 +206,33 @@ export function toControlResult(result: Record<string, any>) {
   };
 }
 
+/**
+ * The wire shape of a revive.
+ *
+ * A refusal is DATA (`rearmed: false` with `code` and `reason`), like every other
+ * control call here: "the pull request is still open" is an answer an operator has
+ * to read, not an exception. The audit entry is echoed so the caller can confirm
+ * that the revive was recorded against their name.
+ */
+export function toRearmResult(result: Record<string, any>) {
+  const audit = result?.audit || {};
+  return {
+    ok: result?.rearmed === true,
+    rearmed: result?.rearmed === true,
+    programmeId: result?.programmeId ?? null,
+    packageId: result?.packageId ?? null,
+    state: result?.state ?? null,
+    programmeState: result?.programmeState ?? null,
+    mergedSha: result?.mergedSha ?? null,
+    evidence: result?.evidence ?? null,
+    reopened: Array.isArray(result?.reopened) ? result.reopened : [],
+    reason: result?.reason ?? null,
+    code: result?.code ?? null,
+    auditedAt: audit?.at ? new Date(audit.at).toISOString() : null,
+    auditedByEmail: audit?.byEmail ?? null,
+  };
+}
+
 /** One control call: identity gate, then the service's own authorisation. */
 async function control(
   context: Reactory.Server.IReactoryContext,
@@ -313,6 +352,29 @@ class ReactorProgrammeResolver {
     context: Reactory.Server.IReactoryContext,
   ) {
     return control(context, args, 'abort');
+  }
+
+  /**
+   * Revive a package a terminal verdict closed, because its pull request was merged
+   * afterwards. The same identity gate as the other control calls: a revive is a
+   * person overriding the reconciler, so the system account cannot do it.
+   */
+  @mutation('rearmProgrammePackage')
+  async rearmProgrammePackage(
+    _: any,
+    args: IProgrammeRearmArgs,
+    context: Reactory.Server.IReactoryContext,
+  ) {
+    const service = requireProgrammeService(context);
+    refuseSystemIdentity(context);
+    const result: IRearmPackageResult = await service.rearmPackage({
+      programmeId: args?.programmeId,
+      packageId: args?.packageId,
+      mergedSha: args?.mergedSha,
+      prUrl: args?.prUrl,
+      reason: args?.reason,
+    } as IRearmPackageInput);
+    return toRearmResult(result || {});
   }
 }
 
