@@ -380,14 +380,28 @@ describe('exactly one event per package success', () => {
             prUrl: PR_URL,
             status: 'awaiting_merge',
           }),
+          // Keeps the programme active after the first tick. A one-package
+          // programme settles on its first tick, and a settled programme is
+          // never claimed again (claimLease requires active/paused) — the
+          // repeat ticks would come back `skipped` and would not re-observe
+          // anything, which is the property this test exists to pin.
+          pkg({ id: 'pkg-2', title: 'Package two', state: 'pending' }),
         ],
       }),
     );
     service.ghVerifier = jest.fn(async () => ({ kind: 'merged', mergedSha: MERGED_SHA, prUrl: PR_URL })) as any;
 
-    await service.reconcile({ programmeId: PROGRAMME_ID });
-    await service.reconcile({ programmeId: PROGRAMME_ID });
-    await service.reconcile({ programmeId: PROGRAMME_ID });
+    // Driven with explicit tick options (the shared `tickOptions` helper) so the
+    // three ticks are real ticks of the same live programme.
+    const first: any = await service.tickProgramme(PROGRAMME_ID, tickOptions());
+    const second: any = await service.tickProgramme(PROGRAMME_ID, tickOptions());
+    const third: any = await service.tickProgramme(PROGRAMME_ID, tickOptions());
+
+    expect(first.verified).toBe(1);
+    expect(second.outcome).not.toBe('skipped');
+    expect(third.outcome).not.toBe('skipped');
+    expect(second.verified).toBe(0);
+    expect(third.verified).toBe(0);
 
     expect(transportManager.sendEventToSession).toHaveBeenCalledTimes(1);
 
