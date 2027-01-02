@@ -130,7 +130,17 @@ export enum StreamingEventType {
    * completion arrived, and one will when `ReactorCompleteClientToolCalls`
    * resumes the turn.
    */
-  AWAITING_CLIENT_TOOL = 'awaiting_client_tool'
+  AWAITING_CLIENT_TOOL = 'awaiting_client_tool',
+  /**
+   * An out-of-band notification about something that happened to work the session
+   * started — today, a workflow programme package that reached `succeeded`.
+   *
+   * Distinct from every turn-scoped event above: it is produced by the reconciler
+   * (a scheduled tick, in another process, long after the turn ended), not by the
+   * provider loop, so it carries no tokens and owes no completion. A client must
+   * render it as an informational card and leave the conversation state alone.
+   */
+  NOTIFICATION = 'notification'
 }
 
 /**
@@ -368,7 +378,42 @@ export interface AwaitingClientToolStreamingEvent extends StreamingEventBase {
   };
 }
 
-export type StreamingEvent = TokenStreamingEvent | ToolCallStreamingEvent | ReasoningStreamingEvent | CompletionStreamingEvent | ErrorStreamingEvent | ToolIterationLimitStreamingEvent | RetryStreamingEvent | CompactionStreamingEvent | InterruptedStreamingEvent | ShellStreamingEvent | AwaitingClientToolStreamingEvent;
+/**
+ * Out-of-band notification about work the session started.
+ *
+ * Emitted by the workflow programme reconciler — a scheduled tick in another
+ * process, long after the turn that created the programme ended — when a work
+ * package reaches `succeeded`. It is not part of a streaming turn: no tokens
+ * follow, no `complete` is owed, and the conversation state is untouched. The
+ * client renders it as an informational card and nothing more.
+ *
+ * `data` carries the programme and the package that completed, plus the merge
+ * evidence (`prUrl`, `mergedSha`) the reconciler acted on, so the chat can show
+ * the outcome without a second query.
+ */
+export interface ProgrammeNotificationStreamingEvent extends StreamingEventBase {
+  type: StreamingEventType.NOTIFICATION;
+  data: {
+    /** The programme the package belongs to. */
+    programmeId: string;
+    programmeName: string;
+    /** The package that completed (`id` + `title`). */
+    packageId: string;
+    packageTitle?: string;
+    /** The package state the notification is about (`succeeded`). */
+    state: string;
+    /** Pull request url, when the package had one. */
+    prUrl?: string;
+    /** Merge commit the success is based on, when there was one. */
+    mergedSha?: string;
+    /** The programme's own state at the moment of the notification. */
+    programmeState: string;
+    /** ISO timestamp of the notification. */
+    at: string;
+  };
+}
+
+export type StreamingEvent = TokenStreamingEvent | ToolCallStreamingEvent | ReasoningStreamingEvent | CompletionStreamingEvent | ErrorStreamingEvent | ToolIterationLimitStreamingEvent | RetryStreamingEvent | CompactionStreamingEvent | InterruptedStreamingEvent | ShellStreamingEvent | AwaitingClientToolStreamingEvent | ProgrammeNotificationStreamingEvent;
 
 /**
  * Per-persona token pacing configuration.

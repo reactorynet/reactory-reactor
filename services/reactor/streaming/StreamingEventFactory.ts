@@ -10,6 +10,7 @@ import {
   ToolIterationLimitStreamingEvent,
   CompactionStreamingEvent,
   ShellStreamingEvent,
+  ProgrammeNotificationStreamingEvent,
 } from "../types/streaming.types";
 import {
   AITokenStreamingData,
@@ -271,6 +272,28 @@ export class StreamingEventFactory {
       data,
       opts,
     ) as ShellStreamingEvent;
+  }
+
+  // ── Notification ─────────────────────────────────────────────────────
+
+  /**
+   * Create a programme notification event — an OUT-OF-BAND push onto a chat
+   * session for something the reconciler did, not something the turn did.
+   *
+   * Emitted by `WorkflowProgrammeService` when a work package reaches
+   * `succeeded`: the chat that launched the programme learns about it live,
+   * without polling. `opts.sessionId` is the chat session the programme was
+   * created from, which is also the routing key `sendEventToSession` uses.
+   */
+  static createProgrammeNotificationEvent(
+    data: ProgrammeNotificationStreamingEvent["data"],
+    opts: StreamingEventIds = {},
+  ): ProgrammeNotificationStreamingEvent {
+    return StreamingEventFactory.base(
+      StreamingEventType.NOTIFICATION,
+      data,
+      opts,
+    ) as ProgrammeNotificationStreamingEvent;
   }
 
   // ── Internal ─────────────────────────────────────────────────────────

@@ -103,6 +103,15 @@ export interface IProgrammePackage {
    * notification, and two packages failing in one tick need one message each.
    */
   failedNotifiedAt?: Date;
+  /**
+   * When this package's SUCCESS was notified (dedupe).
+   *
+   * Same shape and same reason as `failedNotifiedAt`: the transition that made the
+   * package `succeeded` is the primary gate, and this claim is the belt-and-braces
+   * one that keeps two paths (push report, `gh` verdict, operator revive) from ever
+   * announcing the same success twice.
+   */
+  succeededNotifiedAt?: Date;
   completedAt?: Date;
 
   /** Child-reported outcome (push). */
@@ -168,6 +177,19 @@ export interface IWorkflowProgramme {
   ownerUserId: mongoose.Types.ObjectId;
   ownerEmail: string;
   partnerKey?: string;
+
+  /**
+   * The chat session the programme was created from, when it was created in one.
+   *
+   * Internal link, deliberately NOT exposed on the GraphQL `ReactorWorkflowProgramme`
+   * type: it exists so a package that reaches `succeeded` can push a live
+   * notification event onto the chat that launched the programme. A programme
+   * created outside a chat (GraphQL, another macro) leaves it undefined and every
+   * session push is skipped.
+   */
+  chatSessionId?: string;
+  /** The persona of that session, carried alongside the session id. */
+  personaId?: string;
 
   /** Child workflow every package is dispatched to, unless a package overrides it. */
   childWorkflowId: string;
@@ -256,6 +278,7 @@ const PackageSchema = new Schema(
     lastProgressAt: Date,
     stalledNotifiedAt: Date,
     failedNotifiedAt: Date,
+    succeededNotifiedAt: Date,
     completedAt: Date,
 
     prUrl: String,
@@ -288,6 +311,11 @@ const WorkflowProgrammeSchema = new Schema<IWorkflowProgrammeDocument>(
     ownerUserId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     ownerEmail: { type: String, required: true },
     partnerKey: String,
+
+    // Internal link to the chat session that created the programme (never exposed
+    // on the GraphQL type). See `IWorkflowProgramme.chatSessionId`.
+    chatSessionId: String,
+    personaId: String,
 
     childWorkflowId: { type: String, required: true },
     childInputDefaults: { type: Schema.Types.Mixed },

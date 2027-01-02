@@ -19,6 +19,7 @@ import {
   IProgrammeQuery,
   IProgrammeStore,
 } from './workflowProgramme/ProgrammeStore';
+import { StreamingEventFactory } from './streaming/StreamingEventFactory';
 
 /**
  * reactor.WorkflowProgrammeService@1.0.0
@@ -66,6 +67,15 @@ export const COMMUNICATOR_SERVICE_ID = 'communicator.CommunicatorService@1.0.0';
 
 /** The core workflow service used to start/observe/cancel children. */
 export const WORKFLOW_SERVICE_ID = 'core.ReactoryWorkflowService@1.0.0';
+
+/**
+ * The SSE bridge the chat session listens on.
+ *
+ * Resolved by FQN like every other collaborator (`lifeCycle: 'singleton'`, so this
+ * is the one process-wide manager that holds the transports). Best-effort: a
+ * missing or throwing transport manager must never fail a tick or a transition.
+ */
+export const STREAMING_TRANSPORT_SERVICE_ID = 'reactor.StreamingTransportManager@1.0.0';
 
 /** The child workflow an AI engineering package is dispatched to by default. */
 export const DEFAULT_CHILD_WORKFLOW_ID = 'core.ProcessAITicket@1.4.10';
@@ -374,6 +384,17 @@ export interface ICreateProgrammeInput {
   slaMinutes?: number;
   maxAttempts?: number;
   packages: IProgrammePackageInput[];
+  /**
+   * The chat session the programme is being created from.
+   *
+   * Stored on the programme so a package that reaches `succeeded` can push a
+   * notification event onto that session. Optional: a programme created outside a
+   * chat (GraphQL, another macro) has none, and every session push is skipped.
+   * Never exposed on the GraphQL programme type — it is an internal link.
+   */
+  chatSessionId?: string;
+  /** The persona of that session, carried alongside the session id. */
+  personaId?: string;
 }
 
 export interface IProgrammeControlInput {
@@ -873,6 +894,10 @@ class WorkflowProgrammeService {
       ownerUserId: user._id,
       ownerEmail: String(user.email || ''),
       partnerKey: (this.context as any)?.partner?.key,
+      // Where the chat can be told about a package that succeeds. Optional by
+      // design: a programme created outside a chat has no session to notify.
+      chatSessionId: sanitiseOptionalString(input?.chatSessionId),
+      personaId: sanitiseOptionalString(input?.personaId),
       childWorkflowId: sanitiseOptionalString(input?.childWorkflowId) || DEFAULT_CHILD_WORKFLOW_ID,
       childInputDefaults: input?.childInputDefaults,
       slaMinutes: clampNumber(input?.slaMinutes, 1, 24 * 60, DEFAULT_SLA_MINUTES),
@@ -895,6 +920,7 @@ class WorkflowProgrammeService {
       programmeId,
       packages: packages.length,
       childWorkflowId: (doc as any).childWorkflowId,
+      chatSessionId: (doc as any).chatSessionId,
     });
 
     return { created: true, programme: toProgrammeView(doc) };
@@ -1238,6 +1264,16 @@ class WorkflowProgrammeService {
         'failed',
       );
     }
+    // A report is the cheapest way a package reaches `succeeded` (a merge SHA, or
+    // nothing to merge). The transition above is the exactly-once gate: only the
+    // caller that got a document announces it.
+    if (updatedPackage?.state === 'succeeded') {
+      await this.announcePackageSucceeded(
+        updated,
+        pkg.id,
+        { ...pkg, ...(updatedPackage as IProgrammePackage), state: 'succeeded' } as IProgrammePackage,
+      );
+    }
     if (reviving) {
       // A terminal verdict was overridden by evidence. Say so loudly: the programme's
       // log is the only other place this is visible besides the package itself.
@@ -1504,6 +1540,18 @@ class WorkflowProgrammeService {
     }
 
     const after = asPlain((await this.store.findByProgrammeId(programmeId)) as any) as IWorkflowProgramme;
+
+    // The revive IS a success transition, so it is announced exactly like a pushed
+    // or verified one: same message, same dedupe, same push to the launching chat.
+    await this.announcePackageSucceeded(after, packageId, {
+      ...pkg,
+      state: 'succeeded',
+      mergedSha,
+      ...(prUrl ? { prUrl } : {}),
+      outcomeSource: 'operator',
+      status: 'merged',
+    } as IProgrammePackage);
+
     this.log('warn', 'programme package revived', {
       programmeId,
       packageId,
@@ -1985,6 +2033,14 @@ class WorkflowProgrammeService {
             packageId: pkg.id,
             mergedSha: verdict.mergedSha,
           });
+          await this.announcePackageSucceeded(moved, pkg.id, {
+            ...pkg,
+            state: 'succeeded',
+            mergedSha: verdict.mergedSha,
+            prUrl: verdict.prUrl || prUrl,
+            outcomeSource: 'gh',
+            status: 'merged',
+          } as IProgrammePackage);
         }
         continue;
       }
@@ -2037,6 +2093,14 @@ class WorkflowProgrammeService {
           if (moved) {
             verified += 1;
             await this.store.updateProgramme(programme.programmeId, { lastProgressAt: options.now });
+            await this.announcePackageSucceeded(moved, pkg.id, {
+              ...pkg,
+              state: 'succeeded',
+              mergedSha: verdict.mergedSha,
+              prUrl: verdict.prUrl || prUrl,
+              outcomeSource: 'gh',
+              status: 'merged',
+            } as IProgrammePackage);
             continue;
           }
         } else if (verdict.kind === 'closed') {
@@ -2447,14 +2511,20 @@ class WorkflowProgrammeService {
    * Tell the owner about ONE package. Never touches the programme's terminal
    * notification evidence.
    *
-   * A `failed` escalation is claimed with a conditional write on the package
-   * (`failedNotifiedAt` absent → set), so the same package can never produce two
-   * messages while a different package still gets its own.
+   * A `failed` escalation or a `succeeded` announcement is claimed with a
+   * conditional write on the package (`failedNotifiedAt` / `succeededNotifiedAt`
+   * absent → set), so the same package can never produce two messages while a
+   * different package still gets its own.
+   *
+   * `succeeded` has a THIRD channel the others do not: the chat session that
+   * launched the programme gets a streaming notification event, so the person who
+   * asked for the work sees it complete without polling. That push is best-effort
+   * and never affects the returned channel.
    */
   async notifyPackage(
     programme: IWorkflowProgramme,
     pkg: IProgrammePackage,
-    event: 'stalled' | 'failed',
+    event: 'stalled' | 'failed' | 'succeeded',
   ): Promise<{ channel: 'communicator' | 'task' | 'communicator+task' | 'none'; error?: string }> {
     if (event === 'failed') {
       if (pkg.failedNotifiedAt) return { channel: 'none' };
@@ -2469,8 +2539,30 @@ class WorkflowProgrammeService {
       if (!claimed) return { channel: 'none' };
     }
 
+    if (event === 'succeeded') {
+      // Belt-and-braces: the caller only gets here after a package transition that
+      // returned a document, so this claim is a second gate rather than the first.
+      // It is what makes a push report, a `gh` verdict and an operator revive
+      // unable to announce the same success twice.
+      if (pkg.succeededNotifiedAt) return { channel: 'none' };
+      const claimed = await this.store.transitionPackage({
+        programmeId: programme.programmeId,
+        packageId: pkg.id,
+        expect: { states: ['succeeded'], fieldAbsent: 'succeededNotifiedAt' },
+        set: { succeededNotifiedAt: new Date() },
+      });
+      if (!claimed) return { channel: 'none' };
+    }
+
     const message = this.buildNotification(programme, event, pkg);
     const outcome = await this.sendNotification(programme, event, pkg, message);
+
+    if (event === 'succeeded') {
+      // After the durable record, never instead of it: the Task/email channels are
+      // unchanged, and a chat that is gone (or a bridge that throws) must not undo
+      // the transition, the Task, or the tick.
+      await this.pushPackageSucceededToSession(programme, pkg);
+    }
 
     this.log(outcome.channel === 'none' ? 'error' : 'warn', 'package notification sent', {
       programmeId: programme.programmeId,
@@ -2484,15 +2576,90 @@ class WorkflowProgrammeService {
   }
 
   /**
+   * Announce a package that just reached `succeeded`.
+   *
+   * Call ONLY after a transition that returned a document — that result is the
+   * primary exactly-once gate (only the winner of the conditional write sees a
+   * document); `notifyPackage`'s `succeededNotifiedAt` claim is the second.
+   */
+  private async announcePackageSucceeded(
+    doc: any,
+    packageId: string,
+    fallback: IProgrammePackage,
+  ): Promise<void> {
+    const programme = asPlain(doc) as IWorkflowProgramme;
+    const pkg =
+      ((programme?.packages || []).find((entry) => entry.id === packageId) as IProgrammePackage) ||
+      fallback;
+    if (!programme || !pkg) return;
+    await this.notifyPackage(programme, pkg, 'succeeded');
+  }
+
+  /**
+   * Push "package X succeeded" onto the chat session that launched the programme.
+   *
+   * Best-effort by construction. A programme created outside a chat has no
+   * `chatSessionId` and this returns immediately; a missing bridge, or one that
+   * throws, is logged and swallowed. Nothing here may fail the tick, the package
+   * transition, or the Task that is the durable record of the same event.
+   */
+  private async pushPackageSucceededToSession(
+    programme: IWorkflowProgramme,
+    pkg: IProgrammePackage,
+  ): Promise<boolean> {
+    const chatSessionId = sanitiseOptionalString(programme?.chatSessionId);
+    if (!chatSessionId) return false;
+
+    try {
+      const transportManager: any = this.getService(STREAMING_TRANSPORT_SERVICE_ID);
+      if (!transportManager || typeof transportManager.sendEventToSession !== 'function') {
+        this.log('warn', 'no streaming transport manager; the chat session was not told about the package', {
+          programmeId: programme.programmeId,
+          packageId: pkg.id,
+          chatSessionId,
+          serviceId: STREAMING_TRANSPORT_SERVICE_ID,
+        });
+        return false;
+      }
+
+      const event = StreamingEventFactory.createProgrammeNotificationEvent(
+        {
+          programmeId: programme.programmeId,
+          programmeName: programme.name || programme.programmeId,
+          packageId: pkg.id,
+          packageTitle: pkg.title,
+          state: 'succeeded',
+          prUrl: sanitiseOptionalString(pkg.prUrl),
+          mergedSha: sanitiseOptionalString(pkg.mergedSha),
+          programmeState: programme.state,
+          at: new Date().toISOString(),
+        },
+        { sessionId: chatSessionId },
+      );
+
+      await transportManager.sendEventToSession(chatSessionId, event);
+      return true;
+    } catch (error: any) {
+      this.log('warn', 'could not push the package notification onto the chat session', {
+        programmeId: programme.programmeId,
+        packageId: pkg.id,
+        chatSessionId,
+        error: error?.message || String(error),
+      });
+      return false;
+    }
+  }
+
+  /**
    * Backwards-compatible dispatcher: a package argument means a package-level
    * escalation, otherwise the event is the programme's terminal one.
    */
   async notify(
     programme: IWorkflowProgramme,
-    event: 'completed' | 'failed' | 'aborted' | 'stalled',
+    event: 'completed' | 'failed' | 'aborted' | 'stalled' | 'succeeded',
     pkg?: IProgrammePackage,
   ): Promise<{ channel: 'communicator' | 'task' | 'communicator+task' | 'none'; error?: string }> {
-    if (pkg && (event === 'stalled' || event === 'failed')) {
+    if (pkg && (event === 'stalled' || event === 'failed' || event === 'succeeded')) {
       return this.notifyPackage(programme, pkg, event);
     }
     return this.notifyProgramme(programme, event as 'completed' | 'failed' | 'aborted');
@@ -2505,7 +2672,7 @@ class WorkflowProgrammeService {
    */
   private async sendNotification(
     programme: IWorkflowProgramme,
-    event: 'completed' | 'failed' | 'aborted' | 'stalled',
+    event: 'completed' | 'failed' | 'aborted' | 'stalled' | 'succeeded',
     pkg: IProgrammePackage | undefined,
     message: { subject: string; text: string },
   ): Promise<{ channel: 'communicator' | 'task' | 'communicator+task' | 'none'; error?: string }> {
@@ -2545,7 +2712,11 @@ class WorkflowProgrammeService {
         title: message.subject,
         description: message.text,
         category: 'workflow-programme',
-        workflowStatus: event === 'completed' ? 'complete' : 'attention_required',
+        // A succeeded PACKAGE needs nobody: it is informational, like a completed
+        // programme. Everything else (a stalled/failed package, a failed or
+        // aborted programme) is asking for a person.
+        workflowStatus:
+          event === 'completed' || event === 'succeeded' ? 'complete' : 'attention_required',
         status: 'pending',
         workflowId: PROGRAMME_RECONCILER_WORKFLOW_ID,
         instanceId: undefined,
@@ -2584,7 +2755,7 @@ class WorkflowProgrammeService {
 
   private buildNotification(
     programme: IWorkflowProgramme,
-    event: 'completed' | 'failed' | 'aborted' | 'stalled',
+    event: 'completed' | 'failed' | 'aborted' | 'stalled' | 'succeeded',
     pkg?: IProgrammePackage,
   ): { subject: string; text: string } {
     const name = programme.name || programme.programmeId;
@@ -2611,6 +2782,31 @@ class WorkflowProgrammeService {
           '',
           'No progress has been observed within the SLA. The reconciler will keep observing and fail',
           'the package once its stall budget is exhausted. A failed engineering run needs a human.',
+        ].join('\n'),
+      };
+    }
+
+    if (event === 'succeeded' && pkg) {
+      const sha = sanitiseOptionalString(pkg.mergedSha);
+      const openPackages = (programme.packages || []).filter(
+        (entry) => !isTerminalPackageState(entry.state),
+      );
+      return {
+        subject: `Programme "${name}" — package ${pkg.id} succeeded`,
+        text: [
+          `Programme: ${name} (${programme.programmeId})`,
+          `Package: ${pkg.id}${pkg.title ? ` — ${pkg.title}` : ''}`,
+          `Merge: ${sha ? `${sha.slice(0, 7)} (${sha})` : 'no merge commit recorded'}`,
+          `Pull request: ${pkg.prUrl || 'none'}`,
+          `Packages: ${summary}`,
+          `Still open: ${
+            openPackages.length === 0
+              ? 'none — every package has reached a terminal state'
+              : openPackages.map((entry) => `${entry.id}=${entry.state}`).join(', ')
+          }`,
+          '',
+          'The package reached success. The rest of the programme continues on its own;',
+          'no action is needed for this package.',
         ].join('\n'),
       };
     }
